@@ -550,3 +550,25 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Next Steps
 
 - 继续场景/道具图片、分镜视频、成片导出；完成后跑 8094 项后端全量门禁
+
+
+## Session 83: 登录方式与本机 MCP 父任务收尾
+<!-- trellis-session: v=2 fp=21ffa1bbaa5a5ebf -->
+
+**Date**: 2026-11-28
+**Task**: 登录方式与本机 MCP 父任务收尾
+**Branch**: `main`
+
+### Summary
+
+同步 7e17c02 已确认的真实 OAuth 验收，补齐独立开关证据与归档链接，归档 login-methods-local-mcp。定向回归 24 项通过；本轮未重跑外部授权或 PostgreSQL。两个实现提交均在当前 main 历史，父任务无独立分支，使用 skip-branch-validation 归档。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `abdab29` | docs(task): 补齐登录与本机 MCP 收尾验收记录 |
+
+### Status
+
+[OK] **Completed**
