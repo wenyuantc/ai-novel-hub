@@ -572,3 +572,25 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 84: 短剧媒体制作完成与本地合并收尾
+<!-- trellis-session: v=2 fp=ca4ac0e3ba058134 -->
+
+**Date**: 2026-11-29
+**Task**: 短剧媒体制作完成与本地合并收尾
+**Branch**: `codex/short-drama-media-finish`
+
+### Summary
+
+完成素材图片、参考图解析、分镜视频与版本、成片导出，以及权限、恢复、迁移、备份和部署支持。后端完整门禁7991 passed、155 skipped、19 xfailed，前端2043 passed及生产构建通过；PG25项、完整Docker镜像和浏览器验收通过。short-drama-media任务已归档；用户授权合并到本地main，明确不推送。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a6f419a` | feat(drama): 补齐素材图片、分镜视频和成片导出 |
+
+### Status
+
+[OK] **Completed**

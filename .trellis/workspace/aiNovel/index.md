@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 83
-- **Last Active**: 2026-11-28
+- **Total Sessions**: 84
+- **Last Active**: 2026-11-29
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~574 | Active |
+| `journal-2.md` | ~596 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 84 | 2026-11-29 | 短剧媒体制作完成与本地合并收尾 | `a6f419a` | `codex/short-drama-media-finish` |
 | 83 | 2026-11-28 | 登录方式与本机 MCP 父任务收尾 | `abdab29` | `main` |
 | 82 | 2026-11-28 | 短剧媒体首批交付与模型列表修复 | `7a660b4` | `codex/short-drama-media` |
 | 81 | 2026-11-28 | 短剧剧本与分镜插件实现及验收 | `850dcf6` | `codex/short-drama-plugin` |
