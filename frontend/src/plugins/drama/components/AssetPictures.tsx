@@ -1,9 +1,10 @@
-import { Alert, Button, Drawer, Empty, Flex, List, Popconfirm, Space, Spin, Tag } from 'antd'
+import { Alert, Button, Drawer, Empty, Flex, List, Popconfirm, Space, Spin, Tag, Typography } from 'antd'
 import { useCallback, useRef, useState } from 'react'
 import { buildUrl, errorMessage } from '../../../api/client'
 import MediaImage from '../../../components/media/MediaImage'
 import { useLoader } from '../../../hooks/useLoader'
 import { dramaAssetApi } from '../assetApi'
+import { assetTargetKey } from '../assetBatch'
 import type { ImageOwner, ImageSummary, LookImage } from '../assetTypes'
 import type { LookImageAction } from './TaskPanel'
 
@@ -131,7 +132,9 @@ export default function AssetPictures({
   const [failure, setFailure] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
   const selected = asset.selected_image?.media_object_id
-  const pending = (asset.pending_image_count ?? 0) > 0 || (ownerType === 'look' && action?.pendingLookId === asset.id)
+  const pending = (asset.pending_image_count ?? 0) > 0
+    || Boolean(action?.pendingTargets?.has(assetTargetKey(ownerType, asset.id)))
+    || (ownerType === 'look' && action?.pendingLookId === asset.id)
   const full = (asset.image_count ?? 0) >= 10
   const generate = ownerType === 'look' ? action?.generate : action?.generateTargets
   const importImage = async (file?: File) => {
@@ -152,18 +155,25 @@ export default function AssetPictures({
   return (
     <Flex vertical gap={6} className="drama-asset-pictures">
       {selected && <Preview objectId={selected} label={label} />}
-      {pending && <span role="status"><Spin size="small" /> 正在生成图片</span>}
+      {pending && <Typography.Text type="secondary">正在生成图片…</Typography.Text>}
       {!pending && asset.latest_image_error && <Alert type="error" message={asset.latest_image_error} />}
       {failure && <Alert showIcon type="error" message={failure} />}
       <Space wrap>
         {canEdit && action && (
-          <Button type="primary" size="small" disabled={!generate || pending || full || uploading}
+          <Button
+            type="primary"
+            size="small"
+            loading={pending}
+            disabled={!generate || full || uploading}
             aria-label={(selected ? '重新生成图片：' : '生成图片：') + label}
             onClick={() => {
-              if (!canEditNow()) return
+              if (pending || !canEditNow()) return
               if (ownerType === 'look') action.generate?.(asset.id)
-              else action.generateTargets?.([{type: ownerType, id: asset.id}])
-            }}>{selected ? '重新生成图片' : '生成图片'}</Button>
+              else action.generateTargets?.([{ type: ownerType, id: asset.id }])
+            }}
+          >
+            {selected ? '重新生成图片' : '生成图片'}
+          </Button>
         )}
         {canEdit && <>
           <input type="file" hidden ref={fileInput} accept="image/jpeg,image/png,image/webp"

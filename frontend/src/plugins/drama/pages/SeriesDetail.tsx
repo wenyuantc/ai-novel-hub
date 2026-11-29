@@ -96,7 +96,7 @@ function SeriesDetail({ pid, sid, access }: { pid: number; sid: number; access: 
             label: '素材库',
             children: (
               <TaskPanel pid={pid} sid={sid} access={access} refresh={refresh}>
-                {(run, imageAction) => (
+                {(run, imageAction, _mediaAction, textAction) => (
                   <AssetStep
                     pid={pid}
                     sid={sid}
@@ -104,6 +104,7 @@ function SeriesDetail({ pid, sid, access }: { pid: number; sid: number; access: 
                     canEditNow={access.canEditNow}
                     reloadKey={refreshKey}
                     onTask={run}
+                    textAction={textAction}
                     imageAction={imageAction}
                     onChange={reload}
                   />

@@ -2,8 +2,8 @@ import { Link } from 'react-router-dom'
 import LookPictures from './LookPictures'
 import AssetPictures from './AssetPictures'
 import BatchImages from './BatchImages'
-import type { LookImageAction } from './TaskPanel'
-import { PictureOutlined } from '@ant-design/icons'
+import type { LookImageAction, TextTaskAction } from './TaskPanel'
+import { EllipsisOutlined, PictureOutlined } from '@ant-design/icons'
 import {
   Alert,
   Button,
@@ -25,6 +25,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { errorMessage } from '../../../api/client'
 import { useLoader } from '../../../hooks/useLoader'
 import { dramaAssetApi } from '../assetApi'
+import { assetTargetKey, collectImageTargets, collectPromptTargets } from '../assetBatch'
 import {
   assetLabel,
   assetName,
@@ -33,6 +34,7 @@ import {
   type AssetKind,
   type DramaAsset,
   type DramaAssets,
+  type ImageTarget,
   type MemberKind,
 } from '../assetTypes'
 import AssetEditor, { type AssetSelection } from './AssetEditor'
@@ -46,6 +48,7 @@ export interface AssetStepProps {
   imageAction?: LookImageAction
   episodeRevision?: number
   onTask?: (kind: 'drama.extract' | 'drama.prompts', params: Record<string, unknown>) => void
+  textAction?: TextTaskAction
   reloadKey?: number
   onChange?: () => void
 }
@@ -139,6 +142,7 @@ function AssetPanel({
   canEdit,
   canEditNow,
   onTask,
+  textAction,
   imageAction,
   episodeRevision,
   onChange,
@@ -158,6 +162,15 @@ function AssetPanel({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const assets = loaded.data
+  const promptVisible = Boolean(textAction || onTask)
+  const runText = textAction ? textAction.run : onTask
+  const runBatchPrompts =
+    textAction?.runBatchPrompts ?? (runText ? (targets: ImageTarget[]) => runText('drama.prompts', { targets }) : undefined)
+  const textPending = textAction?.pending ?? false
+  const pendingPromptTargets = textAction?.pendingPromptTargets
+  const batchPromptLoading = textAction?.promptMode === 'batch' && textPending
+  const batchImageTrigger = imageAction?.generateBatch ?? imageAction?.generateTargets
+  const batchImageLoading = Boolean(imageAction?.batchPending)
   const waitingForImages = assets?.characters.some((person) =>
     person.looks.some((look) => look.pending_image_count > 0),
   ) || assets?.scenes.some((row) => (row.pending_image_count ?? 0) > 0) || assets?.props.some((row) => (row.pending_image_count ?? 0) > 0)
@@ -191,17 +204,23 @@ function AssetPanel({
     if (eid && episodeRevision !== undefined)
       await mutate(() => dramaAssetApi.membership(eid, kind, id, episodeRevision, add), add)
   }
-  function controls(kind: AssetKind, row: DramaAsset, parent = sid) {
+  function controls(kind: AssetKind, row: DramaAsset, parent = sid, labelOverride?: string) {
     if (!canEdit) return null
+    const promptKind = kind === 'characters' ? null : promptType[kind]
+    const isPromptLoading = promptKind !== null && Boolean(pendingPromptTargets?.has(assetTargetKey(promptKind, row.id)))
+    const itemLabel = labelOverride ?? assetName(row)
     return (
       <Space wrap size={4}>
         <Button size="small" onClick={() => setSelection({ kind, row, parent })}>
           编辑{assetLabel[kind]}
         </Button>
-        {kind !== 'characters' && onTask && (
+        {promptKind !== null && promptVisible && (
           <Button
             size="small"
-            onClick={() => onTask('drama.prompts', { targets: [{ type: promptType[kind], id: row.id }] })}
+            loading={isPromptLoading}
+            disabled={!isPromptLoading && (!runText || textPending)}
+            aria-label={`生成图片提示词：${itemLabel}`}
+            onClick={() => runText?.('drama.prompts', { targets: [{ type: promptKind, id: row.id }] })}
           >
             生成图片提示词
           </Button>
@@ -264,6 +283,10 @@ function AssetPanel({
     ) : (
       <Spin />
     )
+  const missingPrompts = collectPromptTargets(assets, 'missing')
+  const allPrompts = collectPromptTargets(assets, 'all')
+  const missingImages = collectImageTargets(assets, 'missing', imageAction?.pendingTargets)
+  const allImages = collectImageTargets(assets, 'all', imageAction?.pendingTargets)
   return (
     <Flex vertical gap={16}>
       {(error || loaded.error) && (
@@ -277,35 +300,140 @@ function AssetPanel({
           action={<Link to="/settings/ai">配置图片模型</Link>}
         />
       )}
-      {canEdit && eid && (
+      {canEdit && (eid || promptVisible || imageAction) && (
         <Space wrap>
-          {onTask && (
+          {eid && promptVisible && (
             <Dropdown.Button
-              onClick={() => onTask('drama.extract', {})}
+              disabled={!runText || textPending}
+              onClick={() => runText?.('drama.extract', {})}
               menu={{
                 items: [
                   { key: 'character', label: '仅提取角色' },
                   { key: 'scene', label: '仅提取场景' },
                   { key: 'prop', label: '仅提取道具' },
                 ],
-                onClick: ({ key }) => onTask('drama.extract', { asset_types: [key] }),
+                onClick: ({ key }) => runText?.('drama.extract', { asset_types: [key] }),
               }}
             >
               从剧本提取资产
             </Dropdown.Button>
           )}
-          <Button
-            disabled={episodeRevision === undefined}
-            onClick={() => {
-              setError('')
-              setChooseMember(true)
-            }}
-          >
-            从素材库加入本集
-          </Button>
+          {eid && (
+            <Button
+              disabled={episodeRevision === undefined}
+              onClick={() => {
+                setError('')
+                setChooseMember(true)
+              }}
+            >
+              从素材库加入本集
+            </Button>
+          )}
+          {promptVisible && (
+            <Space.Compact>
+              <Button
+                loading={batchPromptLoading}
+                disabled={!batchPromptLoading && (!runBatchPrompts || textPending || missingPrompts.targets.length === 0)}
+                title={
+                  missingPrompts.targets.length === 0 && allPrompts.targets.length > 0
+                    ? '当前素材均已有图片提示词，可从下拉菜单选择全部重新生成'
+                    : undefined
+                }
+                onClick={() => {
+                  if (missingPrompts.targets.length) runBatchPrompts?.(missingPrompts.targets)
+                }}
+              >
+                一键生成提示词
+              </Button>
+              <Dropdown
+                disabled={!runBatchPrompts || textPending || allPrompts.targets.length === 0}
+                menu={{
+                  items: [
+                    {
+                      key: 'missing',
+                      label: missingPrompts.truncated
+                        ? `仅生成缺失项（前 ${missingPrompts.targets.length} / ${missingPrompts.total} 项）`
+                        : `仅生成缺失项（${missingPrompts.targets.length} 项）`,
+                      disabled: missingPrompts.targets.length === 0,
+                    },
+                    {
+                      key: 'all',
+                      label: allPrompts.truncated
+                        ? `全部重新生成（前 ${allPrompts.targets.length} / ${allPrompts.total} 项）`
+                        : `全部重新生成（${allPrompts.targets.length} 项）`,
+                      disabled: allPrompts.targets.length === 0,
+                    },
+                  ],
+                  onClick: ({ key }) => {
+                    const list = key === 'all' ? allPrompts.targets : missingPrompts.targets
+                    if (list.length) runBatchPrompts?.(list)
+                  },
+                }}
+              >
+                <Button
+                  icon={<EllipsisOutlined />}
+                  disabled={!runBatchPrompts || textPending || allPrompts.targets.length === 0}
+                  aria-label="更多一键生成提示词选项"
+                />
+              </Dropdown>
+            </Space.Compact>
+          )}
+          {imageAction && (
+            <Space.Compact>
+              <Button
+                type="primary"
+                loading={batchImageLoading}
+                disabled={!batchImageLoading && (!batchImageTrigger || missingImages.targets.length === 0)}
+                title={
+                  missingImages.targets.length === 0 && allImages.targets.length > 0
+                    ? '当前素材均已有图片，可从下拉菜单选择全部重新生成'
+                    : undefined
+                }
+                onClick={() => {
+                  if (!canEditNow() || !missingImages.targets.length) return
+                  batchImageTrigger?.(missingImages.targets)
+                }}
+              >
+                一键生成图片
+              </Button>
+              <Dropdown
+                disabled={!batchImageTrigger || batchImageLoading || allImages.targets.length === 0}
+                menu={{
+                  items: [
+                    {
+                      key: 'missing',
+                      label: missingImages.truncated
+                        ? `仅生成缺图素材（前 ${missingImages.targets.length} / ${missingImages.total} 项）`
+                        : `仅生成缺图素材（${missingImages.targets.length} 项）`,
+                      disabled: missingImages.targets.length === 0,
+                    },
+                    {
+                      key: 'all',
+                      label: allImages.truncated
+                        ? `全部重新生成（前 ${allImages.targets.length} / ${allImages.total} 项）`
+                        : `全部重新生成（${allImages.targets.length} 项）`,
+                      disabled: allImages.targets.length === 0,
+                    },
+                  ],
+                  onClick: ({ key }) => {
+                    if (!canEditNow()) return
+                    const list = key === 'all' ? allImages.targets : missingImages.targets
+                    if (list.length) batchImageTrigger?.(list)
+                  },
+                }}
+              >
+                <Button
+                  type="primary"
+                  icon={<EllipsisOutlined />}
+                  disabled={!batchImageTrigger || batchImageLoading || allImages.targets.length === 0}
+                  aria-label="更多一键生成图片选项"
+                />
+              </Dropdown>
+            </Space.Compact>
+          )}
+          {imageAction && <BatchImages assets={assets} action={imageAction} current={canEditNow} />}
         </Space>
       )}
-      {canEdit && imageAction && <BatchImages assets={assets} action={imageAction} current={canEditNow} />}
       <Row gutter={[16, 24]}>
         {column(
           'characters',
@@ -336,7 +464,7 @@ function AssetPanel({
                     action={imageAction}
                     onChange={changed}
                   />
-                  {controls('looks', look, person.id)}
+                  {controls('looks', look, person.id, `${person.name} · ${look.name}`)}
                 </div>
               ))}
               {canEdit && (

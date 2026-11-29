@@ -107,8 +107,10 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
     >
       {failure && <Alert type="error" message={failure} />}
       <TaskPanel pid={pid} sid={sid} eid={eid} access={access} refresh={refresh} modelBinding={models.binding}>
-        {(run, imageAction, mediaAction) => {
-          const onTask = Object.values(dirty).some(Boolean) ? undefined : run
+        {(run, imageAction, mediaAction, textAction) => {
+          const hasDirty = Object.values(dirty).some(Boolean)
+          const onTask = hasDirty ? undefined : run
+          const assetTextAction = hasDirty ? undefined : textAction
           return (
             <Tabs
               tabPosition={mobile ? 'top' : 'left'}
@@ -182,6 +184,7 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
                       canEdit={access.canEdit}
                       canEditNow={access.canEditNow}
                       onTask={onTask}
+                      textAction={assetTextAction}
                       imageAction={imageAction}
                       episodeRevision={episode.revision}
                       reloadKey={reloadKey}
