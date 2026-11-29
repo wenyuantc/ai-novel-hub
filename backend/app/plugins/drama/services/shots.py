@@ -74,6 +74,10 @@ async def replace_shots(db, series, episode, rows):
         raise BadRequestError("每集最多 200 个分镜")
     values = [ShotCreate.model_validate(row).model_dump() for row in rows]
     await _check_refs(db, series.id, values)
+    from app.plugins.drama.services.media_lifecycle import discard_shots
+
+    ids = await db.scalars(select(DramaShot.id).where(DramaShot.episode_id == episode.id))
+    await discard_shots(db, series.project_id, ids)
     await db.execute(delete(DramaShot).where(DramaShot.episode_id == episode.id))
     await _add_shots(db, episode.id, 0, values)
     episode.revision += 1
@@ -161,7 +165,10 @@ async def update_shot(db, actor, shot_id, body: ShotPatch):
 
 
 async def delete_shot(db, actor, shot_id, revision):
-    _, episode, shot = await _edit_shot(db, actor, shot_id, revision)
+    from app.plugins.drama.services.media_lifecycle import discard_shots
+
+    series, episode, shot = await _edit_shot(db, actor, shot_id, revision)
+    await discard_shots(db, series.project_id, [shot_id])
     episode.revision += 1
     await db.delete(shot)
     await db.commit()

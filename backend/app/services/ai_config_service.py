@@ -99,6 +99,7 @@ def to_out(cfg: AIConfig, cipher: SecretCipher) -> AIConfigOut:
         masked = "（解密失败）"
     return AIConfigOut(
         id=cfg.id,
+        instance_key=cfg.instance_key,
         name=cfg.name,
         provider=cfg.provider,  # type: ignore[arg-type]
         base_url=cfg.base_url,

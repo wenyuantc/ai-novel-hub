@@ -1,4 +1,7 @@
+export type ImageOwner = 'look' | 'scene' | 'prop'
+export interface ImageTarget { type: ImageOwner; id: number }
 export interface LookImage {
+  source?: 'generated' | 'uploaded' | 'novel'
   id: number
   media_object_id: string | null
   prompt: string
@@ -7,12 +10,14 @@ export interface LookImage {
   is_selected: boolean
   created_at: string
 }
-export interface LibraryLook extends DramaLook {
+export interface ImageSummary {
   selected_image: LookImage | null
   image_count: number
   pending_image_count: number
   latest_image_error: string | null
 }
+
+export interface LibraryLook extends DramaLook, ImageSummary {}
 
 export interface DramaLook {
   id: number
@@ -36,7 +41,7 @@ export interface DramaCharacter {
   looks: DramaLook[]
 }
 
-export interface DramaScene {
+export interface DramaScene extends Partial<ImageSummary> {
   id: number
   revision: number
   location: string
@@ -48,7 +53,7 @@ export interface DramaScene {
   novel_world_setting_title: string | null
 }
 
-export interface DramaProp {
+export interface DramaProp extends Partial<ImageSummary> {
   id: number
   revision: number
   name: string

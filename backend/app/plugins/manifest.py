@@ -19,3 +19,5 @@ class PluginManifest:
     transfer_snapshot: TransferSnapshot | None = None
     transfer_validator: TransferValidator | None = None
     transfer_notice: TransferNotice | None = None
+    # method、插件路由模板、请求体字节上限、超限说明；模板参数仅匹配一个路径段。
+    upload_limits: tuple[tuple[str, str, int, str], ...] = ()

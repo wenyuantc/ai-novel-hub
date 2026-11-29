@@ -13,6 +13,8 @@ import EpisodeModelSettings from '../components/EpisodeModelSettings'
 import { useEpisodeModelSettings } from '../useEpisodeModelSettings'
 import ShotStep from '../components/ShotStep'
 import TaskPanel from '../components/TaskPanel'
+import VideoStep from '../components/VideoStep'
+import ExportStep from '../components/ExportStep'
 import './drama.css'
 
 function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number; eid: number; access: Access }) {
@@ -104,8 +106,8 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
       }
     >
       {failure && <Alert type="error" message={failure} />}
-      <TaskPanel sid={sid} eid={eid} access={access} refresh={refresh} modelBinding={models.binding}>
-        {(run, imageAction) => {
+      <TaskPanel pid={pid} sid={sid} eid={eid} access={access} refresh={refresh} modelBinding={models.binding}>
+        {(run, imageAction, mediaAction) => {
           const onTask = Object.values(dirty).some(Boolean) ? undefined : run
           return (
             <Tabs
@@ -203,6 +205,12 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
                       onChange={refresh}
                     />
                   ),
+                },
+                {
+                  key: 'videos', label: '视频制作', children: <VideoStep eid={eid} access={access} action={mediaAction} binding={models.binding} reloadKey={reloadKey} onDirty={mark('video-shot')} />,
+                },
+                {
+                  key: 'exports', label: '成片导出', children: <ExportStep episode={episode} access={access} action={mediaAction} reloadKey={reloadKey} updated={updated} />,
                 },
               ]}
             />

@@ -91,6 +91,7 @@ class AIConfigUpdate(BaseModel):
 
 class AIConfigOut(BaseModel):
     id: int
+    instance_key: str
     name: str
     provider: ProviderName
     base_url: str | None

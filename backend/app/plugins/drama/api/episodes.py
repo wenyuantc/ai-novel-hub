@@ -69,15 +69,15 @@ async def delete_episode(eid: ResourceId, revision: Revision, user: EditorUser, 
     return Response(status_code=204)
 
 
-@router.get("/episodes/{eid}/models", response_model=schema.EpisodeModels)
+@router.get("/episodes/{eid}/models", response_model=schema.EpisodeModelsOut)
 async def read_episode_models(eid: ResourceId, user: EditorUser, db: DbDep, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
     return await episode_models.read_models(db, user.id, eid)
 
 
-@router.patch("/episodes/{eid}/models", response_model=schema.EpisodeModels)
+@router.patch("/episodes/{eid}/models", response_model=schema.EpisodeModelsOut)
 async def update_episode_models(
-    eid: ResourceId, body: schema.EpisodeModels, user: EditorUser, db: DbDep, response: Response,
+    eid: ResourceId, body: schema.EpisodeModelsPatch, user: EditorUser, db: DbDep, response: Response,
 ):
     response.headers["Cache-Control"] = "private, no-store"
     return await episode_models.update_models(db, user.id, eid, body)

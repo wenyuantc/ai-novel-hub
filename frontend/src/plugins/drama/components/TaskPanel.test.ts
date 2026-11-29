@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import TaskPanel, { type RunDramaTask } from './TaskPanel'
+import TaskPanel, { type RunDramaTask, type MediaTaskAction } from './TaskPanel'
 import type { Access } from './PageScope'
 import { dramaApi } from '../api'
 import type { EpisodeModelBinding } from '../useEpisodeModelSettings'
@@ -30,6 +30,7 @@ vi.mock('../../../hooks/useTaskStream', () => ({
   }),
 }))
 function panel(edit = true, allowed = true, modelBinding?: EpisodeModelBinding) {
+  let media: MediaTaskAction | undefined
   let run: RunDramaTask | undefined
   let generate: ((id: number) => void) | undefined
   const access = { canEdit: edit, canUseAI: allowed, canEditNow: () => edit, canUseAINow: () => allowed } as Access
@@ -43,7 +44,8 @@ function panel(edit = true, allowed = true, modelBinding?: EpisodeModelBinding) 
         eid: 7,
         access,
         refresh: state.refresh,
-        children: (start, image) => {
+        children: (start, image, actions) => {
+          media = actions
           generate = image?.generate
           run = start
           return start ? createElement('button', null, '改写') : null
@@ -51,7 +53,7 @@ function panel(edit = true, allowed = true, modelBinding?: EpisodeModelBinding) 
       }),
     ),
   )
-  return { html, run, generate }
+  return { html, run, generate, media }
 }
 beforeEach(() => {
   vi.resetAllMocks()
@@ -133,4 +135,20 @@ describe('集工作台 AI 任务', () => {
     await run!('drama.rewrite')
     expect(state.refresh).not.toHaveBeenCalled()
   })
+})
+
+
+it('视频使用视频模型实例，合成无需AI模型且不订阅AI输出流', async () => {
+  const post = vi.spyOn(dramaApi,'task').mockResolvedValue({id:3,task_key:'00000000-0000-4000-8000-000000000003',status:'succeeded'} as Task)
+  state.follow.mockResolvedValue({status:'succeeded',result:{}})
+  const settings:EpisodeModelBinding={ready:true,configFor:(type)=>({text:11,image:22,video:33})[type],instanceFor:(type)=>type+'-instance'}
+  await panel(true,true,settings).media?.generate?.([5,4])
+  expect(post).toHaveBeenLastCalledWith(4,7,'drama.video',{shot_ids:[5,4],ai_config_id:33,expected_config_instance_key:'video-instance'})
+  state.follow.mockClear()
+  state.config=false;state.imageSource='none'
+  const local = panel(true,false)
+  expect(local.media?.generate).toBeUndefined()
+  await local.media?.merge?.([4,5])
+  expect(post).toHaveBeenLastCalledWith(4,7,'drama.merge',{shot_ids:[4,5]})
+  expect(state.follow).not.toHaveBeenCalled()
 })

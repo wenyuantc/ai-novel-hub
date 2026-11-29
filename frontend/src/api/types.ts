@@ -346,6 +346,8 @@ export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export interface AIConfig {
   id: number
+  /** 不可复用的配置实例，用于拒绝旧页面误用同 ID 的新配置。 */
+  instance_key?: string
   name: string
   provider: ProviderName
   base_url: string | null
@@ -1177,6 +1179,7 @@ export interface Task {
   title: string
   project_id: number | null
   chapter_id: number | null
+  plugin_scope?: Record<string, number> | null
   /** 缺失或 null 为整章，真实场景任务指向稳定身份。 */
   scene_id?: number | null
   /** 0–100 */

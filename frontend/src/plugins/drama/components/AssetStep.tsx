@@ -1,5 +1,7 @@
 import { Link } from 'react-router-dom'
 import LookPictures from './LookPictures'
+import AssetPictures from './AssetPictures'
+import BatchImages from './BatchImages'
 import type { LookImageAction } from './TaskPanel'
 import { PictureOutlined } from '@ant-design/icons'
 import {
@@ -158,7 +160,7 @@ function AssetPanel({
   const assets = loaded.data
   const waitingForImages = assets?.characters.some((person) =>
     person.looks.some((look) => look.pending_image_count > 0),
-  )
+  ) || assets?.scenes.some((row) => (row.pending_image_count ?? 0) > 0) || assets?.props.some((row) => (row.pending_image_count ?? 0) > 0)
   useEffect(() => {
     if (!waitingForImages || loaded.loading || loaded.error) return
     const timer = window.setTimeout(reload, 2500)
@@ -271,7 +273,7 @@ function AssetPanel({
         <Alert
           type="info"
           showIcon
-          message="生成造型图需要图片模型"
+          message="生成素材图需要图片模型"
           action={<Link to="/settings/ai">配置图片模型</Link>}
         />
       )}
@@ -303,6 +305,7 @@ function AssetPanel({
           </Button>
         </Space>
       )}
+      {canEdit && imageAction && <BatchImages assets={assets} action={imageAction} current={canEditNow} />}
       <Row gutter={[16, 24]}>
         {column(
           'characters',
@@ -327,10 +330,11 @@ function AssetPanel({
                   <LookPictures
                     look={look}
                     person={person.name}
+                    linkedNovel={person.novel_character_id != null}
                     canEdit={canEdit}
                     canEditNow={canEditNow}
                     action={imageAction}
-                    onChange={reload}
+                    onChange={changed}
                   />
                   {controls('looks', look, person.id)}
                 </div>
@@ -366,6 +370,7 @@ function AssetPanel({
               <Detail>{scene.description}</Detail>
               <Detail>{scene.lighting}</Detail>
               {scene.image_prompt && <Detail>图片提示词 · {scene.image_prompt}</Detail>}
+              <AssetPictures ownerType="scene" asset={scene} label={assetName(scene)} linkedNovel={scene.novel_world_setting_id != null} canEdit={canEdit} canEditNow={canEditNow} action={imageAction} onChange={changed} />
               {controls('scenes', scene)}
             </Card>
           )),
@@ -386,6 +391,7 @@ function AssetPanel({
               {prop.category && <Tag>{prop.category}</Tag>}
               <Detail>{prop.description}</Detail>
               {prop.image_prompt && <Detail>图片提示词 · {prop.image_prompt}</Detail>}
+              <AssetPictures ownerType="prop" asset={prop} label={prop.name} canEdit={canEdit} canEditNow={canEditNow} action={imageAction} onChange={changed} />
               {controls('props', prop)}
             </Card>
           )),

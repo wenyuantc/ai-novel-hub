@@ -229,7 +229,7 @@ class BoundProvider:
 def _checked_binding(binding: ModelBinding) -> None:
     """校验内部 dataclass 结构；不会替代发送屏障内的数据库重验。"""
     if type(binding) is project_ai_config.ResolvedProjectModel:
-        if binding.model_type not in ("text", "image"):
+        if binding.model_type not in ("text", "image", "video"):
             raise CollaborationSendBlocked()
         project_ai_config.serialize_project_model(binding)
     elif type(binding) is project_ai_config.ResolvedSharedEmbedding:
@@ -1009,7 +1009,10 @@ class SendGuard:
         """
         failure: VisibilityPolicyError
         try:
-            if not _trusted_factory(factory) or self._publication_only:
+            if (not _trusted_factory(factory) or self._publication_only
+                    or (type(self._binding) is project_ai_config.ResolvedProjectModel
+                        and self._binding.model_type == "video")):
+                # 视频只复用原执行写入/发布围栏；真实厂商发送走 external_jobs 的独立视频协议。
                 raise CollaborationSendBlocked()
             task = self._task
             chapter_id = usage_chapter_id

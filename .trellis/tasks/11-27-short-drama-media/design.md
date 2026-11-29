@@ -17,15 +17,19 @@
 在 `backend/app/plugins/drama/` 内新增：
 
 ```
-models.py            # 追加 4 张表与若干列
+models.py            # 资产图、个人偏好与视频／导出模型登记
+video_models.py / export_models.py  # 分镜视频与成片的独立持久版本
 services/images.py   # 资产图：生成、上传、选定、从小说设定带入
 services/references.py   # 分镜参考图计算与提示词里的 @ 替换
 services/videos.py   # 分镜视频版本
+services/video_tasks.py # 视频受理与原台账重试
 services/exports.py  # 成片
-handlers.py          # 追加 drama.image / drama.video / drama.merge
-api/media.py         # 相关接口
+services/media_lifecycle.py # 父级删除与活动制作保护
+services/task_scope.py # 插件自身投影任务作用域
+image_handler.py / video_handler.py / merge_handler.py  # 媒体任务
+api/images.py / references.py / videos.py / media_exports.py # 相关接口
 backend/app/media/ffmpeg.py        # FFmpeg 封装（放在核心媒体包里，供其他功能复用）
-backend/alembic/versions/0084_drama_media.py     # 编号以实施时的链尾为准
+backend/alembic/versions/0086_drama_videos_exports.py
 Dockerfile           # 运行镜像安装 ffmpeg
 ```
 
@@ -56,6 +60,7 @@ Dockerfile           # 运行镜像安装 ffmpeg
 | --- | --- |
 | `id`、`shot_id`（CASCADE） | |
 | `job_id` | 外键 → `ai_external_jobs`，SET NULL |
+| `task_id` | 原任务绑定，删除任务 SET NULL；视频历史独立保留 |
 | `status` | `pending`（已受理未提交）/ `generating` / `ready` / `failed` / `cancelled` |
 | `media_object_id`、`poster_object_id` | 视频与海报帧 |
 | `duration_ms` | 实际时长（探测得到） |
@@ -68,7 +73,7 @@ Dockerfile           # 运行镜像安装 ffmpeg
 
 ### 3.3 成片 `drama_exports`
 
-`id`、`episode_id`（CASCADE）、`status`（`pending` / `processing` / `ready` / `failed`）、`shot_video_ids`（JSON，有序）、
+`id`、`episode_id`（CASCADE）、`task_id`（SET NULL）、`status`（`pending` / `processing` / `ready` / `failed`）、`shot_video_ids`（JSON，有序）、`params`（输入文件与目标分辨率快照）、
 `media_object_id`、`duration_ms`、`error_message`、时间戳。一集可有多条成片记录。
 
 ### 3.4 已有表追加的列
@@ -78,11 +83,11 @@ Dockerfile           # 运行镜像安装 ffmpeg
 
 ## 4. 资产图（P1–P3）
 
-本轮先交付剧级素材库和集工作台的角色造型。单目标 `drama.image` 使用图片模型，即使没有文本模型也可发起。优先使用造型已保存的图片提示词；留空时，从允许发送给模型的角色外貌、造型和视觉风格直接组装输入。服务端记录实际使用的提示词及参考图。迁移 `0084_drama_asset_images` 只建立此次需要的图片历史表。后续视频与导出表使用新的迁移编号。
+素材图片覆盖剧级素材库和集工作台的角色造型、场景和道具。`drama.image` 使用图片模型，即使没有文本模型也可发起，单次最多 30 个不重复目标。优先使用已保存的图片提示词；留空时，从允许发送给模型的素材描述和视觉风格直接组装输入。服务端记录实际提示词及参考图。迁移 `0084_drama_asset_images` 建立图片历史，`0085` 保存个人剧集模型偏好，`0086` 建立视频版本及成片表。
 
 
 - 生成：任务 `drama.image`，输入为一组目标（若干造型 / 场景 / 道具）。逐个目标：
-  缺图片提示词时先在任务内生成（复用文本段的提示词逻辑）→ 组装选项 → 调用图片模型 → 存入媒体存储 → 新增一行并置 `ready`。
+  缺图片提示词时使用可见素材描述组装 → 组装选项 → 调用图片模型 → 存入媒体存储 → 版本行置 `ready`。
   单个目标失败只影响该目标，任务继续处理其余目标并在结束时汇总。
 - 画幅：造型与场景用横向画幅，道具用方形（参考项目的取值，调研 A.1）；风格预设的提示词前缀拼在最前。
 - 造型一致性（P2）：非默认造型生成时，把该角色默认造型的选定图作为参考图，并追加「同一张脸」的提示。
@@ -105,6 +110,7 @@ Dockerfile           # 运行镜像安装 ffmpeg
 - 名称登记：`角色名·造型名`、裸 `角色名`（指向该角色本镜第一套有图的造型）、场景名、道具名。
 - `@` 替换：把视频提示词里的 `@名称` 换成 `@图片N名称`，最长名优先，重复执行结果不变。
 - 接口 `GET /shots/{id}/references` 返回将使用的参考图、缺图清单、替换后的提示词与当前模型的能力上限，供界面在生成前展示（P4）。
+- 只读查看者无需 AI 权限：读取当前完整素材参考，`max_reference_images=null`，不访问私人模型或个人偏好。上传、选图和删除通知工作台刷新已挂载的参考预览，保留分镜编辑器草稿。
 
 ### 5.2 生成
 
@@ -148,6 +154,7 @@ Dockerfile           # 运行镜像安装 ffmpeg
 - 串行键 `drama.merge`：全实例同一时间只跑一个拼接任务，避免占满处理器（参考项目没有任何限制，调研 A.5）。
 - 标记完成：`PATCH /episodes/{eid}` 把状态置为 `completed`（已有接口）。
 - 下载：经媒体读取接口带 `?download=1`。
+- 合成任务不需要 AI 模型，使用原编辑邀请与服务端作者绑定维持执行围栏；前端轮询任务与导出业务状态，其他生成继续受控流。任务通过通用 `plugin_scope` 定位回连，核心不包含短剧专用分支。
 
 ## 7. 接口
 

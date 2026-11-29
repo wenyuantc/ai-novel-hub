@@ -269,7 +269,7 @@ def create_app(
                 transfer_importer.MAX_BYTES + MULTIPART_OVERHEAD,
                 transfer_importer.TOO_LARGE,
             ),
-        ],
+        ] + registry.upload_limits,
     )
 
     register_error_handlers(app)

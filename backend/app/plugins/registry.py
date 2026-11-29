@@ -27,6 +27,26 @@ def _check_router(router: routing.APIRouter, prefix: str) -> None:
             raise ValueError(f"插件接口越出登记前缀：{route.path}")
 
 
+def _upload_rule(rule: tuple[str, str, int, str], prefix: str):
+    """只接收路由模板，不能用正则分支越出插件命名空间。"""
+    if not isinstance(rule, tuple) or len(rule) != 4:
+        raise ValueError(f"插件上传限制无效：{prefix}")
+    method, path, limit, detail = rule
+    if (method not in {"POST", "PUT", "PATCH"} or not isinstance(path, str)
+            or not path.startswith(prefix + "/") or not re.fullmatch(r"[A-Za-z0-9_/{}-]+", path)
+            or type(limit) is not int or limit <= 0 or not isinstance(detail, str) or not detail.strip()):
+        raise ValueError(f"插件上传限制无效：{prefix}")
+    parts = []
+    for segment in path.split("/"):
+        if "{" in segment or "}" in segment:
+            if not re.fullmatch(r"\{[a-z][a-z0-9_]*\}", segment):
+                raise ValueError(f"插件上传路径模板无效：{path}")
+            parts.append(r"[^/]+")
+        else:
+            parts.append(re.escape(segment))
+    return method, re.compile("/api/v1" + "/".join(parts)), limit, detail
+
+
 class PluginRegistry:
     def __init__(self, manifests: tuple[PluginManifest, ...]):
         self.transfer_catalog = build_transfer_catalog(manifests)
@@ -34,6 +54,8 @@ class PluginRegistry:
         self._by_id = {}
         self._owners = {}
         self._handlers = {}
+        self.upload_limits = []
+        upload_paths = set()
         for item in manifests:
             if not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", item.id) or item.id in self._by_id:
                 raise ValueError(f"插件标识无效或重复：{item.id}")
@@ -44,6 +66,13 @@ class PluginRegistry:
             prefix = f"/plugins/{item.id}"
             for router in item.routers:
                 _check_router(router, prefix)
+            for rule in item.upload_limits:
+                compiled = _upload_rule(rule, prefix)
+                key = (compiled[0], compiled[1].pattern)
+                if key in upload_paths:
+                    raise ValueError(f"插件上传限制重复：{rule[1]}")
+                upload_paths.add(key)
+                self.upload_limits.append(compiled)
             for handler in item.task_handlers:
                 for kind in handler.kinds:
                     if (item.id in _CORE_NAMESPACES or kind in self._handlers or len(kind) > 32
@@ -63,6 +92,23 @@ class PluginRegistry:
 
     def handler(self, kind: str) -> TaskHandler | None:
         return self._handlers.get(kind)
+
+    def task_scope(self, task) -> dict[str, int] | None:
+        """插件自行投影公开定位；核心只接受有界的正整数资源 ID。"""
+        handler = self._handlers.get(task.kind)
+        project = getattr(handler, "scope_out", None)
+        if project is None:
+            return None
+        try:
+            scope = project(task)
+            if (type(scope) is not dict or not scope or len(scope) > 16
+                    or any(type(key) is not str or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}_id", key)
+                           or type(value) is not int or not 0 < value <= 2**63 - 1
+                           for key, value in scope.items())):
+                return None
+            return dict(scope)
+        except Exception:  # noqa: BLE001  损坏的只读定位不应泄漏原输入或阻断本人任务读取。
+            return None
 
 
 EMPTY = PluginRegistry(())

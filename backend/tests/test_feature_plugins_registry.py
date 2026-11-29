@@ -1,9 +1,11 @@
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from fastapi import APIRouter
 
 from app.plugins import load
+from app.plugins.registry import PluginRegistry
 from tests.plugins.sample_plugin import SAMPLE, Handler
 
 
@@ -50,3 +52,36 @@ def test_nested_http_routes_are_supported_and_plain_routes_rejected():
     router.add_route("/plain", read)
     with pytest.raises(ValueError, match="FastAPI"):
         load((replace(SAMPLE, routers=(router,)),))
+
+
+@pytest.mark.parametrize("scope", [None, {}, {"workspace_id": True}, {"workspace_id": "3"},
+                                    {"workspace_id": 0}, {"workspace_id": 2**63},
+                                    {"private_input": 3}, {"workspace_id": {"secret": "hidden"}}])
+def test_plugin_scope_rejects_non_public_or_invalid_values(scope):
+    class ScopedHandler(Handler):
+        @staticmethod
+        def scope_out(task):
+            return scope
+
+    registry = PluginRegistry((replace(SAMPLE, task_handlers=(ScopedHandler(),)),))
+    assert registry.task_scope(SimpleNamespace(kind="example.render")) is None
+
+
+def test_plugin_scope_uses_registered_handler_and_tolerates_unavailable_history():
+    class ScopedHandler(Handler):
+        @staticmethod
+        def scope_out(task):
+            return {"workspace_id": 3}
+
+    registry = PluginRegistry((replace(SAMPLE, task_handlers=(ScopedHandler(),)),))
+    assert registry.task_scope(SimpleNamespace(kind="example.render")) == {"workspace_id": 3}
+    assert registry.task_scope(SimpleNamespace(kind="unknown.render")) is None
+    assert PluginRegistry((SAMPLE,)).task_scope(SimpleNamespace(kind="example.render")) is None
+
+    class BrokenHandler(Handler):
+        @staticmethod
+        def scope_out(task):
+            raise ValueError("历史输入损坏")
+
+    broken = PluginRegistry((replace(SAMPLE, task_handlers=(BrokenHandler(),)),))
+    assert broken.task_scope(SimpleNamespace(kind="example.render")) is None

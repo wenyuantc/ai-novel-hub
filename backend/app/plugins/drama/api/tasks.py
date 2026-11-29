@@ -5,9 +5,11 @@ from pydantic import BaseModel, ConfigDict
 
 from app.core.deps import DbDep, EditorUser, TaskEngineDep
 from app.plugins.drama.api.episodes import ResourceId
+from app.plugins.drama.export_schemas import MergeStart
 from app.plugins.drama.image_handler import ImageStart
 from app.plugins.drama.services import task_results, task_start
 from app.plugins.drama.services.task_material import StartDramaTask
+from app.plugins.drama.video_schemas import VideoStart
 from app.schemas.task import TaskOut
 
 router = APIRouter(prefix="/plugins/drama", tags=["短剧任务"])
@@ -20,7 +22,8 @@ class ConfirmDraft(BaseModel):
 
 @router.post("/episodes/{episode_id}/tasks", status_code=202, response_model=TaskOut)
 async def episode_task(
-    episode_id: ResourceId, data: StartDramaTask | ImageStart, user: EditorUser, db: DbDep, engine: TaskEngineDep
+    episode_id: ResourceId, data: StartDramaTask | ImageStart | VideoStart | MergeStart,
+    user: EditorUser, db: DbDep, engine: TaskEngineDep,
 ):
     return await task_start.start(db, engine, user.id, data, episode_id=episode_id)
 

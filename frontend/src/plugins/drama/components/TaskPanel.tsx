@@ -1,8 +1,12 @@
 import { Alert, Button, Card, Popconfirm, Progress, Space, Typography } from 'antd'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { errorMessage } from '../../../api/client'
 import type { Task } from '../../../api/types'
+import { taskApi } from '../../../api/tasks'
+import { useMergeTask } from '../useMergeTask'
+import { isCurrentDramaTask } from '../mediaState'
+import { useTasksStore } from '../../../stores/tasks'
 import { useAIModelSource } from '../../../hooks/useAIModelSource'
 import type { AIModelSource } from '../../../utils/projectAccess'
 import { useHasAIConfig } from '../../../hooks/useHasAIConfig'
@@ -12,15 +16,22 @@ import { dramaApi, type DramaTaskKind } from '../api'
 import type { EpisodeModelBinding } from '../useEpisodeModelSettings'
 import type { Access } from './PageScope'
 
-export type RunDramaTask = (kind: Exclude<DramaTaskKind, 'drama.image'>, params?: Record<string, unknown>) => void
+export type RunDramaTask = (kind: Exclude<DramaTaskKind, 'drama.image' | 'drama.video' | 'drama.merge'>, params?: Record<string, unknown>) => void
 
 export interface LookImageAction {
   model: AIModelSource
   pendingLookId: number | null
   generate?: (lookId: number) => void
+  generateTargets?: (targets: {type: 'look' | 'scene' | 'prop'; id: number}[]) => void
+}
+export interface MediaTaskAction {
+  pending: boolean
+  generate?: (shotIds: number[]) => void
+  merge?: (shotIds: number[]) => void
 }
 
 export default function TaskPanel({
+  pid,
   sid,
   eid,
   access,
@@ -28,19 +39,25 @@ export default function TaskPanel({
   modelBinding,
   children,
 }: {
+  pid?: number
   sid: number
   eid?: number
   access: Access
   refresh: () => void
   modelBinding?: EpisodeModelBinding
-  children: (run?: RunDramaTask, image?: LookImageAction) => ReactNode
+  children: (run?: RunDramaTask, image?: LookImageAction, media?: MediaTaskAction) => ReactNode
 }) {
   const config = useHasAIConfig()
   const imageModel = useAIModelSource('image')
+  const videoModel = useAIModelSource('video')
+  const catalog = useAIConfigStore((store) => store.configs)
   const imageAvailable = imageModel === 'own' || imageModel === 'owner'
   const [pendingLookId, setPendingLookId] = useState<number | null>(null)
   const loadConfigs = useAIConfigStore((store) => store.load)
   const stream = useTaskStream()
+  const merge = useMergeTask()
+  const refreshing = useRef(refresh)
+  useEffect(() => { refreshing.current = refresh }, [refresh])
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [imageSaved, setImageSaved] = useState(false)
@@ -57,10 +74,16 @@ export default function TaskPanel({
   }, [access.canUseAI, loadConfigs])
   const start = async (kind: DramaTaskKind, params: Record<string, unknown> = {}, lookId?: number) => {
     const isImage = kind === 'drama.image'
-    if (pending || !(isImage ? imageAvailable : config) || !access.canUseAINow() || !access.canEditNow()) return
-    const configId = modelBinding?.configFor(isImage ? 'image' : 'text')
-    if (modelBinding && configId === undefined) return
-    const taskParams = modelBinding ? { ...params, ai_config_id: configId ?? undefined } : params
+    const isVideo = kind === 'drama.video'
+    const isMerge = kind === 'drama.merge'
+    const modelType = isImage ? 'image' : isVideo ? 'video' : 'text'
+    const availableModel = isMerge || (isImage ? imageAvailable : isVideo ? videoModel === 'own' || videoModel === 'owner' : config)
+    if (pending || !availableModel || !access.canEditNow() || (!isMerge && !access.canUseAINow())) return
+    const configId = isMerge ? undefined : modelBinding?.configFor(modelType)
+    if (!isMerge && modelBinding && configId === undefined) return
+    const seenConfig = catalog.find((item) => item.id === configId || (configId == null && item.model_type === modelType && item.is_default))
+    const instance = modelBinding?.instanceFor?.(modelType) ?? seenConfig?.instance_key
+    const taskParams = isMerge ? params : { ...params, ...(modelBinding ? { ai_config_id: configId ?? undefined } : {}), ...(instance ? { expected_config_instance_key: instance } : {}) }
     setPending(true)
     setPendingLookId(lookId ?? null)
     setImageSaved(false)
@@ -68,22 +91,24 @@ export default function TaskPanel({
     stream.reset()
     try {
       const task = await dramaApi.task(sid, eid, kind, taskParams)
-      if (!access.canUseAINow()) return
-      if (isImage) refresh()
-      const end = await stream.follow(task)
-      if (!access.canUseAINow()) return
+      if (!access.canEditNow() || (!isMerge && !access.canUseAINow())) return
+      useTasksStore.getState().track(task)
+      if (isImage || isVideo || isMerge) refresh()
+      const end = isMerge ? await merge.follow(task) : await stream.follow(task)
+      if (!access.canEditNow() || (!isMerge && !access.canUseAINow())) return
+      if (isVideo || isMerge) { refresh(); return }
       if (isImage) {
-        setImageSaved(end.status === 'succeeded' && !end.unpublished)
+        setImageSaved(end.status === 'succeeded' && !('unpublished' in end && end.unpublished))
         refresh()
         return
       }
       if (end.status !== 'succeeded') return
-      if (end.result && typeof end.result === 'object' && 'applied' in end.result && end.result.applied === false) {
+      if ('result' in end && end.result && typeof end.result === 'object' && 'applied' in end.result && end.result.applied === false) {
         setDraft({ task, value: 'draft' in end.result ? end.result.draft : end.result })
       }
       refresh()
     } catch (e) {
-      if (access.canUseAINow()) {
+      if (access.canEditNow() && (isMerge || access.canUseAINow())) {
         setError(errorMessage(e))
         if (configId != null) modelBinding?.reload?.()
       }
@@ -107,8 +132,30 @@ export default function TaskPanel({
       setPending(false)
     }
   }
+  const {follow} = stream
+  const mergeFollow = merge.follow
+  const {canUseAINow, canEditNow} = access
+  useEffect(() => {
+    if (!pid || pending || !canEditNow()) return
+    let current = true
+    void taskApi.list({ project_id: pid, active: true, limit: 100 }).then(async (tasks) => {
+      if (!current || pending || !canEditNow()) return
+      const active = tasks.find((task) => isCurrentDramaTask(task, sid, eid) &&
+        (task.kind === 'drama.merge' || canUseAINow()))
+      if (!active) return
+      setPending(true)
+      try {
+        await (active.kind === 'drama.merge' ? mergeFollow(active) : follow(active))
+        if (canEditNow()) refreshing.current()
+      } finally { if (canEditNow()) setPending(false) }
+    }).catch((e) => { if (current && canEditNow()) setError(errorMessage(e)) })
+    return () => { current = false }
+  }, [pid, sid, eid, pending, canEditNow, canUseAINow, follow, mergeFollow])
+  const activeTask = merge.running ? merge.task : stream.task
+  const running = merge.running || stream.running
   const allowed = access.canEdit && access.canUseAI
-  const available = allowed && !pending && !draft && (!modelBinding || modelBinding.ready)
+  const available = allowed && !pending && (!modelBinding || modelBinding.ready)
+  const textAvailable = available && !draft
   const imageAction: LookImageAction | undefined = allowed
     ? {
         model: imageModel,
@@ -117,6 +164,8 @@ export default function TaskPanel({
           available && imageAvailable && !modelBinding?.unavailable?.includes('image')
             ? (id) => start('drama.image', { targets: [{ type: 'look', id }] }, id)
             : undefined,
+        generateTargets: available && imageAvailable && !modelBinding?.unavailable?.includes('image')
+          ? (targets) => start('drama.image', { targets }) : undefined,
       }
     : undefined
   return (
@@ -124,17 +173,21 @@ export default function TaskPanel({
       {!modelBinding && access.canUseAI && config === false && (
         <Alert showIcon type="info" message="改写剧本、提取资产和生成提示词需要文本模型" action={<Link to="/settings/ai">配置模型</Link>} />
       )}
-      {children(available && config && !modelBinding?.unavailable?.includes('text') ? start : undefined, imageAction)}
-      {imageSaved && <Alert type="success" showIcon message="造型图已保存，可在图片历史中查看和选用。" closable onClose={() => setImageSaved(false)} />}
-      {(error || stream.error) && <Alert type="error" showIcon message={error || stream.error} />}
-      {stream.running && access.canUseAI && (
+      {children(textAvailable && config && !modelBinding?.unavailable?.includes('text') ? start : undefined, imageAction, {
+        pending,
+        generate: available && (videoModel === 'own' || videoModel === 'owner') && !modelBinding?.unavailable?.includes('video') ? (shot_ids) => start('drama.video', { shot_ids }) : undefined,
+        merge: access.canEdit && !pending ? (shot_ids) => start('drama.merge', { shot_ids }) : undefined,
+      })}
+      {imageSaved && <Alert type="success" showIcon message="图片已保存，可在图片历史中查看和选用。" closable onClose={() => setImageSaved(false)} />}
+      {(error || stream.error || merge.error) && <Alert type="error" showIcon message={error || stream.error || merge.error} />}
+      {running && access.canEdit && (
         <Card
           size="small"
-          title={stream.task?.title ?? 'AI 任务'}
-          extra={<Button onClick={() => void stream.cancel().catch((e) => setError(errorMessage(e)))}>取消任务</Button>}
+          title={activeTask?.title ?? '后台任务'}
+          extra={<Button onClick={() => void (merge.running ? merge.cancel() : stream.cancel()).catch((e) => setError(errorMessage(e)))}>取消任务</Button>}
         >
-          <div role="status">{stream.reconnecting ? '正在重新连接…' : stream.task?.stage}</div>
-          <Progress percent={stream.task?.progress ?? 0} />
+          <div role="status">{stream.reconnecting ? '正在重新连接…' : activeTask?.stage}</div>
+          <Progress percent={activeTask?.progress ?? 0} />
           {stream.text && <pre className="drama-output">{stream.text}</pre>}
         </Card>
       )}

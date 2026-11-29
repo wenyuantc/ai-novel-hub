@@ -2,13 +2,19 @@ from app.plugins import load
 from tests.helpers import create_project, register
 
 
-def test_drama_registers_text_and_image_tasks():
+def test_drama_registers_text_image_video_and_merge_tasks():
     registry = load()
     manifest = registry.get("drama")
     assert manifest is not None
     kinds = {kind for handler in manifest.task_handlers for kind in handler.kinds}
-    assert kinds == {"drama.rewrite", "drama.extract", "drama.storyboard", "drama.prompts", "drama.image"}
+    assert kinds == {
+        "drama.rewrite", "drama.extract", "drama.storyboard", "drama.prompts", "drama.image", "drama.video",
+        "drama.merge",
+    }
     assert all(registry.plugin_of_kind(kind) == "drama" for kind in kinds)
+    assert registry.handler("drama.video").admission_model_type == "video"
+    assert registry.handler("drama.merge").non_ai_admission is True
+    assert {"drama_asset_images", "drama_shot_videos", "drama_exports"} <= manifest.not_exported.keys()
 
 
 async def test_drama_switch_preserves_series(client, system_admin):

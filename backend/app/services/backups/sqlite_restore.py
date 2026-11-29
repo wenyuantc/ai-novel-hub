@@ -22,6 +22,18 @@ def _snapshot_revision(path: Path) -> str:
         versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
         if len(versions) != 1 or not isinstance(revision := versions[0][0], str) or not revision.isdecimal():
             raise ValueError("无法识别快照的迁移版本")
+        drama_media = {
+            "drama_shot_videos": {"id", "shot_id", "job_id", "task_id", "status", "media_object_id",
+                                  "poster_object_id", "duration_ms", "params", "error_message", "is_selected",
+                                  "created_at", "updated_at"},
+            "drama_exports": {"id", "episode_id", "task_id", "status", "shot_video_ids", "params",
+                              "media_object_id", "duration_ms", "error_message", "created_at", "updated_at"},
+        }
+        for table, required in drama_media.items():
+            if (table in tables) != (int(revision) >= 86):
+                raise ValueError("快照的短剧视频与成片表和迁移版本不一致")
+            if table in tables and not required <= {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+                raise ValueError("快照的短剧视频与成片表不完整")
         preferences = "drama_episode_model_preferences"
         if (preferences in tables) != (int(revision) >= 85):
             raise ValueError("快照的短剧模型偏好表与迁移版本不一致")

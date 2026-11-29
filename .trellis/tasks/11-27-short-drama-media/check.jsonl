@@ -4,3 +4,6 @@
 {"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "核对跨层数据流一致"}
 {"file": ".trellis/spec/backend/ai-usage.md", "reason": "核对计费与预算"}
 {"file": ".trellis/spec/backend/project-transfer.md", "reason": "核对媒体不进备份"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "完整媒体制作接口、任务、版本、权限与生命周期契约"}
+{"file": ".trellis/spec/backend/media-storage.md", "reason": "媒体读取、FFmpeg与前端播放器契约"}
+{"file": ".trellis/spec/backend/ai-media-models.md", "reason": "外部台账、视频发送围栏、取消续等与计量"}

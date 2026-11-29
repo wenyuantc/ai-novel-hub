@@ -14,6 +14,9 @@ describe('短剧插件', () => {
   it('已登记的短剧任务在任务中心显示中文并允许编辑者实时订阅', () => {
     expect(taskKindLabel('drama.rewrite')).toBe('改写短剧剧本')
     expect(canStreamTask('drama.rewrite', true)).toBe(true)
+    expect(canStreamTask('drama.video', true)).toBe(true)
+    expect(canStreamTask('drama.merge', true)).toBe(false)
+    expect(taskKindLabel('drama.merge')).toBe('拼接导出成片')
     expect(canStreamTask('drama.unknown', true)).toBe(false)
   })
   it('按作品章节顺序建集，拒绝跳章、缺失章节和超过二十章', () => {

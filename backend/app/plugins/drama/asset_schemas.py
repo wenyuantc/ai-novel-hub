@@ -141,7 +141,7 @@ class ImageOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    owner_type: Literal["look"]
+    owner_type: Literal["look", "scene", "prop"]
     owner_id: int
     source: Literal["generated", "uploaded", "novel"]
     status: Literal["pending", "ready", "failed"]
@@ -166,7 +166,21 @@ class LibraryCharacterOut(CharacterOut):
     looks: list[LibraryLookOut]
 
 
+class LibrarySceneOut(SceneOut):
+    selected_image: ImageOut | None
+    image_count: int
+    pending_image_count: int
+    latest_image_error: str | None
+
+
+class LibraryPropOut(PropOut):
+    selected_image: ImageOut | None
+    image_count: int
+    pending_image_count: int
+    latest_image_error: str | None
+
+
 class AssetsOut(BaseModel):
     characters: list[LibraryCharacterOut]
-    scenes: list[SceneOut]
-    props: list[PropOut]
+    scenes: list[LibrarySceneOut]
+    props: list[LibraryPropOut]

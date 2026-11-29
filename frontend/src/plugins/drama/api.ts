@@ -19,6 +19,8 @@ export interface EpisodeSummary {
   number: number
   title: string
   revision: number
+  status?: 'draft' | 'active' | 'completed'
+  resolution?: '480p' | '720p' | '1080p'
 }
 
 export interface Episode extends EpisodeSummary {
@@ -29,9 +31,9 @@ export interface Episode extends EpisodeSummary {
 }
 
 export type EpisodeModelType = 'text' | 'image' | 'video'
-export type EpisodeModelIds = Record<EpisodeModelType, number | null>
+export type EpisodeModelIds = Record<EpisodeModelType, number | null> & { instances?: Partial<Record<EpisodeModelType, string | null>> }
 
-export type DramaTaskKind = 'drama.rewrite' | 'drama.extract' | 'drama.storyboard' | 'drama.prompts' | 'drama.image'
+export type DramaTaskKind = 'drama.rewrite' | 'drama.extract' | 'drama.storyboard' | 'drama.prompts' | 'drama.image' | 'drama.video' | 'drama.merge'
 export type SeriesInput = Pick<Series, 'title' | 'aspect_ratio' | 'style' | 'description'>
 const base = '/plugins/drama'
 const series = (id: number) => base + '/series/' + id
@@ -39,8 +41,8 @@ const episode = (id: number) => base + '/episodes/' + id
 export const dramaApi = {
   episodeModels: (eid: number, isCurrent: () => boolean) =>
     dramaActorRequest<EpisodeModelIds>(episode(eid) + '/models', {method:'GET', isCurrent}),
-  setEpisodeModel: (eid: number, type: EpisodeModelType, id: number | null, isCurrent: () => boolean) =>
-    dramaWrite<EpisodeModelIds>(episode(eid) + '/models', {method:'PATCH', body:{[type]:id}, isCurrent}),
+  setEpisodeModel: (eid: number, type: EpisodeModelType, id: number | null, isCurrent: () => boolean, expectedInstance?: string) =>
+    dramaWrite<EpisodeModelIds>(episode(eid) + '/models', {method:'PATCH', body:{[type]:id, ...(expectedInstance ? {expected_instances:{[type]:expectedInstance}} : {})}, isCurrent}),
   styles: () => api.get<{ key: string; label: string }[]>(base + '/styles'),
   list: (pid: number) => api.get<Series[]>(base + '/projects/' + pid + '/series'),
   create: (pid: number, body: SeriesInput) =>
@@ -55,7 +57,7 @@ export const dramaApi = {
   episode: (eid: number) => api.get<Episode>(episode(eid)),
   updateEpisode: (
     eid: number,
-    body: Partial<Pick<Episode, 'source_text' | 'script' | 'script_skipped' | 'title'>> & { revision: number },
+    body: Partial<Pick<Episode, 'source_text' | 'script' | 'script_skipped' | 'title' | 'status' | 'resolution'>> & { revision: number },
   ) => dramaWrite<Episode>(episode(eid), { method: 'PATCH', body }),
   deleteEpisode: (eid: number, revision: number) =>
     dramaWrite<void>(episode(eid), { method: 'DELETE', query: { revision } }),

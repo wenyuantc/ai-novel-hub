@@ -18,10 +18,13 @@ def _series(pid):
 
 async def backup_notice(db: AsyncSession, project_id: int) -> str | None:
     history = select(m.DramaAssetImage.id).where(
-        m.DramaAssetImage.owner_type == "look", m.DramaAssetImage.series_id.in_(_series(project_id))
+        m.DramaAssetImage.series_id.in_(_series(project_id))
     )
-    if await db.scalar(select(history.exists())):
-        return "短剧造型和当前图片提示词随备份保存。造型图片文件及图片历史（含选定记录）留在原实例，导入后可重新生图。"
+    videos = select(m.DramaShotVideo.id).where(m.DramaShotVideo.shot_id.in_(_shots(project_id)))
+    exports = select(m.DramaExport.id).where(m.DramaExport.episode_id.in_(_episodes(project_id)))
+    if await db.scalar(select(history.exists() | videos.exists() | exports.exists())):
+        return ("短剧文字素材、造型和当前提示词随备份保存。图片与视频文件、图片历史（含选定记录）、"
+                "分镜视频版本及成片留在原实例，不包含在备份中；导入后可重新制作。")
     return None
 
 

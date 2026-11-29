@@ -118,6 +118,13 @@ async def library(db: AsyncSession, series_id: int, episode_id: int | None = Non
     ]
     prop_query = select(DramaProp).where(DramaProp.series_id == series_id).order_by(DramaProp.id)
     props = [_fields(row) for row in await db.scalars(_for_episode(prop_query, DramaProp, episode_id))]
+    if include_images:
+        for kind, model, rows in (("scene", DramaScene, scenes), ("prop", DramaProp, props)):
+            summary = await library_overviews(
+                db, series_id, select(model.id).where(model.series_id == series_id), owner_type=kind,
+            )
+            for item in rows:
+                item.update(summary[item["id"]])
     return {"characters": characters, "scenes": scenes, "props": props}
 
 

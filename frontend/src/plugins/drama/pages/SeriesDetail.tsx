@@ -95,7 +95,7 @@ function SeriesDetail({ pid, sid, access }: { pid: number; sid: number; access: 
             key: 'assets',
             label: '素材库',
             children: (
-              <TaskPanel sid={sid} access={access} refresh={refresh}>
+              <TaskPanel pid={pid} sid={sid} access={access} refresh={refresh}>
                 {(run, imageAction) => (
                   <AssetStep
                     pid={pid}

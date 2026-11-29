@@ -4,7 +4,9 @@ import type { FeaturePlugin } from '../types'
 export const dramaPlugin: FeaturePlugin = {
   id: 'drama',
   tasks: {
-    'drama.image': { label: '生成造型图片', collaboratorStream: true },
+    'drama.image': { label: '生成素材图片', collaboratorStream: true },
+    'drama.video': { label: '生成分镜视频', collaboratorStream: true },
+    'drama.merge': { label: '拼接导出成片', collaboratorStream: false },
     'drama.rewrite': { label: '改写短剧剧本', collaboratorStream: true },
     'drama.extract': { label: '提取短剧素材', collaboratorStream: true },
     'drama.storyboard': { label: '拆解短剧分镜', collaboratorStream: true },

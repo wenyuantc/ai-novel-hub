@@ -16,3 +16,6 @@
 {"file": ".trellis/tasks/archive/2026-11/11-27-media-storage/design.md", "reason": "媒体存储设计"}
 {"file": ".trellis/tasks/archive/2026-11/11-27-ai-media-models/design.md", "reason": "模型接入设计"}
 {"file": ".trellis/tasks/archive/2026-11/11-27-short-drama-plugin/design.md", "reason": "短剧文本段设计"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "完整媒体制作接口、任务、版本、权限与生命周期契约"}
+{"file": ".trellis/spec/backend/media-storage.md", "reason": "媒体读取、FFmpeg与前端播放器契约"}
+{"file": ".trellis/spec/backend/ai-media-models.md", "reason": "外部台账、视频发送围栏、取消续等与计量"}

@@ -647,7 +647,7 @@ async def test_progressions_round_trip_preserves_historical_references(client, a
     p, ids = await _setup(client, app)
     temporal = await _seed_progression_changes(app, p["id"], ids)
     data = await _backup(client, p["id"])
-    assert data["version"] == 19 and data["app_schema"] == "0085"
+    assert data["version"] == 19 and data["app_schema"] == "0086"
     types = data["tables"]["relationship_types"]
     assert {temporal["friend"], temporal["enemy"], temporal["confidant"], temporal["kin"]} <= {t["id"] for t in types}
     # 强制全局关系类型映射：朋友只被历史基线引用，模拟不同实例中的原 ID。
@@ -1444,10 +1444,13 @@ async def test_upload_body_limit_before_parsing(client, app, monkeypatch):
 
     middleware = next(m for m in app.user_middleware if m.cls.__name__ == "UploadLimitMiddleware")
     rules = middleware.kwargs["rules"]
+    backup_rule = next(rule for rule in rules if rule[0] == "POST"
+                       and rule[1].fullmatch("/api/v1/projects/import/preview"))
     monkeypatch.setattr(
         upload_limit.UploadLimitMiddleware,
         "_match",
-        lambda self, scope: (2048, rules[-1][3]) if scope.get("path", "").endswith("/import/preview") else None,
+        lambda self, scope: (2048, backup_rule[3]) if scope.get("method") == backup_rule[0]
+        and backup_rule[1].fullmatch(scope.get("path", "")) else None,
     )
     resp = await client.post(
         f"{API}/import/preview",
@@ -1663,7 +1666,7 @@ async def _typed_fields_backup(client, app):
 
 async def test_typed_v4_roundtrip_remaps_all_history_and_resets_revision(client, app):
     project, data = await _typed_fields_backup(client, app)
-    assert (data["version"], data["app_schema"]) == (19, "0085")
+    assert (data["version"], data["app_schema"]) == (19, "0086")
     assert "fields_revision" not in data["project"]
     assert len(data["tables"]["setting_reference_handles"]) == 2
     imported = await _import(client, data)

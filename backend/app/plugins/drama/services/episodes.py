@@ -87,8 +87,11 @@ async def update_series(db, actor, sid, body: SeriesPatch):
 
 
 async def delete_series(db, actor, sid, revision):
+    from app.plugins.drama.services.media_lifecycle import discard_series
+
     row = await get_series(db, actor, sid, "content.edit")
     check_revision(row, revision)
+    await discard_series(db, row)
     await discard_owner_images(db, row, row)
     await db.delete(row)
     await db.commit()
@@ -184,7 +187,10 @@ async def update_episode(db, actor, eid, body: EpisodePatch):
 
 
 async def delete_episode(db, actor, eid, revision):
-    _, row = await get_episode(db, actor, eid, "content.edit")
+    from app.plugins.drama.services.media_lifecycle import discard_episodes
+
+    series, row = await get_episode(db, actor, eid, "content.edit")
     check_revision(row, revision)
+    await discard_episodes(db, series.project_id, [eid])
     await db.delete(row)
     await db.commit()

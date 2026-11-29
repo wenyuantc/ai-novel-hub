@@ -40,9 +40,13 @@ async def _check_budget(
             raise BadRequestError("预计生成费用超过可用预算")
 
 
-async def check_image_budget(db: AsyncSession, identity: storage.UsageCallIdentity, *, now: datetime) -> None:
+async def check_image_budget(
+    db: AsyncSession, identity: storage.UsageCallIdentity, *, now: datetime, count: int = 1
+) -> None:
+    if type(count) is not int or not 1 <= count <= 30:
+        raise BadRequestError("图片数量无效")
     price = await _current_price(db, identity, now)
-    await _check_budget(db, identity, storage.UsageMeasurement(image_count=1), now, price)
+    await _check_budget(db, identity, storage.UsageMeasurement(image_count=count), now, price)
 
 
 def _video_measurement(seconds: int) -> storage.UsageMeasurement:

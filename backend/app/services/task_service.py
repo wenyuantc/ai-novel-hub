@@ -28,6 +28,7 @@ import app.services.task_engine.handlers  # noqa: F401  导入即注册内置任
 from app.core.errors import ConflictError, NotFoundError
 from app.models import AgentChange, Chapter, Project, Task, TaskWorkRecord, User
 from app.models.entities import ACTIVE_TASK_STATUSES, FINISHED_TASK_STATUSES, OPEN_TASK_STATUSES
+from app.plugins.registry import current as current_plugins
 from app.plugins.state import require_kind_enabled
 from app.schemas.rich_document_review import ReviewIdentity
 from app.schemas.scene_ai import SceneTarget, parse_target
@@ -66,7 +67,7 @@ _AGENT_ACTOR_TOKEN_VERSION = "_agent_actor_token_version"
 _WIZARD_ACTOR_TOKEN_VERSION = "_wizard_actor_token_version"
 _SERVER_TASK_KEYS = frozenset({
     _TASK_ACTOR_TOKEN_VERSION, _AGENT_ACTOR_TOKEN_VERSION, _WIZARD_ACTOR_TOKEN_VERSION,
-    "_collaboration_grant", "_project_model", "_shared_embedding", "_chapter_claim", "_batch_attempt",
+    "_collaboration_grant", "_project_model", "_shared_embedding", "_local_media", "_chapter_claim", "_batch_attempt",
     "_batch_completion", "_batch_outcome_unknown", "_analysis_pending", "_analysis_completion",
     "_analysis_proposal_source", "_wizard_pending",
     "_wizard_completion", "_external_execution", "_external_snapshot_mac", "_admin_chapter_cancel",
@@ -335,6 +336,7 @@ def to_out(
         "scene_id": scene_id if type(scene_id) is int and scene_id > 0 else None,
         "outline_id": _request_int(task, "outline_id") if task.kind == "outline.expand" else None,
         "skill": _skill_ref(task),
+        "plugin_scope": current_plugins.get().task_scope(task),
     }
     if task.kind == "ai.video_probe" and task.status == "succeeded" and isinstance(task.result, dict):
         object_id = task.result.get("result_object_id")
@@ -603,6 +605,21 @@ async def create_task(
                     grant_identity=accepted_model.grant_identity,
                 )
             elif (accepted_model is None
+                  and getattr(handler, "non_ai_admission", False) is True
+                  and getattr(handler, "collaboration_execution_ready", False) is True
+                  and getattr(handler, "execution_identity_aware", False) is True
+                  and isinstance(spec.input, dict) and GRANT_KEY in spec.input):
+                # 本地制作任务无模型，仍必须绑定由 handler 锁后取得的原编辑邀请轮次。
+                spec_grant = task_grant_identity(spec.input)
+                if (spec_grant is None or retry_of is not None
+                        and task_grant_identity(retry_of.input) != spec_grant):
+                    await db.rollback()
+                    raise ConflictError("任务授权轮次已变化，请重新发起")
+                await project_access.require_project(
+                    db, user_id, spec.project_id, "content.edit", for_update=True, visibility_write=True,
+                    grant_identity=spec_grant,
+                )
+            elif (accepted_model is None
                   and (retry_of is None or (GRANT_KEY in (retry_of.input or {})
                                             and task_grant_identity(retry_of.input) == task_grant_identity(spec.input)))
                   and getattr(handler, "shared_embedding_admission", False) is True
@@ -715,7 +732,8 @@ async def retry_task(
         visibility_write=(task.kind in ("chapter.generate", "chapter.polish", "chapter.revise")
                           or getattr(get_handler(task.kind), "admission_preflight_aware", False) is True
                           # 协作 kb.index 重试在同一事务重新受理（需发送写门禁），门禁须先于作品父行锁。
-                          or getattr(get_handler(task.kind), "shared_embedding_admission", False) is True),
+                          or getattr(get_handler(task.kind), "shared_embedding_admission", False) is True
+                          or getattr(get_handler(task.kind), "non_ai_admission", False) is True),
     )
     if task.admin_cancel_operation_id is not None or task.execution_key is not None:
         raise ConflictError("取消请求正在安全收尾，不能重试")

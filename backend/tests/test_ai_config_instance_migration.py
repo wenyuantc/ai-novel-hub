@@ -333,14 +333,18 @@ async def test_new_config_id_reuse_gets_new_uuid_and_single_book_excludes_config
     await register(client, "config-instance-owner")
     supplied = str(uuid4())
     original = await create_ai_config(client, instance_key=supplied)
-    assert "instance_key" not in original
+    _canonical(original["instance_key"])
+    assert original["instance_key"] != supplied
     async with app.state.sessionmaker() as db:
         initial_key = (await db.get(AIConfig, original["id"])).instance_key
+        assert original["instance_key"] == initial_key
     supplied_update = str(uuid4())
     updated = await client.patch(f"/api/v1/ai-configs/{original['id']}", json={
         "name": "更新后的模型", "instance_key": supplied_update,
     })
-    assert updated.status_code == 200 and "instance_key" not in updated.json()
+    assert updated.status_code == 200 and updated.json()["instance_key"] == initial_key
+    _canonical(updated.json()["instance_key"])
+    assert updated.json()["instance_key"] != supplied_update
     project = await create_project(client)
     async with app.state.sessionmaker() as db:
         row = await db.get(AIConfig, original["id"])
@@ -360,6 +364,10 @@ async def test_new_config_id_reuse_gets_new_uuid_and_single_book_excludes_config
         await db.commit()
         _canonical(replacement.instance_key)
         assert replacement.id == old_id and replacement.instance_key != old_key
+    current = (await client.get("/api/v1/ai-configs")).json()
+    replacement_out = next(config for config in current if config["id"] == old_id)
+    assert replacement_out["instance_key"] == replacement.instance_key
+    assert replacement_out["instance_key"] != original["instance_key"]
     backup = await client.get(f"/api/v1/projects/{project['id']}/backup", params={"logs": "true"})
     assert backup.status_code == 200, backup.text
     assert "ai_configs" not in backup.json()["tables"]

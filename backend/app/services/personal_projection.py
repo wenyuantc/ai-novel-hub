@@ -57,7 +57,7 @@ _EFFECT_KIND = {"tasks": "tasks", "generation_logs": "logs"}
 _INTERNAL_FIELDS = frozenset({
     "_project_model", "_shared_embedding", "_collaboration_grant", "_resolved_project_model", "_external_claim_id",
     "_external_task_key", "_external_outcome_unknown", "_external_execution", "_external_snapshot_mac",
-    "_model_binding", "_model_source",
+    "_model_binding", "_model_source", "_local_media",
     "_model_config_owner_id", "_memory_ref_ids", "_memory_analysis_id", "_analysis_index_receipt",
     "_manual_memory_ref_ids",
     "_analysis_proposal_source", "_agent_task_origin",

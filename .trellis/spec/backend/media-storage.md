@@ -43,3 +43,15 @@
 ## 7. 业务接入示例
 
 已有文件须按其 `location_id` 读取。若按全站当前设置拼接磁盘路径，管理员切换到 S3 后，原本在磁盘上的文件便无法打开。读取既有文件时使用媒体 UUID，界面使用 `MediaImage` 或 `MediaVideo`；存回一份独立素材时使用 `service.copy`。
+
+## 8. FFmpeg 处理
+
+核心 `app.media.ffmpeg` 提供 `probe_duration(path, *, settings=None) -> int`（毫秒）、`extract_poster(path, out, at=0.5, *, settings=None)` 和 `concat(inputs, out, *, width, height, settings=None)`。调用方传当前 `ctx.settings`，确保测试覆盖和 `backend/.env` 的 `FFMPEG_BIN`／`FFPROBE_BIN` 生效；留空时从 PATH 查找。两份 Compose 透传配置，Docker 运行镜像内置程序。
+
+子进程用参数列表而非 shell；下载来的文件解码仅允许 `file,pipe` 协议。标准输出和错误保留有界尾部，向用户返回安全的处理失败或缺安装提示。超时及取消必须终止、必要时杀死并回收子进程，不能留编码器后台运行。`temporary_directory` 的清理也须在取消时完成。
+
+`concat` 接受 1 至 200 段、偶数且不超过 3840 的尺寸。每段分别归一化尺寸、30fps、像素比例和音轨，无音轨补静音，再按受控数字文件清单拼接；输出 H.264／AAC、`+faststart`。媒体后端不参与本地路径推导：先 `open_range` 读文件，再把输出 `store` 回媒体存储。
+
+验证入口 `test_media_ffmpeg.py`：两段不同分辨率／帧率、其中一段无音轨，断言成片实际总时长、尺寸、音轨和海报；缺程序、取消、超时及 `.env` 配置均有回归。容器验证须实际调用这些函数，单独看到 `ffmpeg -version` 不足以证明 H.264／AAC 能工作。
+
+前端 `MediaVideo` 使用原生控件、`preload="metadata"`、显式整数宽高，`loading="lazy"` 作渐进增强。`posterObjectId=string` 使用独立海报 UUID，`null` 不请求海报，省略仍兼容原视频 `variant=poster`；成片无海报时传 `null`，避免发起不存在的派生请求。

@@ -21,6 +21,7 @@ from app.plugins.drama.services.task_material import (
     validate_references,
 )
 from app.plugins.drama.services.task_results import apply_draft
+from app.plugins.drama.services.task_scope import scope_out
 from app.services import ai_config_service, collaboration_ai_guard, project_access, project_ai_config
 from app.services.ai_dispatch import VisibilityStamp, read_visibility_stamp
 from app.services.project_service import get_execution_project
@@ -69,6 +70,7 @@ def _guard(ctx, execution, binding, stamp):
 
 
 class DramaHandler:
+    scope_out = staticmethod(scope_out)
     kinds = tuple(_TITLES)
     execution_identity_aware = True
     admission_preflight_aware = True

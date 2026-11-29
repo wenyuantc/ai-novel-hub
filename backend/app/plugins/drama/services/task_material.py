@@ -2,8 +2,9 @@
 
 import re
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 
 from app.core.errors import BadRequestError, NotFoundError
@@ -28,8 +29,16 @@ class StartDramaTask(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     kind: TaskKind
     ai_config_id: PositiveId | None = None
+    expected_config_instance_key: str | None = None
     asset_types: list[AssetType] = Field(default_factory=list, max_length=3)
     targets: list[PromptTarget] = Field(default_factory=list, max_length=200)
+
+    @field_validator("expected_config_instance_key")
+    @classmethod
+    def config_identity(cls, value):
+        if value is not None and str(UUID(value)) != value:
+            raise ValueError("模型配置身份无效")
+        return value
 
     @model_validator(mode="after")
     def check_targets(self):

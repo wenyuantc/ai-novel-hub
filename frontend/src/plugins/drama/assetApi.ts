@@ -8,10 +8,19 @@ import type {
   LookImage,
   EpisodeVersion,
   MemberKind,
+  ImageOwner,
 } from './assetTypes'
 
 const base = '/plugins/drama'
 export const dramaAssetApi = {
+  images: (type: ImageOwner, id: number) => api.get<LookImage[]>(`${base}/assets/${type}/${id}/images`),
+  uploadImage: (type: ImageOwner, id: number, file: File, isCurrent: () => boolean) => {
+    const body = new FormData()
+    body.append('file', file)
+    return dramaWrite<LookImage>(`${base}/assets/${type}/${id}/images/upload`, { method: 'POST', body, isCurrent })
+  },
+  fromNovel: (type: ImageOwner, id: number, isCurrent: () => boolean) =>
+    dramaWrite<LookImage>(`${base}/assets/${type}/${id}/images/from-novel`, { method: 'POST', isCurrent }),
   lookImages: (id: number) => api.get<LookImage[]>(`${base}/assets/look/${id}/images`),
   selectImage: (id: number) =>
     dramaWrite<LookImage>(`${base}/asset-images/${id}`, { method: 'PATCH', body: { is_selected: true } }),

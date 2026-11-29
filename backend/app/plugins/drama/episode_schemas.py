@@ -1,8 +1,9 @@
 """剧集、来源快照与分镜的 HTTP 契约。"""
 
 from typing import Annotated, Literal
+from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.core.errors import BadRequestError
 
@@ -149,3 +150,21 @@ class EpisodeModels(Body):
     text: ConfigId | None = None
     image: ConfigId | None = None
     video: ConfigId | None = None
+
+
+ModelKind = Literal["text", "image", "video"]
+
+
+class EpisodeModelsPatch(EpisodeModels):
+    expected_instances: dict[ModelKind, str] = Field(default_factory=dict)
+
+    @field_validator("expected_instances")
+    @classmethod
+    def identities(cls, value):
+        if any(str(UUID(key)) != key for key in value.values()):
+            raise ValueError("模型配置身份无效")
+        return value
+
+
+class EpisodeModelsOut(EpisodeModels):
+    instances: dict[ModelKind, str | None] = Field(default_factory=dict)

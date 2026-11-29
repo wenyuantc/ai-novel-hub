@@ -61,3 +61,12 @@ it('型号目录未确认时阻止该类型调用，可由用户明确清除', a
   expect(html).toContain('清除选择')
   expect(html).not.toContain('data-model-type="text"')
 })
+
+
+it('配置数值ID复用时必须重选，不能把旧偏好发送给新模型实例', async () => {
+  const { confirmEpisodeModel } = await import('../useEpisodeModelSettings')
+  const prefs = { text: null, image: null, video: 11, instances: {video:'old-instance'} }
+  const config = {id:11,model_type:'video',instance_key:'new-instance'} as import('../../../api/types').AIConfig
+  expect(confirmEpisodeModel(prefs,'video',[config])).toBeUndefined()
+  expect(confirmEpisodeModel({...prefs,instances:{video:'new-instance'}},'video',[config])).toBe(11)
+})

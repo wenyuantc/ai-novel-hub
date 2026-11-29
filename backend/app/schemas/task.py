@@ -55,6 +55,8 @@ class TaskOut(BaseModel):
     title: str
     project_id: int | None
     chapter_id: int | None
+    # 插件作用域的安全定位，不公开任务输入、提示词或私人模型配置。
+    plugin_scope: dict[str, int] | None = None
     scene_id: int | None = None
     progress: int
     stage: str

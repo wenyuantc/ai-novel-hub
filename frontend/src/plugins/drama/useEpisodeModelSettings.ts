@@ -10,6 +10,7 @@ export interface EpisodeModelBinding {
   unavailable?: readonly EpisodeModelType[]
   /** undefined 表示选择尚未确认，null 表示使用默认模型。 */
   configFor: (type: EpisodeModelType) => number | null | undefined
+  instanceFor?: (type: EpisodeModelType) => string | undefined
   reload?: () => void
 }
 
@@ -18,7 +19,8 @@ export const EPISODE_MODEL_TYPES = ['text', 'image', 'video'] as const
 export function confirmEpisodeModel(prefs: EpisodeModelIds, type: EpisodeModelType, catalog: readonly AIConfig[]) {
   const id = prefs[type]
   if (id === null) return null
-  return catalog.some((config) => config.id === id && config.model_type === type) ? id : undefined
+  const instance = prefs.instances?.[type]
+  return catalog.some((config) => config.id === id && config.model_type === type && (instance == null || config.instance_key === instance)) ? id : undefined
 }
 
 export function useEpisodeModelSettings(eid: number, enabled: boolean, current: () => boolean) {
@@ -70,13 +72,22 @@ export function useEpisodeModelSettings(eid: number, enabled: boolean, current: 
     if (!ready || !values || writing.current || !current()) return undefined
     return confirmEpisodeModel(values, type, useAIConfigStore.getState().configs)
   }
+  const instanceFor = (type: EpisodeModelType) => {
+    const id = configFor(type)
+    if (id === undefined) return undefined
+    const seen = catalog.find((config) => config.id === id || (id === null && config.model_type === type && config.is_default))
+    const currentCatalog = useAIConfigStore.getState().configs
+    return seen && currentCatalog.some((config) => config.id === seen.id && config.instance_key === seen.instance_key) ? seen.instance_key : undefined
+  }
   const change = async (type: EpisodeModelType, id: number | null) => {
     if (!ready || !current() || writing.current || values?.[type] === id) return
     writing.current = true
     setSaving(true)
     setSaveError('')
     try {
-      const updated = await dramaApi.setEpisodeModel(eid, type, id, current)
+      const seen = catalog.find((config) => config.id === id && config.model_type === type)
+      if (id !== null && (!seen || !useAIConfigStore.getState().configs.some((config) => config.id === id && config.instance_key === seen.instance_key))) throw new Error('模型配置已变化，请重新选择。')
+      const updated = await dramaApi.setEpisodeModel(eid, type, id, current, seen?.instance_key)
       if (current()) prefs.setData(() => updated, { invalidatePending: true })
     } catch (e) {
       if (current()) {
@@ -96,6 +107,6 @@ export function useEpisodeModelSettings(eid: number, enabled: boolean, current: 
     error: prefs.error || saveError,
     reload,
     change,
-    binding: { ready, unavailable, configFor, reload },
+    binding: { ready, unavailable, configFor, instanceFor, reload } as EpisodeModelBinding,
   }
 }

@@ -87,6 +87,7 @@ class TaskHandler(Protocol):
     # 关停/失联后以新执行键重新领取同一任务，用户/管理员取消仍调用 on_abort。
     # 可选：async def on_success(self, ctx: TaskContext, task: Task) -> None
     #   任务写入 succeeded 后、广播 done 之前调用（引擎用 getattr 探测）；异常只记日志，不影响任务状态。
+    # 可选（插件）：def scope_out(task) -> dict[str, int] | None，返回公开定位 ID，不暴露原始输入。
     # 可选（多步任务，task_service 用 getattr 探测）：
     #   async def validate_retry(self, db, ctx, *, user_id: int, task: Task) -> TaskSpec   重试时代替 validate_and_claim
     #   async def revalidate_resume(self, db, ctx, task: Task) -> None                     待审核任务继续前重新校验

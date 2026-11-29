@@ -225,3 +225,8 @@ class DramaEpisodeModelPreference(Base):
     text_config_id: Mapped[int | None] = mapped_column(ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True)
     image_config_id: Mapped[int | None] = mapped_column(ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True)
     video_config_id: Mapped[int | None] = mapped_column(ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True)
+
+
+# 独立模块不导入本文件，避免插件登记期间的模型循环导入。
+from app.plugins.drama.export_models import DramaExport as DramaExport  # noqa: E402
+from app.plugins.drama.video_models import DramaShotVideo as DramaShotVideo  # noqa: E402

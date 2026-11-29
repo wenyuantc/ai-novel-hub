@@ -187,7 +187,7 @@ def advance_checkpoint(
 def frozen_project_owner_id(identity: TaskExecutionIdentity) -> int | None:
     """协作执行领取时冻结的作品作者（E4i-b2）；作者执行（无 grant）为 None。
 
-    只取自原领取快照里服务端写入的模型 / 共享向量绑定（`project_owner_id`），不读当前数据库，
+    只取自原领取快照里服务端写入的模型 / 共享向量 / 本地制作绑定（`project_owner_id`），不读当前数据库，
     供引擎在取发送写门禁前与 actor 一起按 ID 升序锁 User 行；锁后仍由 `require_write_execution`
     核对 `project.user_id`。协作任务缺少可用绑定、多个绑定不一致或作者等于 actor 时失败关闭。
     """
@@ -198,10 +198,16 @@ def frozen_project_owner_id(identity: TaskExecutionIdentity) -> int | None:
     try:
         task_input = identity.input
         owners: set[int] = set()
-        for key in ("_project_model", "_shared_embedding"):
+        for key in ("_project_model", "_shared_embedding", "_local_media"):
             if key not in task_input:
                 continue
             binding = task_input[key]
+            if key == "_local_media":
+                from app.services.task_engine.registry import get_handler
+
+                if (getattr(get_handler(identity.kind), "non_ai_admission", False) is not True
+                        or not isinstance(binding, dict) or set(binding) != {"project_owner_id"}):
+                    raise ValueError
             owner = binding.get("project_owner_id") if isinstance(binding, dict) else None
             if type(owner) is not int or owner <= 0:
                 raise ValueError
