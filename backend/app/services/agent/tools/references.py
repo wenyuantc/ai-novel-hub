@@ -157,7 +157,13 @@ async def owned_reference(ctx: ToolCtx, model: type, value: Any) -> None:
         raise NotFoundError("不存在")
 
 
-async def validate_references(ctx: ToolCtx, values: Any, *, id_model: type | None = None) -> None:
+async def validate_references(
+    ctx: ToolCtx,
+    values: Any,
+    *,
+    id_model: type | None = None,
+    allowed_extra_keys: frozenset[str] = frozenset(),
+) -> None:
     if not isinstance(values, dict):
         return
     # 公共 EntityRef 的 id 由 kind 决定；仍继续遍历所有键，不能让额外嵌套 ID 绕过边界。
@@ -184,16 +190,19 @@ async def validate_references(ctx: ToolCtx, values: Any, *, id_model: type | Non
         elif key.endswith("_ids") and key != "suggestion_ids":
             model = _MODELS.get(key[:-1])
             if model is None:
-                raise BadRequestError(f"不支持的引用参数：{key}")
-            if not isinstance(value, list):
-                raise BadRequestError("引用 ID 列表格式不正确")
-            for item in value:
-                await owned_reference(ctx, model, item)
+                if key not in allowed_extra_keys:
+                    raise BadRequestError(f"不支持的引用参数：{key}")
+            else:
+                if not isinstance(value, list):
+                    raise BadRequestError("引用 ID 列表格式不正确")
+                for item in value:
+                    await owned_reference(ctx, model, item)
         elif key.endswith("_id"):
-            raise BadRequestError(f"不支持的引用参数：{key}")
+            if key not in allowed_extra_keys:
+                raise BadRequestError(f"不支持的引用参数：{key}")
         if isinstance(value, dict):
-            await validate_references(ctx, value)
+            await validate_references(ctx, value, allowed_extra_keys=allowed_extra_keys)
         elif isinstance(value, list):
             nested_model = {"stages": CareerStage, "plans": ChapterPlan}.get(key)
             for item in value:
-                await validate_references(ctx, item, id_model=nested_model)
+                await validate_references(ctx, item, id_model=nested_model, allowed_extra_keys=allowed_extra_keys)

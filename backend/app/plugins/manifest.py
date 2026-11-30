@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from typing import Any
 
 from fastapi import APIRouter
 
@@ -21,3 +22,5 @@ class PluginManifest:
     transfer_notice: TransferNotice | None = None
     # method、插件路由模板、请求体字节上限、超限说明；模板参数仅匹配一个路径段。
     upload_limits: tuple[tuple[str, str, int, str], ...] = ()
+    # 插件贡献给项目智能体的白名单工具（启用插件时自动暴露，停用时彻底隐藏）。
+    agent_tools: tuple[Any, ...] = ()

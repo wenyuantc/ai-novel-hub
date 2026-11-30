@@ -14,6 +14,9 @@ class PageContext(BaseModel):
     outline_id: int | None = Field(default=None, gt=0)
     character_id: int | None = Field(default=None, gt=0)
     selection: str | None = Field(default=None, max_length=2000)
+    drama_series_id: int | None = Field(default=None, gt=0)
+    drama_canvas_id: int | None = Field(default=None, gt=0)
+    selected_node_ids: list[str] | None = Field(default=None, max_length=50)
 
 
 class ConversationCreate(BaseModel):

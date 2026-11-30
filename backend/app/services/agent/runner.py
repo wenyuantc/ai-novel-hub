@@ -22,7 +22,7 @@ from app.services import ai_config_service, project_access, project_ai_config, p
 from app.services import authorization_service as authz
 from app.services.agent import context, history, mcp_tools, transactions
 from app.services.agent.external_activity import ExternalActivity, drain
-from app.services.agent.tools import get_tool, list_tools
+from app.services.agent.tools import get_tool_for_db, list_tools_for_db
 from app.services.agent.tools import tasks as tasks_tool
 from app.services.agent.tools.base import ToolCtx
 from app.services.ai_dispatch import (
@@ -481,6 +481,9 @@ def _can_auto_execute(change: AgentChange) -> bool:
         return False
     if change.tool_name == "update_career" and change.arguments.get("stages") is not None:
         return False
+    # 短剧画布结构编排与执行一律由用户确认提案，不静默自动执行。
+    if change.tool_name.startswith("drama_canvas_"):
+        return False
     return change.kind in ("small", "text")
 
 
@@ -727,7 +730,7 @@ async def _process_calls(
             if index >= checkpoint.get("allowed_calls", 0):
                 await _result(db, job, call, {"error": "本轮最多调用 8 次工具，请直接回答或分批进行"}, commit=commit)
                 continue
-            tool = get_tool(call["name"])
+            tool = await get_tool_for_db(db, call["name"])
             try:
                 args = json.loads(call["arguments"])
                 if not isinstance(args, dict):
@@ -1032,10 +1035,11 @@ async def _turn(job: AgentJob, ctx: TaskContext, sessions: mcp_tools.McpSessions
                 provider = await context.guard_agent_provider(
                     db, conversation, project, job.config, job.provider, execution=job,
                 )
+                active_tools = await list_tools_for_db(db)
         if context_error is not None:
             yield "error", context_error
             return
-        tools = [{"name": t.name, "description": t.description, "parameters": t.parameters} for t in list_tools()]
+        tools = [{"name": t.name, "description": t.description, "parameters": t.parameters} for t in active_tools]
         tools.extend(external_specs)
         used = checkpoint.get("tool_calls_used", 0)
         choice = "none" if used >= MAX_TOOL_CALLS else "auto"

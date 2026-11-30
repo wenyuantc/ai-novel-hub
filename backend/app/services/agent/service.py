@@ -52,7 +52,7 @@ from app.services import (
 from app.services.agent import access as agent_access
 from app.services.agent import conversation_operations, effects, history, mcp_tools, transactions
 from app.services.agent.external_activity import ExternalActivity, drain
-from app.services.agent.tools import get_tool
+from app.services.agent.tools import get_tool_for_db
 from app.services.agent.tools import tasks as tasks_tool
 from app.services.agent.tools.base import ToolCtx, TransactionSession
 from app.services.ai_dispatch import VisibilityPolicyError, read_visibility_stamp, require_visibility_stamp
@@ -965,7 +965,7 @@ async def execute_change(
         if source is None:
             raise ConflictError("本轮原始消息不可用，请重新发起")
         scope = await history.build_tool_scope(db, stamp, source)
-    tool = get_tool(change.tool_name)
+    tool = await get_tool_for_db(db, change.tool_name)
     if tool is None:
         raise BadRequestError("工具不存在")
     if tool.name == "start_task":

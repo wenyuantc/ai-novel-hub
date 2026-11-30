@@ -70,7 +70,7 @@ TRUNCATED = "内容过长已截断，请用分页参数读取"
 _PAGE_SECTIONS = frozenset({
     "overview", "wizard", "world", "characters", "organizations", "relationships", "careers", "setting-fields",
     "setting-categories", "foreshadows", "knowledge", "notes", "mentions", "memories", "outlines", "planning",
-    "chapters", "read",
+    "chapters", "read", "drama",
 })
 
 
@@ -651,6 +651,51 @@ async def validate_page_context(
         selection = raw["selection"][:2000]
         if chapter is not None and selection and selection in chapter.content:
             cleaned["selection"] = selection
+
+    # 短剧画布上下文校验（仅在短剧插件启用且剧集/画布归属本作品时注入）
+    raw_sid = raw.get("drama_series_id")
+    raw_cid = raw.get("drama_canvas_id")
+    if (isinstance(raw_sid, int) and not isinstance(raw_sid, bool)) or (
+        isinstance(raw_cid, int) and not isinstance(raw_cid, bool)
+    ):
+        from app.plugins import state as plugin_state
+
+        if await plugin_state.is_enabled(db, "drama"):
+            from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasNode
+            from app.plugins.drama.models import DramaSeries
+
+            if isinstance(raw_sid, int) and not isinstance(raw_sid, bool):
+                sid_ok = await db.scalar(
+                    select(DramaSeries.id).where(DramaSeries.id == raw_sid, DramaSeries.project_id == project_id)
+                )
+                if sid_ok is not None:
+                    cleaned["drama_series_id"] = sid_ok
+            if isinstance(raw_cid, int) and not isinstance(raw_cid, bool):
+                canvas_row = (
+                    await db.execute(
+                        select(DramaCanvas.id, DramaCanvas.series_id, DramaCanvas.name)
+                        .join(DramaSeries, DramaSeries.id == DramaCanvas.series_id)
+                        .where(DramaCanvas.id == raw_cid, DramaSeries.project_id == project_id)
+                    )
+                ).one_or_none()
+                if canvas_row is not None:
+                    cleaned["drama_canvas_id"] = canvas_row.id
+                    cleaned["drama_series_id"] = canvas_row.series_id
+                    cleaned["drama_canvas_name"] = canvas_row.name
+                    raw_selected = raw.get("selected_node_ids")
+                    if isinstance(raw_selected, list) and raw_selected:
+                        candidates = [str(item) for item in raw_selected[:50] if _valid_uuid(item)]
+                        if candidates:
+                            valid_ids = list(
+                                await db.scalars(
+                                    select(DramaCanvasNode.id).where(
+                                        DramaCanvasNode.canvas_id == canvas_row.id,
+                                        DramaCanvasNode.id.in_(candidates),
+                                    )
+                                )
+                            )
+                            if valid_ids:
+                                cleaned["selected_node_ids"] = valid_ids
     return cleaned
 
 

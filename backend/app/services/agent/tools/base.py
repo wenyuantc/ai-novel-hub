@@ -186,6 +186,8 @@ class Tool:
     operation: Operation
     preview_operation: Operation | None = None
     id_model: type | None = None
+    # 插件工具自行校验的插件域引用字段名（如 canvas_id / node_ids），仅放行非核心 _MODELS 的 *_id/*_ids 键
+    extra_id_keys: frozenset[str] = frozenset()
 
     @property
     def parameters(self) -> dict:
@@ -198,7 +200,7 @@ class Tool:
         if ctx.scope is not None and "always_in_context" in args:
             raise BadRequestError("AI 可见设置只能由作者维护")
         # 在丢弃未知字段之前检查引用，嵌套 params 中的越权 ID 也不例外。
-        await validate_references(ctx, args, id_model=self.id_model)
+        await validate_references(ctx, args, id_model=self.id_model, allowed_extra_keys=self.extra_id_keys)
         data = self.schema.model_validate(args)
         if self.kind != "read" and self.id_model in ENTRY_KINDS and "id" in args:
             field_write_allowed(ctx, ENTRY_KINDS[self.id_model], args["id"], data.model_fields_set)

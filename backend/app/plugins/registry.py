@@ -54,6 +54,7 @@ class PluginRegistry:
         self._by_id = {}
         self._owners = {}
         self._handlers = {}
+        self._agent_tools: dict[str, tuple[str, object]] = {}
         self.upload_limits = []
         upload_paths = set()
         for item in manifests:
@@ -80,6 +81,15 @@ class PluginRegistry:
                         raise ValueError(f"插件任务类型无效或重复：{kind}")
                     self._owners[kind] = item.id
                     self._handlers[kind] = handler
+            for tool in item.agent_tools:
+                tool_name = getattr(tool, "name", "")
+                if (
+                    not isinstance(tool_name, str)
+                    or not tool_name.startswith(f"{item.id}_")
+                    or tool_name in self._agent_tools
+                ):
+                    raise ValueError(f"插件智能体工具名称无效或重复：{tool_name}")
+                self._agent_tools[tool_name] = (item.id, tool)
 
     def all(self) -> tuple[PluginManifest, ...]:
         return self._manifests
@@ -92,6 +102,12 @@ class PluginRegistry:
 
     def handler(self, kind: str) -> TaskHandler | None:
         return self._handlers.get(kind)
+
+    def agent_tools(self, enabled_ids: set[str]) -> list:
+        return [tool for pid, tool in self._agent_tools.values() if pid in enabled_ids]
+
+    def agent_tool(self, name: str) -> tuple[str, object] | None:
+        return self._agent_tools.get(name)
 
     def task_scope(self, task) -> dict[str, int] | None:
         """插件自行投影公开定位；核心只接受有界的正整数资源 ID。"""
