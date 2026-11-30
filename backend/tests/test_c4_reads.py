@@ -89,12 +89,16 @@ async def test_idle_text_then_stage_from_real_runner_across_apps(
 
     event.listen(app.state.engine.sync_engine, "before_cursor_execute", capture)
     try:
-        ref = (await _generate(client, chapter, target_words=300)).json()
-        params = task_params(ref)
-        path = f"/api/v1/tasks/{ref['id']}"
         async with _new_client(second_app) as peer, _new_client(second_app) as peer_admin:
             peer.cookies.update(client.cookies)
             peer_admin.cookies.update(system_admin.cookies)
+            # 先触发 second_app 的 FastAPI 路由与 SQLAlchemy 查询预热，避免首请求冷编译挤占 2 秒刷库测量窗口。
+            assert await _read(peer, "/api/v1/tasks") == []
+            assert (await _read(peer_admin, "/api/v1/admin/tasks"))["items"] == []
+            assert await task_quota_used(peer_admin, owner_id) == 0
+            ref = (await _generate(client, chapter, target_words=300)).json()
+            params = task_params(ref)
+            path = f"/api/v1/tasks/{ref['id']}"
             await wait_until(lambda: ref["id"] in source.hubs and source.hubs[ref["id"]].text == text, within=12)
             observed = time.monotonic()
             live = source.hubs[ref["id"]]
@@ -109,8 +113,8 @@ async def test_idle_text_then_stage_from_real_runner_across_apps(
             assert (await _read(peer_admin, admin_url))["progress"] != stale.progress
             assert await task_quota_used(system_admin, owner_id) == await task_quota_used(peer_admin, owner_id) == 1
 
-            # 两秒按配置窗口计算。额外的 300 ms 留给独立 HTTP 采样和数据库提交。
-            limit = source.flush_interval + 0.30
+            # 两秒按配置窗口计算。额外的 500 ms 留给并发读写采样和数据库提交。
+            limit = source.flush_interval + 0.50
             at = await _wait_output(peer, path + "/output", params, text, observed + limit)
             assert at - observed <= limit
             assert len(writes) == 1

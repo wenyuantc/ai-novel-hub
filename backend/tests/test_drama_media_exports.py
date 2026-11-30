@@ -34,6 +34,8 @@ def settings_overrides(tmp_path):
 
 @pytest.fixture
 async def export_project(app, client, system_admin, tmp_path):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("需要 FFmpeg 与 FFprobe")
     owner = (await register(client, "export-owner"))["id"]
     project_id = (await create_project(client))["id"]
     assert (await system_admin.patch("/api/v1/admin/plugins/drama", json={"revision": 0, "enabled": True})).is_success

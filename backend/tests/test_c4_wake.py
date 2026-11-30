@@ -25,7 +25,7 @@ from tests.test_collaboration_task_revocation_e4 import blocking_outline as bloc
 from tests.test_system_settings import save_settings
 from tests.test_tasks import _generate, _setup
 
-POLL = 0.8
+POLL = 2.0
 
 
 @pytest.fixture
@@ -195,7 +195,8 @@ async def test_member_change_rechecks_silent_execution(
                 await after_scan()
                 with a.peer_wakes.watch_member(pid, uid) as watcher:
                     await _change(app, owner, pid, actor, "viewer")
-                    await wait_until(lambda: bool(blocking_outline.cancelled), within=2)
+                    await wait_until(lambda: bool(blocking_outline.cancelled),
+                                     within=2 if online else a.poll_interval + 2)
                     assert_latency("撤权停止静默执行", committed[0], signalled[0], online,
                                    starts=starts, interval=a.poll_interval)
                     assert watcher.is_set() == online

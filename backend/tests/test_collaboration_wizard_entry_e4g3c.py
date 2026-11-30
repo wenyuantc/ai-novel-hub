@@ -112,7 +112,9 @@ async def _settled(app, task_id, within=15.0):
         while True:
             if task_id not in engine._running:
                 async with app.state.sessionmaker() as db:
-                    return await db.get(Task, task_id)
+                    row = await db.get(Task, task_id)
+                    if row is not None and row.status != "queued":
+                        return row
             await asyncio.sleep(0.02)
 
 

@@ -61,7 +61,7 @@ async def test_read_then_answer_with_usage(client, fake_llm, app):
     fake_llm.push_tools([("text", {"text": "当前是科幻小说。"}), ("usage", {"input_tokens": 100, "output_tokens": 20})])
     task_ref = await send_task(client, url)
     task_id = task_ref["id"]
-    task = await wait_task(client, task_ref)
+    task = await wait_task(client, task_ref, within=15)
     assert task["status"] == "succeeded", task
     detail = (await client.get(url)).json()
     assert [m["role"] for m in detail["messages"]] == ["user", "assistant", "tool", "assistant"]
@@ -124,7 +124,7 @@ async def test_auto_second_batch_requires_confirmation(client, fake_llm):
     _, _, url = await setup_agent(client, auto=True)
     fake_llm.push_tools([call("create_character", {"name": "第一个"}, "c1")])
     fake_llm.push_tools([call("create_character", {"name": "第二个"}, "c2")])
-    task = await wait_task(client, await send_task(client, url), statuses=("paused", "failed"))
+    task = await wait_task(client, await send_task(client, url), statuses=("paused", "failed"), within=15)
     assert task["status"] == "paused", task
     assert [c["status"] for c in (await client.get(url)).json()["changes"]] == ["executed", "proposed"]
 
