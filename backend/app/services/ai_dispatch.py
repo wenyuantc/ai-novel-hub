@@ -14,7 +14,9 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.ai.providers.base import (
+    AudioOptions,
     ChatMessage,
+    GeneratedAudio,
     GeneratedImage,
     ImageOptions,
     LLMProvider,
@@ -113,9 +115,20 @@ def _chapter_factory_allowed(factory) -> bool:
 
 
 def _chapter_provider_allowed(factory, provider_name: str, provider: LLMProvider) -> bool:
-    from app.ai.providers import AnthropicProvider, GeminiProvider, OpenAICompatProvider, create_provider
+    from app.ai.providers import (
+        AnthropicProvider,
+        GeminiProvider,
+        MiniMaxAudioProvider,
+        OpenAICompatProvider,
+        create_provider,
+    )
 
-    classes = {"openai_compat": OpenAICompatProvider, "anthropic": AnthropicProvider, "gemini": GeminiProvider}
+    classes = {
+        "openai_compat": OpenAICompatProvider,
+        "anthropic": AnthropicProvider,
+        "gemini": GeminiProvider,
+        "minimax": MiniMaxAudioProvider,
+    }
     return (factory is create_provider and type(provider) is classes.get(provider_name)
             and provider.uses_dispatch_hooks is True)
 
@@ -716,6 +729,12 @@ class _GuardedProvider(LLMProvider):
     async def generate_image(self, prompt: str, model: str, *, options: ImageOptions | None = None) -> GeneratedImage:
         kwargs = {"options": options} if options is not None else {}
         return await self._call(lambda provider: provider.generate_image(prompt, model, **kwargs), model=model)
+
+    async def synthesize_speech(
+        self, text: str, model: str, *, options: AudioOptions | None = None
+    ) -> GeneratedAudio:
+        kwargs = {"options": options} if options is not None else {}
+        return await self._call(lambda provider: provider.synthesize_speech(text, model, **kwargs), model=model)
 
     async def list_models(self) -> list[ModelInfo]:
         return await self._call(lambda provider: provider.list_models())

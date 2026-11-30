@@ -26,7 +26,16 @@ from app.models import User
 from app.models.media import MediaObject, MediaStorageLocation, MediaStorageSettings
 from app.services import project_lifecycle
 
-_EXTENSIONS = {**IMAGE_EXTENSIONS, "video/mp4": "mp4", "video/webm": "webm", "audio/wav": "wav"}
+_EXTENSIONS = {
+    **IMAGE_EXTENSIONS,
+    "video/mp4": "mp4",
+    "video/webm": "webm",
+    "audio/wav": "wav",
+    "audio/mpeg": "mp3",
+    "audio/mp4": "m4a",
+    "audio/ogg": "ogg",
+    "audio/webm": "webm",
+}
 _BLOCK_SIZE = 256 * 1024
 
 
@@ -53,9 +62,18 @@ def _type_error() -> BadRequestError:
 def _sniff(head: bytes) -> str | None:
     if head.startswith(b"RIFF") and head[8:12] == b"WAVE":
         return "audio/wav"
+    if head.startswith(b"ID3") or (
+        len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0 and (head[1] & 0x06) != 0
+    ):
+        return "audio/mpeg"
+    if head.startswith(b"OggS"):
+        return "audio/ogg"
     if head[4:8] == b"ftyp" and len(head) >= 12:
         box_size = min(len(head), int.from_bytes(head[:4]))
-        brands = [head[8:12]]
+        major = head[8:12]
+        if major in {b"M4A ", b"M4B ", b"M4P "}:
+            return "audio/mp4"
+        brands = [major]
         brands.extend(head[i:i + 4] for i in range(16, box_size - 3, 4))
         if any(brand in {b"isom", b"mp41", b"mp42", b"avc1", b"dash", b"MSNV"}
                or brand[:3] == b"iso" for brand in brands):
@@ -113,6 +131,8 @@ async def _prepare(stack, source, *, mime, kind, max_bytes, variant=None) -> _Co
         await asyncio.to_thread(file.write, chunk)
     file.seek(0)
     detected = _sniff(file.read(256))
+    if detected == "video/webm" and kind == "audio" and mime == "audio/webm":
+        detected = "audio/webm"
     if detected is None or detected != mime or detected.split("/")[0] != kind:
         raise _type_error()
     duration = None
@@ -220,10 +240,12 @@ async def _publish(db, parts, *, owner_id, project_id, scope, plugin_id, origin,
 
 async def store(db: AsyncSession, *, owner_id: int, scope: str, kind: str, mime: str, source: AsyncIterator[bytes],
                 max_bytes: int, project_id: int | None = None, plugin_id: str | None = None,
-                origin: str = "upload", object_id: str | None = None,
+                origin: str = "upload", object_id: str | None = None, duration_ms: int | None = None,
                 write_guard: Callable[[AsyncSession], Awaitable[None]] | None = None) -> MediaObject:
     with ExitStack() as stack:
         content = await _prepare(stack, source, mime=mime, kind=kind, max_bytes=max_bytes)
+        if content.duration_ms is None and duration_ms is not None and duration_ms > 0:
+            content.duration_ms = duration_ms
         parts = [content]
         if kind == "image":
             thumb = await asyncio.to_thread(_read_image, content, thumbnail=True)

@@ -1,6 +1,6 @@
 from app.ai.providers.base import AIProviderError
 
-from .base import RATIOS, VideoCapabilities, VideoProvider, VideoRequest, poll_result, reference_urls, task_id
+from .base import RATIOS, VideoCapabilities, VideoProvider, VideoRequest, media_entries, poll_result, task_id
 
 
 class WanVideo(VideoProvider):
@@ -12,12 +12,12 @@ class WanVideo(VideoProvider):
     def capabilities(model):
         if model.lower() not in ("wan3.0-video", "wan3.0-video-prime"):
             raise AIProviderError("请使用万相 3.0 视频模型（wan3.0-video 或 wan3.0-video-prime）")
-        return VideoCapabilities(10, (2, 30), ("480p", "720p", "1080p"), RATIOS, True, 5, 5)
+        return VideoCapabilities(10, (2, 30), ("480p", "720p", "1080p"), RATIOS, True, 5, 5, True, True)
 
     async def submit(self, request: VideoRequest):
         self.validate(request)
         inputs = {"prompt": request.prompt}
-        media = [{"type": f"reference_{kind}", "url": url} for kind, url in reference_urls(request)]
+        media = [{"type": role, "url": url} for role, _kind, url in media_entries(request)]
         if media:
             inputs["media"] = media
         payload = dict(

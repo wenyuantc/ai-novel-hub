@@ -1,7 +1,16 @@
 from collections.abc import Callable
 
 from app.ai.providers.anthropic import AnthropicProvider
-from app.ai.providers.base import AIProviderError, ChatMessage, LLMProvider, ModelInfo, ThinkingLevel
+from app.ai.providers.audio_tts import MiniMaxAudioProvider
+from app.ai.providers.base import (
+    AIProviderError,
+    AudioOptions,
+    ChatMessage,
+    GeneratedAudio,
+    LLMProvider,
+    ModelInfo,
+    ThinkingLevel,
+)
 from app.ai.providers.gemini import GeminiProvider
 from app.ai.providers.openai_compat import OpenAICompatProvider
 
@@ -9,6 +18,7 @@ _PROVIDERS: dict[str, type[LLMProvider]] = {
     "openai_compat": OpenAICompatProvider,
     "anthropic": AnthropicProvider,
     "gemini": GeminiProvider,
+    "minimax": MiniMaxAudioProvider,
 }
 
 # 工厂签名：(provider, api_key, base_url, timeout) -> LLMProvider；测试中可替换为 mock 工厂
@@ -25,9 +35,12 @@ def create_provider(provider: str, api_key: str, base_url: str | None, timeout: 
 __all__ = [
     "AIProviderError",
     "AnthropicProvider",
+    "AudioOptions",
     "ChatMessage",
     "GeminiProvider",
+    "GeneratedAudio",
     "LLMProvider",
+    "MiniMaxAudioProvider",
     "ModelInfo",
     "OpenAICompatProvider",
     "ProviderFactory",

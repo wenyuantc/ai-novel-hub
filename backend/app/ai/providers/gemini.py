@@ -251,10 +251,15 @@ class GeminiProvider(LLMProvider):
     async def generate_image(self, prompt: str, model: str, *, options: ImageOptions | None = None) -> GeneratedImage:
         imagen = "imagen" in model.lower()
         inputs = ()
-        if options and options.references:
+        mask_input = options.mask if options else None
+        if options and (options.references or mask_input is not None):
             if imagen:
-                raise ImageCapabilityError("该模型不支持参考图，请换用 Gemini 原生生图模型")
-            inputs = await asyncio.to_thread(references.normalize_images, options.references)
+                raise ImageCapabilityError("该模型不支持参考图或蒙版精修，请换用 Gemini 原生生图模型")
+            if mask_input is not None and options.references:
+                # 保留源图与蒙版 PNG 原件，避免 JPEG 压缩破坏透明区域边界
+                inputs = options.references
+            elif options.references:
+                inputs = await asyncio.to_thread(references.normalize_images, options.references)
         ratio = options.aspect_ratio if options else None
         client = None
         try:
@@ -282,9 +287,18 @@ class GeminiProvider(LLMProvider):
                         return GeneratedImage(data=data, mime_type=validate_image(data))
                 else:
                     contents = prompt
-                    if inputs:
-                        parts = [types.Part.from_text(text=prompt)]
+                    if inputs or mask_input is not None:
+                        edit_prompt = prompt
+                        if mask_input is not None:
+                            edit_prompt = (
+                                "请基于第一张原始图片进行精准图像编辑。第二张图片是编辑蒙版（透明区域为允许重绘或延展区域，"
+                                "非透明区域必须严格保留原图构图、主体与光影一致）。\n"
+                                f"编辑指令：{prompt}"
+                            )
+                        parts = [types.Part.from_text(text=edit_prompt)]
                         parts.extend(types.Part.from_bytes(data=item.data, mime_type=item.mime_type) for item in inputs)
+                        if mask_input is not None:
+                            parts.append(types.Part.from_bytes(data=mask_input.data, mime_type=mask_input.mime_type))
                         contents = types.Content(role="user", parts=parts)
                     config = types.GenerateContentConfig(response_modalities=["IMAGE"])
                     if ratio:

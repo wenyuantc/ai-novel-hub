@@ -36,7 +36,7 @@ from app.services.task_engine.drain import require_task_admission_open
 
 GrantIdentity = tuple[str, int]
 ModelSource = Literal["actor", "owner"]
-ProjectGenerationType = Literal["text", "image", "video"]
+ProjectGenerationType = Literal["text", "image", "video", "audio"]
 EmbeddingReason = Literal["owner_embedding_not_allowed", "embedding_config_missing"]
 PROJECT_MODEL_ABSENT = object()
 SHARED_EMBEDDING_ABSENT = object()
@@ -224,7 +224,7 @@ def deserialize_project_model(
     if not _positive_db_int(payload["config_id"]) or not _positive_db_int(payload["config_owner_id"]):
         raise _invalid_binding()
     model_type, source = payload["model_type"], payload["source"]
-    if type(model_type) is not str or model_type not in ("text", "image", "embedding", "video"):
+    if type(model_type) is not str or model_type not in ("text", "image", "embedding", "video", "audio"):
         raise _invalid_binding()
     if type(source) is not str or source not in ("actor", "owner"):
         raise _invalid_binding()
@@ -574,7 +574,7 @@ async def preflight_project_model(
         raise UnauthorizedError("未登录或登录已过期")
     if not _positive_db_int(project_id):
         raise NotFoundError("项目不存在")
-    if model_type not in ("text", "image", "video") or type(allow_private) is not bool:
+    if model_type not in ("text", "image", "video", "audio") or type(allow_private) is not bool:
         raise _invalid_binding()
     if config_id is not None and not _positive_db_int(config_id):
         raise NotFoundError("模型配置不存在")
@@ -691,7 +691,7 @@ async def preflight_original_project_model(
                 task.input.get("_project_model"), actor_id=actor.id, project_id=source.project_id,
                 project_owner_id=row["project_owner_id"],
             )
-            if (binding is None or binding.model_type not in ("text", "image", "video")
+            if (binding is None or binding.model_type not in ("text", "image", "video", "audio")
                     or binding.grant_identity != grant
                     or (binding.source == "owner" and row["allow_owner_ai"] is not True)):
                 raise _invalid_binding()
@@ -857,7 +857,7 @@ async def resolve_project_model(
     config_id: int | None = None, allow_private: bool = False, for_update: bool = False,
 ) -> ResolvedProjectModel:
     """文本/图片：配置来源在同一屏障中选择；受理任务还须持项目父行锁。"""
-    if model_type not in ("text", "image", "video"):
+    if model_type not in ("text", "image", "video", "audio"):
         raise ValueError("共享向量必须使用独立的解析策略")
     with db.no_autoflush:
         project, member, grant = await _access(db, actor_id, project_id, for_update=for_update)

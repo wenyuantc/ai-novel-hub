@@ -40,10 +40,15 @@ class ImageInput:
     mime_type: str
 
 
+ImageEditMode = Literal["generate", "inpaint", "outpaint", "upscale", "remove_bg", "camera_angle"]
+
+
 @dataclass(frozen=True)
 class ImageOptions:
     aspect_ratio: str | None = None
     references: tuple[ImageInput, ...] = ()
+    mask: ImageInput | None = None
+    edit_mode: ImageEditMode = "generate"
 
     def __post_init__(self) -> None:
         if self.aspect_ratio not in (None, "1:1", "16:9", "9:16", "4:3", "3:4"):
@@ -52,6 +57,20 @@ class ImageOptions:
 
 @dataclass(frozen=True)
 class GeneratedImage:
+    data: bytes
+    mime_type: str
+
+
+@dataclass(frozen=True)
+class AudioOptions:
+    voice: str | None = None
+    speed: float | None = None
+    emotion: str | None = None
+    response_format: Literal["mp3", "wav"] = "mp3"
+
+
+@dataclass(frozen=True)
+class GeneratedAudio:
     data: bytes
     mime_type: str
 
@@ -108,6 +127,12 @@ class LLMProvider(ABC):
     async def embed(self, texts: list[str], model: str) -> list[list[float]]:
         """对每条文本求向量（顺序与输入一致）。调用方负责分批与截断。失败时抛 AIProviderError。"""
         raise AIProviderError("该提供方不支持向量模型")
+
+    async def synthesize_speech(
+        self, text: str, model: str, *, options: AudioOptions | None = None
+    ) -> GeneratedAudio:
+        """将文本合成为配音音频。失败时抛 AIProviderError。"""
+        raise AIProviderError("该提供方不支持语音合成，请在「模型配置」中换用 OpenAI 兼容或 MiniMax 音频模型")
 
 
 def split_system(messages: list[ChatMessage]) -> tuple[str, list[ChatMessage]]:

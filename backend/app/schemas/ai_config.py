@@ -5,8 +5,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ProviderName = Literal["openai_compat", "anthropic", "gemini", "volcengine", "minimax", "aliyun_wan"]
-# embedding = 向量模型（知识库与剧情记忆的语义检索），Anthropic 不提供
-ModelType = Literal["text", "image", "embedding", "video"]
+# embedding = 向量模型（知识库与剧情记忆的语义检索），Anthropic 不提供；audio = TTS 配音模型
+ModelType = Literal["text", "image", "embedding", "video", "audio"]
 ThinkingLevel = Literal["off", "low", "medium", "high", "xhigh", "max"]
 
 # 单位 K（×1000 tokens）
@@ -23,14 +23,21 @@ EMBEDDING_UNSUPPORTED_PROVIDERS = ("anthropic",)
 EMBEDDING_UNSUPPORTED = "该提供方不支持向量模型"
 
 
-VIDEO_ONLY_PROVIDERS = frozenset({"volcengine", "minimax", "aliyun_wan"})
+VIDEO_ONLY_PROVIDERS = frozenset({"volcengine", "aliyun_wan"})
+VIDEO_PROVIDERS = frozenset({"volcengine", "minimax", "aliyun_wan", "openai_compat"})
+AUDIO_PROVIDERS = frozenset({"openai_compat", "minimax"})
+MANUAL_MODEL_PROVIDERS = frozenset({"volcengine", "minimax", "aliyun_wan"})
 
 
 def check_model_provider(provider: str | None, model_type: str | None) -> None:
     if provider in VIDEO_ONLY_PROVIDERS and model_type != "video":
         raise ValueError("该提供方仅支持视频模型")
-    if model_type == "video" and provider not in VIDEO_ONLY_PROVIDERS | {"openai_compat"}:
+    if provider == "minimax" and model_type not in ("video", "audio"):
+        raise ValueError("MiniMax 仅支持视频或音频模型")
+    if model_type == "video" and provider not in VIDEO_PROVIDERS:
         raise ValueError("该提供方不支持视频模型")
+    if model_type == "audio" and provider not in AUDIO_PROVIDERS:
+        raise ValueError("该提供方不支持音频模型")
     if model_type == "embedding" and provider in EMBEDDING_UNSUPPORTED_PROVIDERS:
         raise ValueError(EMBEDDING_UNSUPPORTED)
 

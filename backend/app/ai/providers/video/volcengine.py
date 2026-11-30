@@ -22,12 +22,13 @@ class VolcengineVideo(VideoProvider):
         )
         if _is_25(name):
             images, clips = (10, 5) if "flash" in name else (30, 10)
-            return VideoCapabilities(images, (4, 30), resolutions, RATIOS, True, clips, clips)
-        return VideoCapabilities(9, (4, 15), resolutions, RATIOS, True, 3, 3)
+            return VideoCapabilities(images, (4, 30), resolutions, RATIOS, True, clips, clips, True, True)
+        return VideoCapabilities(9, (4, 15), resolutions, RATIOS, True, 3, 3, True, True)
 
     def validate(self, request):
         super().validate(request)
-        if request.audio_urls and not (request.images or request.video_urls):
+        has_visual = bool(request.images or request.first_frame or request.last_frame or request.video_urls)
+        if request.audio_urls and not has_visual:
             if not _is_25(request.model):
                 raise AIProviderError("Seedance 2.0 的参考音频需要搭配参考图或参考视频")
 

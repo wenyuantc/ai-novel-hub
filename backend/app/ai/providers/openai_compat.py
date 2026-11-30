@@ -10,7 +10,9 @@ from app.ai.endpoint_guard import ensure_endpoint_allowed
 from app.ai.images import MAX_COVER_BYTES, TOO_LARGE, decode_image, validate_image
 from app.ai.providers.base import (
     AIProviderError,
+    AudioOptions,
     ChatMessage,
+    GeneratedAudio,
     GeneratedImage,
     ImageCapabilityError,
     ImageOptions,
@@ -186,8 +188,16 @@ class OpenAICompatProvider(LLMProvider):
                 return bytes(body)
 
     async def generate_image(self, prompt: str, model: str, *, options: ImageOptions | None = None) -> GeneratedImage:
-        request = {}
-        if options and options.references:
+        request: dict = {}
+        if options and options.mask is not None:
+            if model.lower() == "dall-e-3":
+                raise ImageCapabilityError("该模型不支持蒙版精修编辑，请换用 GPT Image 图片模型")
+            if not options.references:
+                raise ImageCapabilityError("蒙版精修编辑必须提供原始图片")
+            base_img = options.references[0]
+            request["image"] = ("source.png", base_img.data, base_img.mime_type)
+            request["mask"] = ("mask.png", options.mask.data, options.mask.mime_type)
+        elif options and options.references:
             if model.lower() in ("dall-e-3", "dall-e-2"):
                 raise ImageCapabilityError("该模型不支持参考图，请换用 GPT Image 图片模型")
             inputs = await asyncio.to_thread(references.normalize_images, options.references)
@@ -334,3 +344,38 @@ class OpenAICompatProvider(LLMProvider):
         finally:
             await client.close()
         return vectors
+
+    async def synthesize_speech(
+        self, text: str, model: str, *, options: AudioOptions | None = None
+    ) -> GeneratedAudio:
+        """POST {base}/audio/speech 生成配音音频。"""
+        cleaned = text.strip()
+        if not cleaned:
+            raise AIProviderError("配音文本不能为空")
+        opts = options or AudioOptions()
+        fmt = "wav" if opts.response_format == "wav" else "mp3"
+        mime = "audio/wav" if fmt == "wav" else "audio/mpeg"
+        voice = (opts.voice or "").strip() or "alloy"
+        kwargs: dict = {
+            "model": model,
+            "voice": voice,
+            "input": cleaned,
+            "response_format": fmt,
+        }
+        if opts.speed is not None:
+            kwargs["speed"] = max(0.25, min(4.0, float(opts.speed)))
+        client = self._client()
+        try:
+            async with model_attempt() as attempt:
+                resp = await attempt.invoke(client.audio.speech.create(**kwargs))
+                attempt.mark_response()
+                raw = await resp.aread() if hasattr(resp, "aread") else resp.read()
+                if not raw:
+                    raise AIProviderError("语音合成接口未返回音频数据")
+                return GeneratedAudio(data=raw, mime_type=mime)
+        except AIProviderError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise AIProviderError(describe_error(exc)) from exc
+        finally:
+            await client.close()

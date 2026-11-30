@@ -9,7 +9,7 @@ import httpx
 from cryptography.fernet import Fernet
 
 from app.ai.providers import LLMProvider
-from app.ai.providers.base import AIProviderError, GeneratedImage
+from app.ai.providers.base import AIProviderError, GeneratedAudio, GeneratedImage
 from app.ai.providers.dispatch_hooks import current_dispatch_hooks
 from app.ai.tools import AgentEvent
 from app.core.config import Settings
@@ -58,6 +58,8 @@ class FakeLLM:
     images: list[GeneratedImage | Exception] = field(default_factory=list)
     image_calls: list[dict] = field(default_factory=list)
     image_after_gates: list[Gate | None] = field(default_factory=list)
+    audios: list[GeneratedAudio | Exception] = field(default_factory=list)
+    audio_calls: list[dict] = field(default_factory=list)
     _providers: set[LLMProvider] = field(default_factory=set, repr=False)
     _provider_names: dict[LLMProvider, str] = field(default_factory=dict, repr=False)
 
@@ -101,6 +103,19 @@ class FakeLLM:
                 if provider == "anthropic":
                     return await super().generate_image(prompt, model)
                 item = fake.images.pop(0) if fake.images else AIProviderError("未设置测试图片")
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            async def synthesize_speech(self, text, model, *, options=None):
+                await self._preflight()
+                call = {"provider": provider, "model": model, "text": text}
+                if options is not None:
+                    call["options"] = options
+                fake.audio_calls.append(call)
+                if provider not in ("openai_compat", "minimax"):
+                    return await super().synthesize_speech(text, model, options=options)
+                item = fake.audios.pop(0) if fake.audios else AIProviderError("未设置测试音频")
                 if isinstance(item, Exception):
                     raise item
                 return item

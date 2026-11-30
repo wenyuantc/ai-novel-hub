@@ -33,6 +33,8 @@ class VideoRequest:
     aspect_ratio: str
     resolution: str
     images: tuple[ImageInput, ...] = ()
+    first_frame: ImageInput | None = None
+    last_frame: ImageInput | None = None
     generate_audio: bool = True
     video_urls: tuple[str, ...] = ()
     audio_urls: tuple[str, ...] = ()
@@ -47,6 +49,8 @@ class VideoCapabilities:
     can_cancel: bool
     max_videos: int = 0
     max_audios: int = 0
+    supports_first_frame: bool = True
+    supports_last_frame: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,21 +123,35 @@ def poll_result(status: object, *, url=None, error=None, duration=None, progress
     raise AIProviderError("视频服务返回了无法识别的任务状态")
 
 
+def _image_data_url(item: ImageInput) -> str:
+    encoded = base64.b64encode(item.data).decode("ascii")
+    return f"data:{item.mime_type};base64,{encoded}"
+
+
 def reference_urls(request: VideoRequest):
     for item in request.images:
-        encoded = base64.b64encode(item.data).decode("ascii")
-        yield "image", f"data:{item.mime_type};base64,{encoded}"
+        yield "image", _image_data_url(item)
     for url in request.video_urls:
         yield "video", http_url(url)
     for url in request.audio_urls:
         yield "audio", http_url(url)
 
 
+def media_entries(request: VideoRequest):
+    """按语义角色依次产出 (role, kind, url)：首帧、尾帧、参考图、参考视频、参考音频。"""
+    if request.first_frame is not None:
+        yield "first_frame", "image", _image_data_url(request.first_frame)
+    if request.last_frame is not None:
+        yield "last_frame", "image", _image_data_url(request.last_frame)
+    for kind, url in reference_urls(request):
+        yield f"reference_{kind}", kind, url
+
+
 def content_items(request: VideoRequest) -> list[dict]:
     items = [{"type": "text", "text": request.prompt}]
-    for kind, url in reference_urls(request):
+    for role, kind, url in media_entries(request):
         field = f"{kind}_url"
-        items.append({"type": field, field: {"url": url}, "role": f"reference_{kind}"})
+        items.append({"type": field, field: {"url": url}, "role": role})
     return items
 
 
@@ -172,11 +190,21 @@ class VideoProvider(ABC):
             raise AIProviderError(f"视频时长须在 {cap.durations[0]} 至 {cap.durations[1]} 秒之间")
         if request.aspect_ratio not in cap.aspect_ratios or request.resolution.lower() not in cap.resolutions:
             raise AIProviderError("该模型不支持所选视频画幅或分辨率")
-        if len(request.images) > cap.max_images:
-            raise AIProviderError(f"该模型最多支持 {cap.max_images} 张参考图")
+        if request.first_frame is not None and not cap.supports_first_frame:
+            raise AIProviderError("该视频模型不支持首帧控制")
+        if request.last_frame is not None and not cap.supports_last_frame:
+            raise AIProviderError("该视频模型不支持尾帧控制，请换用支持首尾帧的视频模型")
+        all_images: list[ImageInput] = []
+        if request.first_frame is not None:
+            all_images.append(request.first_frame)
+        if request.last_frame is not None:
+            all_images.append(request.last_frame)
+        all_images.extend(request.images)
+        if len(all_images) > cap.max_images:
+            raise AIProviderError(f"该模型最多支持 {cap.max_images} 张参考图（含首尾帧）")
         if self.reference_image_limits:
             min_edge, max_edge, max_ratio = self.reference_image_limits
-            for reference in request.images:
+            for reference in all_images:
                 try:
                     with Image.open(BytesIO(reference.data)) as image:
                         shortest, longest = sorted(image.size)

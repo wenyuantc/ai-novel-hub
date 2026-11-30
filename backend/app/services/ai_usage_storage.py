@@ -270,6 +270,8 @@ def _price_measurement(
             input_components = ((total - cached, input_price_nano), (cached, cached_input_price_nano))
         components = (*input_components, (measurement.output_tokens, output_price_nano))
         denominator = TOKENS_PER_PRICE_UNIT
+    elif model_type == "audio":
+        return None, "missing_price"
     else:
         raise ValueError("模型类型无效")
     if all(rate is None for _, rate in components) or any(

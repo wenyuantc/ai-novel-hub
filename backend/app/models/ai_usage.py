@@ -121,7 +121,7 @@ class AiUsageCall(Base):
     __table_args__ = (
         CheckConstraint("length(id) = 36", name="id_length"),
         CheckConstraint("project_id IS NULL OR had_project", name="project_origin"),
-        CheckConstraint("model_type IN ('text', 'embedding', 'image', 'video')", name="model_type"),
+        CheckConstraint("model_type IN ('text', 'embedding', 'image', 'video', 'audio')", name="model_type"),
         CheckConstraint("currency IN ('CNY', 'USD')", name="currency"),
         CheckConstraint(
             "(status = 'pending' AND finished_at IS NULL AND pricing_status = 'pending' AND sent IS NOT FALSE) OR "

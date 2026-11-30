@@ -17,8 +17,23 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.ai.providers import AnthropicProvider, GeminiProvider, OpenAICompatProvider, ProviderFactory, create_provider
-from app.ai.providers.base import ChatMessage, GeneratedImage, ImageOptions, LLMProvider, ThinkingLevel
+from app.ai.providers import (
+    AnthropicProvider,
+    GeminiProvider,
+    MiniMaxAudioProvider,
+    OpenAICompatProvider,
+    ProviderFactory,
+    create_provider,
+)
+from app.ai.providers.base import (
+    AudioOptions,
+    ChatMessage,
+    GeneratedAudio,
+    GeneratedImage,
+    ImageOptions,
+    LLMProvider,
+    ThinkingLevel,
+)
 from app.ai.tools import AgentEvent, AgentMessage, ToolChoice, ToolSpec
 from app.core.security import SecretCipher
 from app.models import AIConfig, Chapter, Project, Task, User
@@ -52,6 +67,7 @@ _PROVIDER_TYPES = {
     "openai_compat": OpenAICompatProvider,
     "anthropic": AnthropicProvider,
     "gemini": GeminiProvider,
+    "minimax": MiniMaxAudioProvider,
 }
 
 
@@ -210,6 +226,19 @@ class _BoundModelProvider(LLMProvider):
                 raise
         raise failure()
 
+    async def synthesize_speech(
+        self, text: str, model: str, *, options: AudioOptions | None = None
+    ) -> GeneratedAudio:
+        kwargs = {"options": options} if options is not None else {}
+        self._check(model, "audio")
+        try:
+            return await self._provider.synthesize_speech(text, model, **kwargs)
+        except Exception as exc:
+            failure = _database_failure_type(exc)
+            if failure is None:
+                raise
+        raise failure()
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class BoundProvider:
@@ -229,7 +258,7 @@ class BoundProvider:
 def _checked_binding(binding: ModelBinding) -> None:
     """校验内部 dataclass 结构；不会替代发送屏障内的数据库重验。"""
     if type(binding) is project_ai_config.ResolvedProjectModel:
-        if binding.model_type not in ("text", "image", "video"):
+        if binding.model_type not in ("text", "image", "video", "audio"):
             raise CollaborationSendBlocked()
         project_ai_config.serialize_project_model(binding)
     elif type(binding) is project_ai_config.ResolvedSharedEmbedding:

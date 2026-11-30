@@ -13,7 +13,16 @@ from typing import Protocol
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.ai.providers.base import ChatMessage, GeneratedImage, ImageOptions, LLMProvider, ModelInfo, ThinkingLevel
+from app.ai.providers.base import (
+    AudioOptions,
+    ChatMessage,
+    GeneratedAudio,
+    GeneratedImage,
+    ImageOptions,
+    LLMProvider,
+    ModelInfo,
+    ThinkingLevel,
+)
 from app.ai.providers.dispatch_hooks import current_dispatch_hooks
 from app.ai.providers.usage import ModelUsage, model_attempt, observe_model_usage
 from app.ai.tools import AgentEvent, AgentMessage, ToolChoice, ToolSpec
@@ -260,6 +269,12 @@ class _MeteredProvider(LLMProvider):
     async def generate_image(self, prompt: str, model: str, *, options: ImageOptions | None = None) -> GeneratedImage:
         kwargs = {"options": options} if options is not None else {}
         return await self._call(model, lambda: self._provider.generate_image(prompt, model, **kwargs))
+
+    async def synthesize_speech(
+        self, text: str, model: str, *, options: AudioOptions | None = None
+    ) -> GeneratedAudio:
+        kwargs = {"options": options} if options is not None else {}
+        return await self._call(model, lambda: self._provider.synthesize_speech(text, model, **kwargs))
 
     async def list_models(self) -> list[ModelInfo]:
         return await self._provider.list_models()

@@ -12,7 +12,7 @@ from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.security import SecretCipher, mask_secret
 from app.models import AIConfig, User
 from app.schemas.ai_config import (
-    VIDEO_ONLY_PROVIDERS,
+    MANUAL_MODEL_PROVIDERS,
     AIConfigCreate,
     AIConfigOut,
     AIConfigTestResult,
@@ -261,7 +261,7 @@ async def _promote_default(db: AsyncSession, user_id: int, model_type: str) -> N
         nxt.is_default = True
 
 
-MODEL_TYPE_LABELS = {"text": "文本", "image": "图片", "embedding": "向量", "video": "视频"}
+MODEL_TYPE_LABELS = {"text": "文本", "image": "图片", "embedding": "向量", "video": "视频", "audio": "音频 / 配音"}
 
 
 async def resolve_config(
@@ -337,6 +337,8 @@ async def test_config(
     provider = meter_provider(provider, cfg, visibility_sessionmaker(db), actor_id=user_id, kind="model.test")
     if cfg.model_type == "embedding":
         return await _test_embedding_config(provider, cfg.model, started)
+    if cfg.model_type == "audio":
+        return await _test_audio_config(provider, cfg.model, started)
     messages = [{"role": "user", "content": "这是一次连通性测试，请只回复：ok"}]
     received = ""
     try:
@@ -397,6 +399,25 @@ async def _test_embedding_config(provider: LLMProvider, model: str, started: flo
     return AIConfigTestResult(ok=True, message=f"连接成功，向量维度 {len(vectors[0])}", latency_ms=_elapsed(started))
 
 
+async def _test_audio_config(provider: LLMProvider, model: str, started: float) -> AIConfigTestResult:
+    """音频模型：合成一句极短测试语，校验鉴权与音频返回。"""
+    try:
+        async with asyncio.timeout(TEST_TIMEOUT_SECONDS):
+            audio = await provider.synthesize_speech("连通性测试", model)
+    except TimeoutError:
+        return AIConfigTestResult(
+            ok=False, message=f"连接超时（{TEST_TIMEOUT_SECONDS} 秒）", latency_ms=_elapsed(started)
+        )
+    except AIProviderError as exc:
+        return AIConfigTestResult(ok=False, message=str(exc), latency_ms=_elapsed(started))
+    if not audio.data:
+        return AIConfigTestResult(ok=False, message="音频模型未返回有效音频数据", latency_ms=_elapsed(started))
+    size_kb = max(1, round(len(audio.data) / 1024))
+    return AIConfigTestResult(
+        ok=True, message=f"连接成功，已合成测试音频（约 {size_kb} KB）", latency_ms=_elapsed(started)
+    )
+
+
 def _elapsed(started: float) -> int:
     return int((time.perf_counter() - started) * 1000)
 
@@ -411,8 +432,8 @@ async def list_models(
     allow_private: bool,
 ) -> ModelListResult:
     """用表单中尚未保存的参数拉取模型列表；Key 为空时可回退到已保存配置的 Key。"""
-    if req.provider in VIDEO_ONLY_PROVIDERS:
-        raise BadRequestError("请从厂商控制台获取视频模型名称并手动填写")
+    if req.provider in MANUAL_MODEL_PROVIDERS:
+        raise BadRequestError("请从厂商控制台获取模型名称并手动填写")
     api_key = (req.api_key or "").strip()
     if not api_key and req.config_id is not None:
         saved = await get_config(db, user_id, req.config_id)

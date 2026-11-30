@@ -46,8 +46,9 @@ class OpenAIVideo(VideoProvider):
             "size": (None, f"{width}x{height}"),
             "seconds": (None, str(request.duration_seconds)),
         }
-        if request.images:
-            data = await asyncio.to_thread(_first_frame, request.images[0].data, (width, height))
+        primary_frame = request.first_frame or (request.images[0] if request.images else None)
+        if primary_frame is not None:
+            data = await asyncio.to_thread(_first_frame, primary_frame.data, (width, height))
             fields["input_reference"] = ("reference.jpg", data, "image/jpeg")
         response = await self._api("POST", "videos", files=fields)
         return task_id(response.get("id"))
