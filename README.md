@@ -159,7 +159,7 @@ docker compose logs --tail=100 app
 | --- | --- |
 | [http://localhost:8000](http://localhost:8000) | 平台首页 |
 | [http://localhost:8000/healthz](http://localhost:8000/healthz) | 应用进程健康检查，正常返回 `{"status":"ok"}` |
-| [http://localhost:8000/developers](http://localhost:8000/developers) | 面向接入方的开发指南 |
+| [http://localhost:8000/developers](http://localhost:8000/developers) | 公开开发文档（开放 API 与内置功能插件开发指南） |
 | [http://localhost:8000/api/open/v1/docs](http://localhost:8000/api/open/v1/docs) | 平台开放 API 的 Swagger UI |
 
 若修改了 `APP_PORT`，请相应替换上述端口。`/healthz` 只确认应用能够响应请求，不会检查数据库或模型服务的连通性。
@@ -858,7 +858,7 @@ Skill 可以声明最多 20 个**输入项**，让同一份工作流在不同场
 
 ### 管理功能插件
 
-打开管理后台的「功能插件」（`/admin/plugins`），可以查看每个内置模块的名称、简介、版本、启用状态和最近变更时间。查看需要 `plugins.read` 权限，切换开关还需要 `plugins.update`。新登记的模块默认停用。启用「短剧」后，进入作品，在导航的「改编」分组中打开「短剧」。
+打开管理后台的「功能插件」（`/admin/plugins`），可以查看每个内置模块的名称、简介、版本、启用状态和最近变更时间。查看需要 `plugins.read` 权限，切换开关还需要 `plugins.update`。新登记的模块默认停用。启用「短剧」后，进入作品，在导航的「改编」分组中打开「短剧」。若需在本仓库内开发新的内置功能插件，可查阅公开页面 `/developers` 中的「功能插件开发」章节了解目录结构、清单字段、接入点与检查清单。
 
 打开剧集后，可在工作台顶部为本集选择文本、图片和视频模型。剧本改写、资产提取、分镜拆解和提示词生成使用文本模型，素材生图使用图片模型，分镜视频使用视频模型。选择随当前账号和剧集保存，清空后恢复默认；协作者使用作者模型仍需授权。所选模型被删除或替换时，旧页面会拒绝继续使用原选择，刷新后重新确认。
 
@@ -988,7 +988,7 @@ docker compose exec app python -m app.recover_two_step --user-id 42 --confirm
 
 文档与描述文件（在当前部署地址后加路径）：
 
-- `/developers`：面向接入客户的公开开发指南，首页顶部“开发文档”可进入；包含快速开始、鉴权、接口目录、分页和错误处理，沿用官网界面风格。
+- `/developers`：公开开发文档，首页顶部“开发文档”可进入；上半部分面向接入客户的开放 API（快速开始、鉴权、接口目录、分页和错误处理），下半部分面向仓库内开发者的功能插件开发指南，沿用官网界面风格。
 - `/api/open/v1/docs`：Swagger UI，可填写 `X-API-Key` 在线调试。
 - `/api/open/v1/openapi.json`：独立 OpenAPI JSON，可下载或导入调用工具。
 

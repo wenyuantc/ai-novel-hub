@@ -90,7 +90,7 @@
 
 ### 4. 校验与错误
 
-上传模板跨前缀、带正则分支、重复规则或非法方法在装配时拒绝。超限请求解析前返回 413。未知 handler、无定位钩子、损坏定位或钩子异常只返回 `plugin_scope:null`，不阻断历史任务读取。协作邀请失效、作者变化或伪造内部绑定须在写入前拒绝。
+上传模板跨前缀、带正则分支、重复规则或非法方法在装配时拒绝。超限请求解析前返回 400（`UploadLimitMiddleware`）。未知 handler、无定位钩子、损坏定位或钩子异常只返回 `plugin_scope:null`，不阻断历史任务读取。协作邀请失效、作者变化或伪造内部绑定须在写入前拒绝。
 
 ### 5. 示例
 
@@ -98,7 +98,7 @@
 
 ### 6. 回归
 
-`test_plugin_upload_limits.py` 验证解析前限流、空清单与越界模板。`test_feature_plugins_registry.py` 验证安全定位、未知和损坏输入。业务插件的 HTTP 任务回归应覆盖无模型编辑者、查看者拒绝与原邀请绑定。
+`test_plugin_upload_limits.py` 验证解析前限流、空清单与越界模板。`test_feature_plugins_registry.py` 验证安全定位、未知和损坏输入。`test_plugin_docs_consistency.py` 核对 `/developers` 插件开发文档（`frontend/src/components/developerDocs/pluginContent.ts`）与 `PluginManifest` 字段及引用路径一致，增改 `PluginManifest` 字段或新增接入点须同步更新该文档。业务插件的 HTTP 任务回归应覆盖无模型编辑者、查看者拒绝与原邀请绑定。
 
 ### 7. 易错方式
 

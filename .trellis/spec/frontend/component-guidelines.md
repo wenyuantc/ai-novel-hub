@@ -457,6 +457,7 @@ dayjs.locale('zh-cn')
 - API 路径、字段、分页、时间、限流和错误以实际后端开放路由 / schema 为准；文档必须区分小说 id、章节 id 与章节号，不能承诺完整增量同步或按阅读章数恢复设定。
 - Swagger `/api/open/v1/docs` 负责详细字段及在线调试，`/api/open/v1/openapi.json` 负责机器描述下载。公开代码示例可以复制，受限时应给出可选代码与明确反馈；不能在示例中收集 / 注入真实 Key。
 - 检查首页第五个导航项与长端点 / 代码块在320/375/768/1024/1440px下的布局；长内容只允许在其自身容器滚动，不裁切页面主要内容掩盖溢出。不为纯文案或样式写镜像测试。
+- **两部分结构与插件开发指南一致性（`11-27-plugin-developer-docs`）**：`content.ts` 导出分组 `DOC_GROUPS`（`open-api` 保留原有 8 项 id/顺序/标题，`feature-plugins` 所有章节以 `plugin-` 开头）并保留 `DOC_SECTIONS` 扁平导出向后兼容；桌面与移动端目录均按分组渲染，正文在 `<DeveloperResources />` 后通过 `.developer-part-divider` 引出第二部分。`pluginContent.ts` 对 `FeaturePlugin` / `PluginPage` 使用 `satisfies Record<keyof ..., ManifestFieldDoc>` 约束，`BACKEND_MANIFEST_FIELDS`、`DRAMA_WALKTHROUGH_FILES` 与 `REFERENCED_PATHS` 用固定标记注释包裹，由 `backend/tests/test_plugin_docs_consistency.py` 校验 `PluginManifest` 字段一致性和路径存在性，`content.test.ts` 验证目录结构与渲染。正文禁用 `#hex` 与 `&#123;` 等可能命中 `noHardcodedColors.test.ts` 的写法（花括号请使用 JSX 字符串表达式），新表格放入 `.developer-table-scroll` 内确保 375px 下不产生页面级横向溢出。
 
 ### 登录与注册（`pages/LoginPage.tsx`，`10-29-zhiye-library-ui`）
 
