@@ -1,0 +1,257 @@
+[
+  {
+    "name": "文本连文本允许",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "text", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "文本连图片允许",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "image", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "文本连视频允许",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "图片连图片允许",
+    "nodes": [
+      { "id": "n1", "type": "image", "ref_type": null },
+      { "id": "n2", "type": "image", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "图片连视频允许",
+    "nodes": [
+      { "id": "n1", "type": "image", "ref_type": null },
+      { "id": "n2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "图片连文本拒绝",
+    "nodes": [
+      { "id": "n1", "type": "image", "ref_type": null },
+      { "id": "n2", "type": "text", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "普通视频连任意节点拒绝",
+    "nodes": [
+      { "id": "n1", "type": "video", "ref_type": null },
+      { "id": "n2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "普通视频连图片拒绝",
+    "nodes": [
+      { "id": "n1", "type": "video", "ref_type": null },
+      { "id": "n2", "type": "image", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "普通视频连文本拒绝",
+    "nodes": [
+      { "id": "n1", "type": "video", "ref_type": null },
+      { "id": "n2", "type": "text", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "造型引用连图片允许",
+    "nodes": [
+      { "id": "n1", "type": "image", "ref_type": "look" },
+      { "id": "n2", "type": "image", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "场景引用连视频允许",
+    "nodes": [
+      { "id": "n1", "type": "image", "ref_type": "scene" },
+      { "id": "n2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "道具引用连文本拒绝",
+    "nodes": [
+      { "id": "n1", "type": "image", "ref_type": "prop" },
+      { "id": "n2", "type": "text", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "分镜引用作为文本输出连文本允许",
+    "nodes": [
+      { "id": "n1", "type": "video", "ref_type": "shot" },
+      { "id": "n2", "type": "text", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "分镜引用作为文本输出连图片允许",
+    "nodes": [
+      { "id": "n1", "type": "video", "ref_type": "shot" },
+      { "id": "n2", "type": "image", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "分镜引用作为文本输出连视频允许",
+    "nodes": [
+      { "id": "n1", "type": "video", "ref_type": "shot" },
+      { "id": "n2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "连入造型引用节点拒绝",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "image", "ref_type": "look" }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "连入分镜引用节点拒绝",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "video", "ref_type": "shot" }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "自连拒绝",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n1",
+    "allowed": false
+  },
+  {
+    "name": "重复连线拒绝",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "image", "ref_type": null }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2" }
+    ],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "直接成环拒绝",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "text", "ref_type": null }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2" }
+    ],
+    "source": "n2",
+    "target": "n1",
+    "allowed": false
+  },
+  {
+    "name": "多跳成环拒绝",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "text", "ref_type": null },
+      { "id": "n3", "type": "text", "ref_type": null }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2" },
+      { "source_id": "n2", "target_id": "n3" }
+    ],
+    "source": "n3",
+    "target": "n1",
+    "allowed": false
+  },
+  {
+    "name": "菱形无环允许",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "text", "ref_type": null },
+      { "id": "n3", "type": "text", "ref_type": null },
+      { "id": "n4", "type": "image", "ref_type": null }
+    ],
+    "edges": [
+      { "source_id": "n1", "target_id": "n2" },
+      { "source_id": "n1", "target_id": "n3" },
+      { "source_id": "n2", "target_id": "n4" }
+    ],
+    "source": "n3",
+    "target": "n4",
+    "allowed": true
+  }
+]

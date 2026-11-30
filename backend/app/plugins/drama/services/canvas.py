@@ -1,0 +1,585 @@
+"""画布管理、批量操作执行、连线校验、结果查询与媒体清理。"""
+
+from collections import defaultdict, deque
+from typing import Protocol
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import BadRequestError, ConflictError, NotFoundError
+from app.media.cleanup import mark_deleted
+from app.models import Project, Task
+from app.models.ai_external_jobs import AiExternalJob
+from app.models.media import MediaObject
+from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasEdge, DramaCanvasNode, DramaCanvasResult
+from app.plugins.drama.canvas_schemas import (
+    CanvasCreate,
+    CanvasDetailOut,
+    CanvasEdgeOut,
+    CanvasNodeOut,
+    CanvasOpsRequest,
+    CanvasPatch,
+    CanvasResultOut,
+    CanvasSummaryOut,
+    CanvasViewport,
+    OpAddEdge,
+    OpAddNode,
+    OpDeleteEdge,
+    OpDeleteNode,
+    OpSetCurrentResult,
+    OpSetViewport,
+    OpUpdateNode,
+    validate_node_settings,
+)
+from app.plugins.drama.models import DramaSeries
+from app.plugins.drama.services import canvas_refs
+from app.plugins.drama.services.episodes import check_revision, get_series
+
+MAX_CANVASES_PER_SERIES = 10
+MAX_NODES_PER_CANVAS = 300
+MAX_RESULTS_PER_NODE = 10
+ACTIVE_RESULT_STATUSES = frozenset({"pending", "generating"})
+
+
+class _NodeLike(Protocol):
+    type: str
+    ref_type: str | None
+
+
+def output_kind(node: _NodeLike) -> str:
+    """分镜引用节点仅以视频提示词作为文本输出；其余节点输出与自身类型一致。"""
+    if node.ref_type == "shot":
+        return "text"
+    return node.type
+
+
+def validate_connection(
+    nodes_by_id: dict[str, _NodeLike],
+    edges: set[tuple[str, str]],
+    source_id: str,
+    target_id: str,
+) -> str | None:
+    """纯函数连线规则校验；返回中文错误原因，None 表示允许。"""
+    source = nodes_by_id.get(source_id)
+    target = nodes_by_id.get(target_id)
+    if source is None or target is None:
+        return "连线的源节点或目标节点不存在"
+    if source_id == target_id:
+        return "不能将节点连接到自身"
+    if (source_id, target_id) in edges:
+        return "这两个节点之间已存在连线"
+    if target.ref_type is not None:
+        return "引用节点只能作为上游参考，不能作为下游目标"
+    src_kind = output_kind(source)
+    if src_kind == "video":
+        return "视频节点暂不支持作为下游参考"
+    if src_kind == "image" and target.type == "text":
+        return "图片节点不能连接到文本节点"
+    if src_kind not in ("text", "image") or target.type not in ("text", "image", "video"):
+        return "不支持的节点连线组合"
+
+    # 可达性搜索：若从 target 可到达 source，则新增 source -> target 会成环。
+    adj: dict[str, list[str]] = defaultdict(list)
+    for src, dst in edges:
+        adj[src].append(dst)
+    visited = {target_id}
+    queue = deque([target_id])
+    while queue:
+        current = queue.popleft()
+        for nxt in adj.get(current, ()):
+            if nxt == source_id:
+                return "连线不能形成循环"
+            if nxt not in visited:
+                visited.add(nxt)
+                queue.append(nxt)
+    return None
+
+
+async def get_canvas(
+    db: AsyncSession, actor: int, canvas_id: int, *, write: bool = False
+) -> tuple[DramaSeries, DramaCanvas]:
+    sid = await db.scalar(select(DramaCanvas.series_id).where(DramaCanvas.id == canvas_id))
+    if sid is None:
+        raise NotFoundError("画布不存在")
+    series = await get_series(db, actor, sid, "content.edit" if write else "content.read")
+    canvas = await db.get(DramaCanvas, canvas_id, populate_existing=True)
+    if canvas is None or canvas.series_id != series.id:
+        raise NotFoundError("画布不存在")
+    return series, canvas
+
+
+async def get_canvas_node(
+    db: AsyncSession, actor: int, canvas_id: int, node_id: str, *, write: bool = False
+) -> tuple[DramaSeries, DramaCanvas, DramaCanvasNode]:
+    series, canvas = await get_canvas(db, actor, canvas_id, write=write)
+    node = await db.get(DramaCanvasNode, node_id, populate_existing=True)
+    if node is None or node.canvas_id != canvas.id:
+        raise NotFoundError("画布节点不存在")
+    return series, canvas, node
+
+
+async def require_nodes_idle(db: AsyncSession, project_id: int, node_ids: list[str]) -> None:
+    if not node_ids:
+        return
+    active_result = await db.scalar(
+        select(DramaCanvasResult.id)
+        .where(
+            DramaCanvasResult.node_id.in_(node_ids),
+            DramaCanvasResult.status.in_(ACTIVE_RESULT_STATUSES),
+        )
+        .limit(1)
+    )
+    if active_result is not None:
+        raise ConflictError("画布节点正在生成，请先取消任务后再删除", extra={"code": "canvas_node_busy"})
+    keys = [f"drama.canvas_node:{nid}" for nid in node_ids]
+    active_task = await db.scalar(
+        select(Task.id)
+        .where(
+            Task.project_id == project_id,
+            Task.kind == "drama.canvas",
+            Task.status.in_(("queued", "running", "paused")),
+            Task.resource_key.in_(keys),
+        )
+        .limit(1)
+    )
+    if active_task is not None:
+        raise ConflictError("画布节点正在生成，请先取消任务后再删除", extra={"code": "canvas_node_busy"})
+
+
+async def discard_result_media(db: AsyncSession, project_id: int, rows: list[DramaCanvasResult]) -> None:
+    """调用方须持有作品写锁；核对归属后标记原件、海报与外部台账未关联结果删除。"""
+    if not rows:
+        return
+    owner = select(Project.user_id).where(Project.id == project_id).scalar_subquery()
+    roots: list[str] = []
+    for row in rows:
+        candidates: list[tuple[str | None, str, bool]] = []
+        if row.media_object_id is not None:
+            expected_kind = "video" if row.kind == "video" else "image"
+            candidates.append((row.media_object_id, expected_kind, True))
+        if row.poster_object_id is not None:
+            candidates.append((row.poster_object_id, "image", True))
+        if isinstance(row.params, dict) and row.params.get("poster_storage_id"):
+            candidates.append((row.params["poster_storage_id"], "image", False))
+        if row.job_id:
+            job = await db.get(AiExternalJob, row.job_id)
+            if job is not None and job.project_id == project_id and job.owner_ref == f"drama.canvas_result:{row.id}":
+                candidates.append((job.result_object_id, "video", False))
+        for identifier, kind, required in candidates:
+            if not identifier:
+                continue
+            stored = await db.get(MediaObject, identifier)
+            if stored is None and not required:
+                continue
+            obj = await db.scalar(
+                select(MediaObject).where(
+                    MediaObject.id == identifier,
+                    MediaObject.project_id == project_id,
+                    MediaObject.owner_user_id == owner,
+                    MediaObject.scope == "project",
+                    MediaObject.plugin_id == "drama",
+                    MediaObject.kind == kind,
+                    MediaObject.parent_id.is_(None),
+                )
+            )
+            if obj is None:
+                raise ConflictError("画布媒体归属异常，无法删除", extra={"code": "canvas_media_reference_invalid"})
+            roots.append(identifier)
+    if roots:
+        await mark_deleted(db, list(dict.fromkeys(roots)))
+
+
+async def discard_series_canvases(db: AsyncSession, series: DramaSeries) -> None:
+    """删剧前检查画布无活动任务并标记所有画布结果的媒体对象删除。"""
+    canvas_ids = list(await db.scalars(select(DramaCanvas.id).where(DramaCanvas.series_id == series.id)))
+    if not canvas_ids:
+        return
+    node_ids = list(await db.scalars(select(DramaCanvasNode.id).where(DramaCanvasNode.canvas_id.in_(canvas_ids))))
+    await require_nodes_idle(db, series.project_id, node_ids)
+    if node_ids:
+        rows = list(await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.node_id.in_(node_ids))))
+        await discard_result_media(db, series.project_id, rows)
+
+
+async def list_canvases(db: AsyncSession, actor: int, series_id: int) -> list[CanvasSummaryOut]:
+    await get_series(db, actor, series_id)
+    canvases = list(
+        await db.scalars(select(DramaCanvas).where(DramaCanvas.series_id == series_id).order_by(DramaCanvas.id))
+    )
+    if not canvases:
+        return []
+    counts = dict(
+        (
+            await db.execute(
+                select(DramaCanvasNode.canvas_id, func.count())
+                .where(DramaCanvasNode.canvas_id.in_([c.id for c in canvases]))
+                .group_by(DramaCanvasNode.canvas_id)
+            )
+        ).all()
+    )
+    return [
+        CanvasSummaryOut(
+            id=c.id,
+            series_id=c.series_id,
+            name=c.name,
+            revision=c.revision,
+            node_count=counts.get(c.id, 0),
+            created_at=c.created_at,
+            updated_at=c.updated_at,
+        )
+        for c in canvases
+    ]
+
+
+async def create_canvas(db: AsyncSession, actor: int, series_id: int, body: CanvasCreate) -> CanvasSummaryOut:
+    await get_series(db, actor, series_id, "content.edit")
+    count = await db.scalar(select(func.count()).select_from(DramaCanvas).where(DramaCanvas.series_id == series_id))
+    if count >= MAX_CANVASES_PER_SERIES:
+        raise BadRequestError(
+            f"每部剧最多创建 {MAX_CANVASES_PER_SERIES} 块画布", extra={"code": "canvas_limit_reached"}
+        )
+    canvas = DramaCanvas(series_id=series_id, name=body.name)
+    db.add(canvas)
+    await db.flush()
+    await db.refresh(canvas)
+    out = CanvasSummaryOut(
+        id=canvas.id,
+        series_id=canvas.series_id,
+        name=canvas.name,
+        revision=canvas.revision,
+        node_count=0,
+        created_at=canvas.created_at,
+        updated_at=canvas.updated_at,
+    )
+    await db.commit()
+    return out
+
+
+async def update_canvas(db: AsyncSession, actor: int, canvas_id: int, body: CanvasPatch) -> CanvasSummaryOut:
+    _, canvas = await get_canvas(db, actor, canvas_id, write=True)
+    if body.revision is not None:
+        check_revision(canvas, body.revision)
+        canvas.revision += 1
+    canvas.name = body.name
+    await db.flush()
+    await db.refresh(canvas)
+    node_count = await db.scalar(
+        select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
+    )
+    out = CanvasSummaryOut(
+        id=canvas.id,
+        series_id=canvas.series_id,
+        name=canvas.name,
+        revision=canvas.revision,
+        node_count=node_count or 0,
+        created_at=canvas.created_at,
+        updated_at=canvas.updated_at,
+    )
+    await db.commit()
+    return out
+
+
+async def delete_canvas(db: AsyncSession, actor: int, canvas_id: int) -> None:
+    series, canvas = await get_canvas(db, actor, canvas_id, write=True)
+    node_ids = list(await db.scalars(select(DramaCanvasNode.id).where(DramaCanvasNode.canvas_id == canvas.id)))
+    await require_nodes_idle(db, series.project_id, node_ids)
+    if node_ids:
+        rows = list(await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.node_id.in_(node_ids))))
+        await discard_result_media(db, series.project_id, rows)
+        await db.execute(
+            DramaCanvasNode.__table__.update()
+            .where(DramaCanvasNode.canvas_id == canvas.id)
+            .values(current_result_id=None)
+        )
+        await db.execute(delete(DramaCanvasEdge).where(DramaCanvasEdge.canvas_id == canvas.id))
+        await db.execute(delete(DramaCanvasResult).where(DramaCanvasResult.node_id.in_(node_ids)))
+        await db.execute(delete(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id))
+    await db.delete(canvas)
+    await db.commit()
+
+
+async def build_canvas_detail(db: AsyncSession, series: DramaSeries, canvas: DramaCanvas) -> CanvasDetailOut:
+    nodes = list(
+        await db.scalars(
+            select(DramaCanvasNode)
+            .where(DramaCanvasNode.canvas_id == canvas.id)
+            .order_by(DramaCanvasNode.created_at, DramaCanvasNode.id)
+        )
+    )
+    edges = list(
+        await db.scalars(
+            select(DramaCanvasEdge)
+            .where(DramaCanvasEdge.canvas_id == canvas.id)
+            .order_by(DramaCanvasEdge.source_id, DramaCanvasEdge.target_id)
+        )
+    )
+    node_ids = [n.id for n in nodes]
+    result_counts: dict[str, int] = {}
+    current_results: dict[int, CanvasResultOut] = {}
+    latest_results: dict[str, CanvasResultOut] = {}
+
+    if node_ids:
+        result_counts = dict(
+            (
+                await db.execute(
+                    select(DramaCanvasResult.node_id, func.count())
+                    .where(DramaCanvasResult.node_id.in_(node_ids))
+                    .group_by(DramaCanvasResult.node_id)
+                )
+            ).all()
+        )
+        current_ids = [n.current_result_id for n in nodes if n.current_result_id is not None]
+        if current_ids:
+            for row in await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.id.in_(current_ids))):
+                current_results[row.id] = CanvasResultOut.model_validate(row)
+        latest_ids_subq = (
+            select(func.max(DramaCanvasResult.id).label("max_id"))
+            .where(DramaCanvasResult.node_id.in_(node_ids))
+            .group_by(DramaCanvasResult.node_id)
+            .subquery()
+        )
+        for row in await db.scalars(
+            select(DramaCanvasResult).join(latest_ids_subq, DramaCanvasResult.id == latest_ids_subq.c.max_id)
+        ):
+            latest_results[row.node_id] = CanvasResultOut.model_validate(row)
+
+    refs = await canvas_refs.resolve_nodes(db, series, nodes)
+
+    node_outs = [
+        CanvasNodeOut(
+            id=n.id,
+            canvas_id=n.canvas_id,
+            type=n.type,
+            x=n.x,
+            y=n.y,
+            width=n.width,
+            height=n.height,
+            ref_type=n.ref_type,
+            ref_id=n.ref_id,
+            text=n.text,
+            settings=n.settings or {},
+            current_result_id=n.current_result_id,
+            current_result=current_results.get(n.current_result_id) if n.current_result_id is not None else None,
+            latest_result=latest_results.get(n.id),
+            result_count=result_counts.get(n.id, 0),
+            reference=refs.get(n.id),
+            created_at=n.created_at,
+            updated_at=n.updated_at,
+        )
+        for n in nodes
+    ]
+    raw_vp = canvas.viewport if isinstance(canvas.viewport, dict) else {}
+    viewport = CanvasViewport(
+        x=float(raw_vp.get("x", 0.0)),
+        y=float(raw_vp.get("y", 0.0)),
+        zoom=float(raw_vp.get("zoom", 1.0)),
+    )
+    return CanvasDetailOut(
+        id=canvas.id,
+        series_id=canvas.series_id,
+        project_id=series.project_id,
+        name=canvas.name,
+        viewport=viewport,
+        revision=canvas.revision,
+        nodes=node_outs,
+        edges=[CanvasEdgeOut(source_id=e.source_id, target_id=e.target_id) for e in edges],
+        created_at=canvas.created_at,
+        updated_at=canvas.updated_at,
+    )
+
+
+async def read_canvas(db: AsyncSession, actor: int, canvas_id: int) -> CanvasDetailOut:
+    series, canvas = await get_canvas(db, actor, canvas_id, write=False)
+    return await build_canvas_detail(db, series, canvas)
+
+
+async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOpsRequest) -> CanvasDetailOut:
+    series, canvas = await get_canvas(db, actor, canvas_id, write=True)
+    if canvas.revision != body.revision:
+        current = await build_canvas_detail(db, series, canvas)
+        raise ConflictError(
+            "画布已被其他编辑更新，请查看最新内容后处理冲突",
+            extra={"code": "stale_revision", "canvas": current.model_dump(mode="json")},
+        )
+
+    existing_nodes = list(
+        await db.scalars(select(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id))
+    )
+    nodes_by_id: dict[str, DramaCanvasNode] = {n.id: n for n in existing_nodes}
+    existing_edges = list(
+        await db.scalars(select(DramaCanvasEdge).where(DramaCanvasEdge.canvas_id == canvas.id))
+    )
+    edges_set: set[tuple[str, str]] = {(e.source_id, e.target_id) for e in existing_edges}
+    edges_by_key: dict[tuple[str, str], DramaCanvasEdge] = {(e.source_id, e.target_id): e for e in existing_edges}
+    media_to_discard: list[DramaCanvasResult] = []
+
+    try:
+        for op in body.ops:
+            if isinstance(op, OpAddNode):
+                if len(nodes_by_id) >= MAX_NODES_PER_CANVAS:
+                    raise BadRequestError(
+                        f"单块画布最多包含 {MAX_NODES_PER_CANVAS} 个节点", extra={"code": "canvas_node_limit"}
+                    )
+                if op.id in nodes_by_id or await db.get(DramaCanvasNode, op.id) is not None:
+                    raise ConflictError("节点标识已存在", extra={"code": "canvas_node_exists"})
+                if op.ref_type is not None and op.ref_id is not None:
+                    await canvas_refs.require_same_series_ref(db, series.id, op.ref_type, op.ref_id)
+                node = DramaCanvasNode(
+                    id=op.id,
+                    canvas_id=canvas.id,
+                    type=op.type,
+                    x=op.x,
+                    y=op.y,
+                    width=op.width,
+                    height=op.height,
+                    ref_type=op.ref_type,
+                    ref_id=op.ref_id,
+                    text=op.text,
+                    settings=op.settings,
+                )
+                db.add(node)
+                await db.flush()
+                nodes_by_id[node.id] = node
+
+            elif isinstance(op, OpUpdateNode):
+                node = nodes_by_id.get(op.id)
+                if node is None:
+                    raise NotFoundError("画布节点不存在")
+                fields = op.model_fields_set - {"op", "id"}
+                if node.ref_type is not None and ({"text", "settings"} & fields):
+                    raise BadRequestError("引用节点内容只读，不可修改", extra={"code": "canvas_ref_readonly"})
+                if "x" in fields and op.x is not None:
+                    node.x = op.x
+                if "y" in fields and op.y is not None:
+                    node.y = op.y
+                if "width" in fields:
+                    node.width = op.width
+                if "height" in fields:
+                    node.height = op.height
+                if "text" in fields and op.text is not None:
+                    node.text = op.text
+                if "settings" in fields and op.settings is not None:
+                    try:
+                        node.settings = validate_node_settings(node.type, op.settings)
+                    except ValueError as exc:
+                        raise BadRequestError(str(exc)) from exc
+
+            elif isinstance(op, OpDeleteNode):
+                node = nodes_by_id.get(op.id)
+                if node is None:
+                    raise NotFoundError("画布节点不存在")
+                await require_nodes_idle(db, series.project_id, [node.id])
+                node_results = list(
+                    await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.node_id == node.id))
+                )
+                media_to_discard.extend(node_results)
+                node.current_result_id = None
+                await db.flush()
+                incident = [key for key in edges_set if key[0] == node.id or key[1] == node.id]
+                for key in incident:
+                    edges_set.remove(key)
+                    edge_obj = edges_by_key.pop(key, None)
+                    if edge_obj is not None:
+                        await db.delete(edge_obj)
+                if node_results:
+                    await db.execute(delete(DramaCanvasResult).where(DramaCanvasResult.node_id == node.id))
+                await db.delete(node)
+                await db.flush()
+                del nodes_by_id[node.id]
+
+            elif isinstance(op, OpAddEdge):
+                err = validate_connection(nodes_by_id, edges_set, op.source_id, op.target_id)
+                if err is not None:
+                    raise BadRequestError(err, extra={"code": "canvas_edge_invalid"})
+                edge = DramaCanvasEdge(canvas_id=canvas.id, source_id=op.source_id, target_id=op.target_id)
+                db.add(edge)
+                await db.flush()
+                key = (op.source_id, op.target_id)
+                edges_set.add(key)
+                edges_by_key[key] = edge
+
+            elif isinstance(op, OpDeleteEdge):
+                key = (op.source_id, op.target_id)
+                if key not in edges_set:
+                    raise NotFoundError("连线不存在")
+                edges_set.remove(key)
+                edge_obj = edges_by_key.pop(key, None)
+                if edge_obj is not None:
+                    await db.delete(edge_obj)
+                await db.flush()
+
+            elif isinstance(op, OpSetViewport):
+                canvas.viewport = {"x": op.x, "y": op.y, "zoom": op.zoom}
+
+            elif isinstance(op, OpSetCurrentResult):
+                node = nodes_by_id.get(op.node_id)
+                if node is None:
+                    raise NotFoundError("画布节点不存在")
+                if node.ref_type is not None:
+                    raise BadRequestError("引用节点不支持切换结果")
+                if op.result_id is None:
+                    node.current_result_id = None
+                else:
+                    res = await db.get(DramaCanvasResult, op.result_id, populate_existing=True)
+                    if res is None or res.node_id != node.id:
+                        raise NotFoundError("画布节点结果不存在")
+                    if res.status != "ready":
+                        raise BadRequestError("只能切换至已完成的结果")
+                    node.current_result_id = res.id
+
+        if media_to_discard:
+            await discard_result_media(db, series.project_id, media_to_discard)
+        canvas.revision += 1
+        await db.flush()
+        await db.refresh(canvas)
+        detail = await build_canvas_detail(db, series, canvas)
+        await db.commit()
+        return detail
+    except BaseException:
+        await db.rollback()
+        raise
+
+
+async def list_node_results(db: AsyncSession, actor: int, canvas_id: int, node_id: str) -> list[CanvasResultOut]:
+    _, _, node = await get_canvas_node(db, actor, canvas_id, node_id, write=False)
+    rows = await db.scalars(
+        select(DramaCanvasResult)
+        .where(DramaCanvasResult.node_id == node.id)
+        .order_by(DramaCanvasResult.id.desc())
+    )
+    return [CanvasResultOut.model_validate(row) for row in rows]
+
+
+async def delete_result(db: AsyncSession, actor: int, result_id: int) -> None:
+    point = (
+        await db.execute(
+            select(DramaCanvasNode.canvas_id, DramaCanvasResult.node_id)
+            .select_from(DramaCanvasResult)
+            .join(DramaCanvasNode, DramaCanvasNode.id == DramaCanvasResult.node_id)
+            .where(DramaCanvasResult.id == result_id)
+        )
+    ).one_or_none()
+    if point is None:
+        raise NotFoundError("画布结果不存在")
+    series, _, node = await get_canvas_node(db, actor, point.canvas_id, point.node_id, write=True)
+    row = await db.get(DramaCanvasResult, result_id, populate_existing=True)
+    if row is None or row.node_id != node.id:
+        raise NotFoundError("画布结果不存在")
+    if row.status in ACTIVE_RESULT_STATUSES:
+        raise ConflictError("结果正在生成，请先取消任务后再删除")
+    was_current = node.current_result_id == row.id
+    if was_current:
+        node.current_result_id = None
+        await db.flush()
+    await discard_result_media(db, series.project_id, [row])
+    await db.delete(row)
+    await db.flush()
+    if was_current:
+        fallback = await db.scalar(
+            select(DramaCanvasResult.id)
+            .where(DramaCanvasResult.node_id == node.id, DramaCanvasResult.status == "ready")
+            .order_by(DramaCanvasResult.id.desc())
+            .limit(1)
+        )
+        node.current_result_id = fallback
+    await db.commit()

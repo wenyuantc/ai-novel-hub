@@ -1,0 +1,125 @@
+"""短剧无限创作画布的数据模型：结构（画布、节点、连线）与结果分表存储。"""
+
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import JSON, CheckConstraint, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.models.base import Base, TimestampMixin
+
+CANVAS_NODE_TYPES = ("text", "image", "video")
+CANVAS_REF_TYPES = ("look", "scene", "prop", "shot")
+CANVAS_RESULT_STATUSES = ("pending", "generating", "ready", "failed", "cancelled")
+CANVAS_RESULT_SOURCES = ("generated", "uploaded")
+
+
+def _default_viewport() -> dict[str, float]:
+    return {"x": 0.0, "y": 0.0, "zoom": 1.0}
+
+
+class DramaCanvas(TimestampMixin, Base):
+    """剧级创作画布；结构变更递增 revision，后台生成结果不改变 revision。"""
+
+    __tablename__ = "drama_canvases"
+    __table_args__ = (
+        CheckConstraint("revision >= 0", name="revision"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    series_id: Mapped[int] = mapped_column(ForeignKey("drama_series.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    viewport: Mapped[dict[str, Any]] = mapped_column(
+        JSON, default=_default_viewport, server_default='{"x":0,"y":0,"zoom":1}'
+    )
+    revision: Mapped[int] = mapped_column(default=0, server_default="0")
+
+
+class DramaCanvasNode(TimestampMixin, Base):
+    """画布节点；客户端生成 UUID 作为主键，引用节点仅存来源指向。"""
+
+    __tablename__ = "drama_canvas_nodes"
+    __table_args__ = (
+        CheckConstraint("type IN ('text','image','video')", name="type"),
+        CheckConstraint("(ref_type IS NULL) = (ref_id IS NULL)", name="ref_pair"),
+        CheckConstraint("ref_type IS NULL OR ref_type IN ('look','scene','prop','shot')", name="ref_type"),
+        CheckConstraint("ref_id IS NULL OR ref_id >= 0", name="ref_id"),
+        CheckConstraint(
+            "(ref_type IS NULL) OR (ref_type IN ('look','scene','prop') AND type = 'image') "
+            "OR (ref_type = 'shot' AND type = 'video')",
+            name="ref_node_type",
+        ),
+        CheckConstraint("width IS NULL OR width > 0", name="width"),
+        CheckConstraint("height IS NULL OR height > 0", name="height"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    canvas_id: Mapped[int] = mapped_column(ForeignKey("drama_canvases.id", ondelete="CASCADE"), index=True)
+    type: Mapped[str] = mapped_column(String(16))
+    x: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    y: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    width: Mapped[float | None] = mapped_column(Float, nullable=True)
+    height: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ref_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    ref_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    text: Mapped[str] = mapped_column(Text, default="", server_default="")
+    settings: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
+    current_result_id: Mapped[int | None] = mapped_column(
+        ForeignKey("drama_canvas_results.id", ondelete="SET NULL", use_alter=True), index=True, nullable=True
+    )
+
+
+class DramaCanvasEdge(Base):
+    """节点连线：上游内容作为下游生成的输入；删除节点时级联删除。"""
+
+    __tablename__ = "drama_canvas_edges"
+    __table_args__ = (CheckConstraint("source_id <> target_id", name="no_self_loop"),)
+
+    canvas_id: Mapped[int] = mapped_column(ForeignKey("drama_canvases.id", ondelete="CASCADE"), primary_key=True)
+    source_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("drama_canvas_nodes.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    target_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("drama_canvas_nodes.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+
+
+class DramaCanvasResult(TimestampMixin, Base):
+    """画布节点生成或上传的结果历史；独立于画布修订号，每节点最多保留 10 条。"""
+
+    __tablename__ = "drama_canvas_results"
+    __table_args__ = (
+        CheckConstraint("kind IN ('text','image','video')", name="kind"),
+        CheckConstraint("status IN ('pending','generating','ready','failed','cancelled')", name="status"),
+        CheckConstraint("source IN ('generated','uploaded')", name="source"),
+        CheckConstraint("duration_ms IS NULL OR duration_ms > 0", name="duration"),
+        CheckConstraint("kind = 'text' OR status <> 'ready' OR media_object_id IS NOT NULL", name="ready_media"),
+        CheckConstraint(
+            "kind <> 'video' OR status <> 'ready' OR (duration_ms IS NOT NULL AND duration_ms > 0)",
+            name="ready_video_duration",
+        ),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    node_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("drama_canvas_nodes.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16))
+    text: Mapped[str] = mapped_column(Text, default="", server_default="")
+    media_object_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("media_objects.id", ondelete="RESTRICT"), unique=True
+    )
+    poster_object_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("media_objects.id", ondelete="RESTRICT"), unique=True
+    )
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("ai_external_jobs.id", ondelete="SET NULL"), unique=True
+    )
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
+    error_message: Mapped[str] = mapped_column(Text, default="", server_default="")
+    source: Mapped[str] = mapped_column(String(16), default="generated", server_default="generated")

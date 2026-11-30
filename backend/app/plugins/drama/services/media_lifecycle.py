@@ -64,5 +64,8 @@ async def discard_episodes(db, project_id, episode_ids, *, series_id=None):
 
 
 async def discard_series(db, series):
+    from app.plugins.drama.services.canvas import discard_series_canvases
+
+    await discard_series_canvases(db, series)
     episodes = await db.scalars(select(DramaEpisode.id).where(DramaEpisode.series_id == series.id))
     await discard_episodes(db, series.project_id, episodes, series_id=series.id)

@@ -22,6 +22,23 @@ def _snapshot_revision(path: Path) -> str:
         versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
         if len(versions) != 1 or not isinstance(revision := versions[0][0], str) or not revision.isdecimal():
             raise ValueError("无法识别快照的迁移版本")
+        drama_canvas = {
+            "drama_canvases": {"id", "series_id", "name", "viewport", "revision", "created_at", "updated_at"},
+            "drama_canvas_nodes": {
+                "id", "canvas_id", "type", "x", "y", "width", "height", "ref_type", "ref_id", "text",
+                "settings", "current_result_id", "created_at", "updated_at",
+            },
+            "drama_canvas_edges": {"canvas_id", "source_id", "target_id"},
+            "drama_canvas_results": {
+                "id", "node_id", "kind", "text", "media_object_id", "poster_object_id", "duration_ms",
+                "job_id", "task_id", "status", "params", "error_message", "source", "created_at", "updated_at",
+            },
+        }
+        for table, required in drama_canvas.items():
+            if (table in tables) != (int(revision) >= 87):
+                raise ValueError("快照的短剧画布表和迁移版本不一致")
+            if table in tables and not required <= {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+                raise ValueError("快照的短剧画布表不完整")
         drama_media = {
             "drama_shot_videos": {"id", "shot_id", "job_id", "task_id", "status", "media_object_id",
                                   "poster_object_id", "duration_ms", "params", "error_message", "is_selected",
