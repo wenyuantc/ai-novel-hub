@@ -2,6 +2,7 @@
 
 import gc
 import weakref
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from zipfile import ZipFile
@@ -397,29 +398,43 @@ async def test_open_generating_chapter_is_readable_but_not_exported(app, client,
     assert response.status_code == 200 and "旧稿待替换" not in response.text
 
 
-async def test_open_novel_queries_do_not_grow_per_novel(app, client, catalog):
+async def test_open_novel_queries_do_not_grow_per_novel(app, client, catalog, monkeypatch):
     # 比较一条和多条响应所需的查询数，防止把统计 / 封面改成逐本查询。
     from app.models import Project
+    from app.services import api_key_service
+    from app.services.system_settings_snapshot import effective_settings
 
     async with app.state.sessionmaker() as db:
         owned = await db.get(Project, catalog["novel"])
         db.add_all(Project(user_id=owned.user_id, title=f"批量作品{i}") for i in range(12))
         await db.commit()
     headers = await new_key(client, all_projects=True)
+    # 固定限流设置读取路径，避免 5 秒缓存期限在两次请求间过期导致 SELECT 数相差 1。
+    monkeypatch.setattr(api_key_service, "settings_for_consumer", lambda db, _settings: effective_settings(db))
+    # 仅统计本次请求上下文中的 SELECT，隔离后台 TaskEngine / SystemSettings 周期轮询。
+    recording: ContextVar[bool] = ContextVar("open_api_query_recording", default=False)
     selects = []
 
     def record(_conn, _cursor, statement, _parameters, _context, _executemany):
-        if statement.lstrip().upper().startswith("SELECT"):
+        if recording.get() and statement.lstrip().upper().startswith("SELECT"):
             selects.append(statement)
+
+    async def measure(page_size: int):
+        selects.clear()
+        token = recording.set(True)
+        try:
+            return await client.get(OPEN + "/novels", params={"page_size": page_size}, headers=headers)
+        finally:
+            recording.reset(token)
 
     event.listen(app.state.engine.sync_engine, "before_cursor_execute", record)
     try:
-        one = await client.get(OPEN + "/novels", params={"page_size": 1}, headers=headers)
+        one = await measure(1)
         first_count = len(selects)
-        selects.clear()
-        many = await client.get(OPEN + "/novels", params={"page_size": 20}, headers=headers)
+        many = await measure(20)
         assert one.status_code == many.status_code == 200
         assert len(many.json()["items"]) > len(one.json()["items"])
+        assert first_count > 0
         assert len(selects) == first_count
     finally:
         event.remove(app.state.engine.sync_engine, "before_cursor_execute", record)
