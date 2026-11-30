@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 85
+- **Total Sessions**: 86
 - **Last Active**: 2026-11-30
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~622 | Active |
+| `journal-2.md` | ~646 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 86 | 2026-11-30 | 短剧无限画布对标 LibTV 全栈升级与磨砂导航地图重构 | `5cf7bc9`, `ed24be4`, `47560ce` | `feat/drama-canvas` |
 | 85 | 2026-11-30 | 实现短剧无限创作画布（11-27-drama-canvas） | `f89645a`, `84b4eb8`, `d08b854`, `8ba7c0f`, `ec1b758` | `feat/drama-canvas` |
 | 84 | 2026-11-29 | 短剧媒体制作完成与本地合并收尾 | `a6f419a` | `codex/short-drama-media-finish` |
 | 83 | 2026-11-28 | 登录方式与本机 MCP 父任务收尾 | `abdab29` | `main` |
