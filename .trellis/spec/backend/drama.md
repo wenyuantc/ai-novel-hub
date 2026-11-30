@@ -16,7 +16,7 @@
 | 整集分镜排序 | `PUT /episodes/{eid}/shots/order`，提交 `{revision, shot_ids}`，包含本集每条分镜且各出现一次 |
 | 任务受理 | `POST /episodes/{eid}/tasks`，剧级素材提示词也可用 `POST /series/{sid}/tasks`。使用核心任务详情、流与取消接口 |
 | 文档导出 | `GET /episodes/{eid}/export?format=md\|docx&parts=script,shots`，可单选一部分。按当前顺序渲染数据库已保存的内容，沿用作品导出权限 |
-| 跨实例备份 | 单书格式 v20（schema `0087`）登记 17 张表（含 4 张画布表），导入时重映射章、小说角色、世界观地点、剧集、素材、分镜及画布节点引用 |
+| 跨实例备份 | 单书格式 v21（schema `0088`）登记 18 张表（含 5 张画布表：画布、分组、节点、连线、文本结果），导入时重映射章、小说角色、世界观地点、剧集、素材、分镜及画布分组与节点引用 |
 
 ## 行为约定
 
@@ -125,7 +125,7 @@
 
 ### 1. 范围与触发
 
-数据库迁移 `0087` 新增 4 张表：`drama_canvases`、`drama_canvas_nodes`（UUID 主键，带 `use_alter=True` 的 `current_result_id` 指向结果表）、`drama_canvas_edges`、`drama_canvas_results`（含 `duration_ms`、`poster_object_id`、`job_id`、`task_id`）。有画布数据时禁止有损降级至 `0086`。单剧最多 10 张画布，单画布最多 300 个节点，单节点最多 10 条历史结果。
+数据库迁移 `0087` 新增 4 张表：`drama_canvases`、`drama_canvas_nodes`（UUID 主键，带 `use_alter=True` 的 `current_result_id` 指向结果表）、`drama_canvas_edges`、`drama_canvas_results`（含 `duration_ms`、`poster_object_id`、`job_id`、`task_id`）。数据库迁移 `0088` 新增 2 张表与 1 列：`drama_canvas_groups`（画布分组框，UUID 主键，6 种主题语义色 CHECK、正宽高 CHECK）、`drama_canvas_nodes.group_id`（可空外键 `ON DELETE SET NULL`，节点保持绝对坐标以便 `canvas_run.py` 按 `(y, x, node_id)` 稳定排序）及 `drama_canvas_workflows`（个人跨剧工作流模板，账号级归属 `owner_id -> users.id`）。有画布数据时禁止有损降级至 `0086`，有分组或工作流模板数据时禁止有损降级至 `0087`。单剧最多 10 张画布，单画布最多 300 个节点、50 个分组框，单节点最多 10 条历史结果，单账号最多 100 个个人工作流模板。
 
 ### 2. 接口与签名
 
@@ -134,20 +134,21 @@
 | 操作 | 契约 |
 | --- | --- |
 | 画布增改删 | `GET/POST /series/{sid}/canvases`、`PATCH/DELETE /canvases/{cid}`、`GET /canvases/{cid}` |
-| 批量结构写入 | `POST /canvases/{cid}/ops`，`{revision, ops:[...]}`（7 种 op：`add_node`/`update_node`/`delete_node`/`add_edge`/`delete_edge`/`set_viewport`/`set_current_result`），单事务执行成功则 `revision + 1`；过期返回 409 `code="stale_revision"` 并附带服务端完整 `canvas` 快照 |
+| 批量结构写入 | `POST /canvases/{cid}/ops`，`{revision, ops:[...]}`（10 种 op：`add_group`/`update_group`/`delete_group`/`add_node`/`update_node`/`delete_node`/`add_edge`/`delete_edge`/`set_viewport`/`set_current_result`），单事务执行成功则 `revision + 1`；过期返回 409 `code="stale_revision"` 并附带服务端完整 `canvas` 快照 |
 | 剧内素材源 | `GET /series/{sid}/canvas-sources` → `{looks, scenes, props, shots}`（同剧实时选定图/视频） |
 | 输入预览与生成 | `GET /canvases/{cid}/nodes/{nid}/inputs?ai_config_id=...`；`POST /canvases/{cid}/nodes/{nid}/run` → 202 `TaskOut`（`kind="drama.canvas"`） |
 | 历史结果与媒体 | `GET /canvases/{cid}/nodes/{nid}/results`、`DELETE /canvas-results/{id}`、`POST /canvases/{cid}/nodes/{nid}/upload`（图片 ≤10MB、视频 ≤200MB） |
 | 复制与存回 | `POST /canvases/{cid}/nodes/{nid}/duplicate`（媒体独立复制）；`POST /canvases/{cid}/nodes/{nid}/promote`（图片→造型/场景/道具新图，视频→分镜新版本，`is_selected=False` 不自动选定） |
+| 个人工作流模板 | `GET/POST /canvas-workflows`、`PATCH/DELETE /canvas-workflows/{wid}`（严格按 `owner_id == user.id` 隔离，他人返回 404；停用插件返回 403；单模板上限 100 节点 / 300 连线 / 20 分组，保存前剥离 `ai_config_id` 并以 `validate_connection` 校验无环与合法连线） |
 
 ### 3. 数据与执行契约
 
 - **连线规则（DAG）**：前后端共享 `frontend/src/plugins/drama/canvas/connectionCases.json`（22 条用例）验证一致。禁止自连、重复边、成环、连入引用节点；`text`（及 `ref_type="shot"` 分镜引用，对外输出 `video_prompt` 文本）可连 `text`/`image`/`video`；`image`（含 `look`/`scene`/`prop` 引用）可连 `image`/`video`，不可连 `text`；普通 `video` 不可作为连线起点。
 - **输入汇集**：`services/canvas_run.py` 按上游节点 `(y, x, node_id)` 从上到下、从左到右拼接文本与排序参考图；超出模型参考图上限时按序截断并在预览中显式列出 `dropped_image_nodes`；若任一上游普通节点未就绪或引用来源已删除，生成受理拒绝（`400 canvas_upstream_not_ready`）并指出 `node_id`。
 - **任务与修订隔离**：`CanvasHandler` 注册 `drama.canvas`，`resource_key="drama.canvas_node:{nid}"`（同节点互斥，不同节点可并行），`scope_out` 投影 `{series_id, canvas_id}`；生成结果写入 `drama_canvas_results` **不改变 `drama_canvases.revision`**，避免后台生成打断画布编辑。任务引擎通过通用钩子 `should_resume_after_interrupt` 仅对视频节点开启重启续等，通过 `admission_model_type_for(payload)` 支持失败任务按节点类型动态重试校验。视频未显式填时长/分辨率时按厂商 `capabilities.durations` / `resolutions` 选合法默认值（`openai_compat` 默认 4 秒）。
-- **引用与存回**：引用节点仅存 `(ref_type, ref_id)`（校验同剧，不建跨表外键），读取时实时解析源头最新选定图/视频与提示词；源被删时显示「来源已删除」且不能再作为输入。存回使用 `media.service.copy` 复制媒体及视频海报并遵守目标表 10 条容量上限，之后画布与流水线互相独立。
-- **单书备份 v20**：`canvas_transfer.py` 导出 `drama_canvases`、`drama_canvas_nodes`（剔除 `current_result_id` 与 `settings.ai_config_id`）、`drama_canvas_edges` 以及 `drama_canvas_results` 中 `kind='text' AND status='ready'` 的文本结果；导入时重生成节点 UUID，按 `ref_type` 重映射 `ref_id`（原来源已删时用 `0` 占位继续呈现「来源已删除」），媒体节点导入为空且可读；`v19` 及更早备份夹带画布表被拒绝。
-- **前端状态与性能约定**：画布路由 `drama/:sid/canvas/:cid` 通过插件 `load` 懒加载，`@xyflow/react` 严禁进入入口与 `vendor-*` chunk；自定义三类节点组件均用 `React.memo` + 精确 props 比较，不订阅整图状态；开启 `onlyRenderVisibleElements`；拖动只在 `onNodeDragStop` 入队，经 `CanvasSyncController` 防抖合批提交，409 时执行纯函数 `replayOpsOnServer` 重放安全操作并保留冲突项供用户选择「重放 / 重载 / 覆盖」；缩略图统一使用 `?variant=thumb`；视频节点默认仅渲染海报帧，点击播放才挂载 `<MediaVideo>`；查看者隐藏所有编辑/生成控件且禁止拖动连线。
+- **引用、分组、模板与存回**：引用节点仅存 `(ref_type, ref_id)`（校验同剧，不建跨表外键），读取时实时解析源头最新选定图/视频与提示词；源被删时显示「来源已删除」且不能再作为输入。删除分组（`delete_group`）自动解绑成员 `group_id=None` 保留节点。工作流模板抽取时剥离 `ai_config_id` 并把造型/场景/道具引用转为图片占位、分镜引用转为文本占位，保持下游连线不断裂；插入模板以原子批次 `CanvasOp[]` 入队，天然支持乐观秒显、409 重放与整体撤销。存回使用 `media.service.copy` 复制媒体及视频海报并遵守目标表 10 条容量上限，之后画布与流水线互相独立。
+- **单书备份 v21**：`canvas_transfer.py` 导出 `drama_canvases`、`drama_canvas_groups`、`drama_canvas_nodes`（剔除 `current_result_id` 与 `settings.ai_config_id`，保留 `group_id`）、`drama_canvas_edges` 以及 `drama_canvas_results` 中 `kind='text' AND status='ready'` 的文本结果；导入时重生成分组与节点 UUID，重映射 `group_id` 及按 `ref_type` 重映射 `ref_id`（原来源已删时用 `0` 占位继续呈现「来源已删除」），媒体节点导入为空且可读；`v19` 夹带画布表、`v20` 夹带分组表或非空 `group_id` 均在预览拒绝。`drama_canvas_workflows` 为用户级资产（不引用 `projects`），不登记单书备份规则，但纳入 SQLite 原生快照完整性校验（`revision >= 88`）。
+- **前端状态与交互约定**：画布路由 `drama/:sid/canvas/:cid` 通过插件 `load` 懒加载，`@xyflow/react` 严禁进入入口与 `vendor-*` chunk；自定义三类业务节点、`GroupCanvasNode` 与 `DramaCanvasEdge` 均用 `React.memo` + 精确 props 比较，不订阅整图状态；开启 `onlyRenderVisibleElements`；`CanvasGraph` 维护 `selectedEdgeIds`（支持四通道删线与端点改接）及 `measuredSizes`（确保 `MiniMap` 正常渲染节点色块）；`CanvasUndoRedoHistory` 通过逆向 `CanvasOp` 提供跨防抖提交的 50 步会话级 Undo/Redo；单击节点不强制弹出右侧详情栏（按需通过「详情/历史」/双击节点头/右键打开）；分组框采用底层绝对坐标容器，拖动分组时实时同步平移成员并原子提交；「整组运行」由前端按 `computeTopologicalLevels` 逐层并发调用单节点任务并等待终态推进；DAG 自动排版（`layout.ts`）零外部图库依赖；瞬时反馈使用 `App.useApp().message`，顶部横幅仅保留冲突/持久错误/未映射任务；所有颜色与 6 种分组语义色通过 CSS 变量与 `palette.ts` 管理，无写死颜色；查看者隐藏所有编辑/生成/右键写操作。
 
 ### 4. 验证与错误矩阵
 
@@ -155,11 +156,12 @@
 | --- | --- |
 | 节点运行中尝试删除画布/节点/结果或同节点二次发起生成 | 409 拒绝，必须先取消或等待结束 |
 | 跨剧引用或跨剧存回 | 400/404 拒绝，不泄露目标信息 |
+| 跨用户访问他人工作流模板或模板连线成环/非法 | 跨用户 404；非法图结构 400 |
 | 过旧 `revision` 提交 `ops` | 409 `stale_revision` 附完整 `canvas`，前端保留未提交内容并重放/提示 |
-| 备份夹带媒体结果、重复 UUID、成环边或跨剧 `ref_id` | 导入预览阶段拒绝 |
+| 备份夹带媒体结果、重复 UUID、成环边、跨画布 `group_id` 或跨剧 `ref_id` | 导入预览阶段拒绝 |
 | 删除节点、画布或剧 | 服务层先对关联结果的媒体与海报调用 `media.service.mark_deleted` 再级联删除 |
 
 ### 5. 回归入口
 
-- 后端：`test_drama_canvas_migration.py`、`test_drama_canvas_ops.py`、`test_drama_canvas_refs.py`、`test_drama_canvas_generation.py`、`test_drama_canvas_media.py`、`test_drama_canvas_transfer.py`、`test_drama_backup_notice.py`。
-- 前端：`frontend/src/plugins/drama/canvas/{model,controller,taskState}.test.ts`、`frontend/src/plugins/drama/{drama,mediaState}.test.ts`、`frontend/src/theme/noHardcodedColors.test.ts`。
+- 后端：`test_drama_canvas_migration.py`、`test_drama_canvas_ops.py`、`test_drama_canvas_workflows.py`、`test_drama_canvas_refs.py`、`test_drama_canvas_generation.py`、`test_drama_canvas_media.py`、`test_drama_canvas_transfer.py`、`test_drama_backup_notice.py`。
+- 前端：`frontend/src/plugins/drama/canvas/{model,controller,history,layout,taskState}.test.ts`、`frontend/src/plugins/drama/{drama,mediaState}.test.ts`、`frontend/src/theme/noHardcodedColors.test.ts`。
