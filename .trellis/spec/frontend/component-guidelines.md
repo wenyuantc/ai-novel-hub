@@ -446,8 +446,8 @@ dayjs.locale('zh-cn')
 - `CreationEntry`：认证状态 unknown 时禁用；已登录链接 `/projects?create=1` 共用立项表单；匿名且开放注册时打开 register 欢迎弹窗；关闭注册时显示「登录开始创作」并打开 login 欢迎弹窗。页头匿名「登录」也先打开 login 欢迎弹窗；已登录「进入空间」直达 `/projects`。「看看创作台」仍走 `/projects`，由原守卫记录返回目标。
 - `components/auth/HomeEntryDialog({mode, onClose})` 用AntD Modal呈现460px纸面欢迎入口，桌面top112px；≤767px时top24px、两边16px缩进、内容限高并可滚动。AntD负责Escape/遮罩关闭、焦点限制及回到触发按钮；次入口用ref记录意图，在 `afterClose`（触发焦点还原之后）聚焦 `#stories[tabIndex=-1]` 并滚动，尊重减少动画偏好。欢迎面板是通用产品说明，不显示体验账号/私人作品。主CTA按注册开关去 `/login` 或 `/login?tab=register`；unknown禁用，已认证不显示弹窗。
 - `LoginPage` 的查询串契约保留：`?tab=register` 选择注册；`registrationEnabled === false` 时强制登录模式且隐藏注册标签，不能通过参数绕过部署开关。切标签使用 `setSearchParams(..., {replace: true, state: location.state})` 保留 `state.from`；认证成功仍回原目标，缺省为 `/projects`。
-- 创作能力与方向示例使用本地 state，选项卡有 ARIA 关联、单一 Tab 焦点和方向键/Home/End；FAQ 用 button 的 `aria-expanded/aria-controls` 与答案 hidden 联动。区段锚点和页脚回顶部可用，`prefers-reduced-motion` 时关闭平滑滚动/过渡。
-- 1440px 桌面画板总高2400px；≤767px 导航换行、插画/能力/流程/FAQ纵排，窄屏自然高度。必须检查320/375/768/1024/1440px文档和区段横向溢出；装饰插画允许在自身 overflow:hidden 容器内裁切，不能裁切主要内容来掩盖溢出。
+- 创作能力、短剧专题（`#drama`，含「剧集流水线工作台 / 无限创作画布」双模式与纯 CSS 舞台「功能示意」）与方向示例使用本地 state，选项卡有 ARIA 关联、单一 Tab 焦点和方向键/Home/End；FAQ（含短剧插件启用问答）用 button 的 `aria-expanded/aria-controls` 与答案 hidden 联动。短剧介绍始终在公开首页展示，不随 `enabled_plugins` 隐藏，并注明「内置功能插件 · 可由管理员按需开启」。区段锚点（6 项导航含 `#drama`「短剧改编」）和页脚回顶部可用，`prefers-reduced-motion` 时关闭平滑滚动/过渡。
+- 1440px 桌面端各板块自然排列（不静态导入 `src/plugins/drama/*`）；≤767px 导航按 3 列换行、插画/能力/短剧/流程/FAQ 纵排，窄屏自然高度。必须检查 320/375/768/1024/1440px 文档和区段横向溢出；装饰插画允许在自身 overflow:hidden 容器内裁切，不能裁切主要内容来掩盖溢出。
 
 ### 公开开发文档（`pages/DeveloperDocsPage.tsx`，`10-30-openapi-api-keys`）
 
@@ -456,7 +456,7 @@ dayjs.locale('zh-cn')
 - 内容为公开接入说明和占位示例，不加载用户作品或密钥，不增加 Key 输入和业务请求表单。`/settings/api-keys` 仍由现有登录守卫保护并记录返回目标。
 - API 路径、字段、分页、时间、限流和错误以实际后端开放路由 / schema 为准；文档必须区分小说 id、章节 id 与章节号，不能承诺完整增量同步或按阅读章数恢复设定。
 - Swagger `/api/open/v1/docs` 负责详细字段及在线调试，`/api/open/v1/openapi.json` 负责机器描述下载。公开代码示例可以复制，受限时应给出可选代码与明确反馈；不能在示例中收集 / 注入真实 Key。
-- 检查首页第五个导航项与长端点 / 代码块在320/375/768/1024/1440px下的布局；长内容只允许在其自身容器滚动，不裁切页面主要内容掩盖溢出。不为纯文案或样式写镜像测试。
+- 检查首页“开发文档”导航项与长端点 / 代码块在320/375/768/1024/1440px下的布局；长内容只允许在其自身容器滚动，不裁切页面主要内容掩盖溢出。不为纯文案或样式写镜像测试。
 - **两部分结构与插件开发指南一致性（`11-27-plugin-developer-docs`）**：`content.ts` 导出分组 `DOC_GROUPS`（`open-api` 保留原有 8 项 id/顺序/标题，`feature-plugins` 所有章节以 `plugin-` 开头）并保留 `DOC_SECTIONS` 扁平导出向后兼容；桌面与移动端目录均按分组渲染，正文在 `<DeveloperResources />` 后通过 `.developer-part-divider` 引出第二部分。`pluginContent.ts` 对 `FeaturePlugin` / `PluginPage` 使用 `satisfies Record<keyof ..., ManifestFieldDoc>` 约束，`BACKEND_MANIFEST_FIELDS`、`DRAMA_WALKTHROUGH_FILES` 与 `REFERENCED_PATHS` 用固定标记注释包裹，由 `backend/tests/test_plugin_docs_consistency.py` 校验 `PluginManifest` 字段一致性和路径存在性，`content.test.ts` 验证目录结构与渲染。正文禁用 `#hex` 与 `&#123;` 等可能命中 `noHardcodedColors.test.ts` 的写法（花括号请使用 JSX 字符串表达式），新表格放入 `.developer-table-scroll` 内确保 375px 下不产生页面级横向溢出。
 
 ### 登录与注册（`pages/LoginPage.tsx`，`10-29-zhiye-library-ui`）

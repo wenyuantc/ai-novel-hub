@@ -157,7 +157,7 @@ docker compose logs --tail=100 app
 
 | 地址 | 用途 |
 | --- | --- |
-| [http://localhost:8000](http://localhost:8000) | 平台首页 |
+| [http://localhost:8000](http://localhost:8000) | 平台首页（公开介绍小说创作、短剧工作台与无限创作画布能力及登录入口） |
 | [http://localhost:8000/healthz](http://localhost:8000/healthz) | 应用进程健康检查，正常返回 `{"status":"ok"}` |
 | [http://localhost:8000/developers](http://localhost:8000/developers) | 公开开发文档（开放 API 与内置功能插件开发指南） |
 | [http://localhost:8000/api/open/v1/docs](http://localhost:8000/api/open/v1/docs) | 平台开放 API 的 Swagger UI |
