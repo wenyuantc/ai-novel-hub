@@ -723,3 +723,40 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Next Steps
 
 - 父任务 11-27-admin-plugin-packages 全部 7 个子任务已归档，可按需开展跨子任务集成验收与归档
+
+
+## Session 89: 功能插件体系父任务（admin-plugin-packages）集成验收与收尾归档
+<!-- trellis-session: v=2 fp=c2b83fc7e8afb595 -->
+
+**Date**: 2026-11-30
+**Task**: 功能插件体系父任务（admin-plugin-packages）集成验收与收尾归档
+**Branch**: `main`
+
+### Summary
+
+完成 11-27-admin-plugin-packages 七个已归档子任务的跨模块集成核对、规范同步、全量回归复核与父任务归档。四家商业视频厂商真实密钥出片仍在 11-27-ai-media-models 保留待测。
+
+### Main Changes
+
+- 补充跨子任务双进程集成验证脚本 test_parent_integration.py 与评审报告 parent-closeout-review.md，勾选父任务 AC1–AC8 并更新归档互链
+- 同步 .trellis/spec/backend/feature-plugins.md、agent.md、project-transfer.md 与 index.md 中的插件智能体工具契约及 v22 备份说明
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `53f28e5` | docs(spec): 同步功能插件智能体工具契约与项目备份 v22 索引 |
+| `e1678d8` | docs(task): 补齐 admin-plugin-packages 跨子任务集成验证与验收评审记录 |
+
+### Testing
+
+- [OK] 前端 npm run lint、npm run test（314 文件 2109 用例）与 npm run build 通过；后端 ruff check 与 195 项插件/文档/MCP/修复专项通过（2 跳过）
+- [OK] 跨子任务集成脚本 2 passed / 1 skipped；后端 SQLite 全量回归 8046 passed / 158 skipped / 19 xfailed / 1 failed（test_unproven_external_blocks_trash_while_confirmation_waits 并发超时，单独复跑 13 passed 与单测 1 passed）
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 待提供 Seedance / OpenAI 兼容 / MiniMax / 百炼 Wan 四家真实密钥后补做视频实测；LibTV 进阶能力按 TODOS.md 第 35–44 项推进

@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 88
+- **Total Sessions**: 89
 - **Last Active**: 2026-11-30
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~725 | Active |
+| `journal-2.md` | ~762 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 89 | 2026-11-30 | 功能插件体系父任务（admin-plugin-packages）集成验收与收尾归档 | `53f28e5`, `e1678d8` | `main` |
 | 88 | 2026-11-30 | 开发文档：/developers 增加功能插件开发指南 | `d0694a4`, `6718699`, `bf485b1` | `main` |
 | 87 | 2026-11-30 | 短剧无限画布 LibTV 全功能对标交付（M1–M6） | `b966c8e`, `536f68e`, `5a6a5a5`, `724a110`, `189d25b` | `feat/drama-canvas` |
 | 86 | 2026-11-30 | 短剧无限画布对标 LibTV 全栈升级与磨砂导航地图重构 | `5cf7bc9`, `ed24be4`, `47560ce` | `feat/drama-canvas` |
