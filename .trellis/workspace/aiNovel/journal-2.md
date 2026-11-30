@@ -684,3 +684,42 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Next Steps
 
 - 按 TODOS.md 第 35-38 项（P1：字幕轨与烧录、画布便签审片、三视图与灯光控制、AI 导演时间线/导出闭环）继续迭代
+
+
+## Session 88: 开发文档：/developers 增加功能插件开发指南
+<!-- trellis-session: v=2 fp=37cd680bea7119f7 -->
+
+**Date**: 2026-11-30
+**Task**: 开发文档：/developers 增加功能插件开发指南
+**Branch**: `main`
+
+### Summary
+
+在公开 /developers 页面按「开放接口 / 功能插件开发」分组目录扩展完整内置功能插件开发指南，新增 TypeScript 类型约束与后端一致性校验测试，完成 hello 最小示例全链路实操、桌面/375px/暗色浏览器走查及规范与 README 同步。
+
+### Main Changes
+
+- 重构 developerDocs/content.ts 为分组 DOC_GROUPS（保留 DOC_SECTIONS 导出）并在 DeveloperDocsPage.tsx 按组渲染桌面与移动端目录及第二部分导语，保持原开放 API 内容与锚点不变
+- 新增 pluginContent.ts 与 PluginOverview / PluginAnatomy / PluginExtensionPoints / PluginLifecycle / PluginWalkthrough / PluginChecklist 六大章节组件，覆盖 PluginManifest 13 个字段、upload_limits、TaskHandler、agent_tools、媒体存储、作品备份与短剧插件 15 文件走读
+- 新增 content.test.ts 与 backend/tests/test_plugin_docs_consistency.py 校验清单字段与引用路径一致性，同步 README.md、component-guidelines.md 与 feature-plugins.md
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d0694a4` | docs(plugins): 在 /developers 增加功能插件开发指南与分组目录 |
+| `6718699` | test(plugins): 增加插件文档目录与框架契约一致性校验测试 |
+| `bf485b1` | docs(plugins): 同步规范文档与 README 中的功能插件开发说明 |
+
+### Testing
+
+- [OK] 前端 npm run lint && npm run test（314 文件 2109 用例）&& npm run build 全绿；hello 最小示例前后端 ASGI 全链路与浏览器桌面/375px/浅暗色走查通过
+- [OK] 后端 ruff check . 0 错误，插件与开放 API 专项 70 passed / 2 skipped；全量 pytest 8032 passed，15 failed 中 2 项并发超时 --lf 通过、13 项为 main 分支既有 audio/get_tool 历史测试滞后
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 父任务 11-27-admin-plugin-packages 全部 7 个子任务已归档，可按需开展跨子任务集成验收与归档
