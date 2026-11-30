@@ -1,0 +1,3 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "核查公开官网首页与响应/可访问性契约"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核查前端质量门禁、noHardcodedColors、包体积与README同步要求"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "核查首页短剧文案与实际已上线能力一致性"}

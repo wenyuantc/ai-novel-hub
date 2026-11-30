@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "公开官网首页布局、ARIA键盘交互、断点、主题与HomeEntryDialog契约"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端lint/build/test门禁、禁止写死颜色、包体积与README同步规则"}
+{"file": ".trellis/spec/frontend/state-management.md", "reason": "公开首页对useAuthStore状态与本地state边界的约定"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "核对短剧流水线工作台与无限创作画布的真实已实现能力文案"}
