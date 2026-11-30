@@ -1,0 +1,180 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '../../../api/client'
+import { CanvasSyncController } from './controller'
+import { applyOpsLocally } from './model'
+import type { CanvasDetail, CanvasNode, CanvasOp } from './types'
+
+function makeNode(id: string, text = '', x = 0, y = 0): CanvasNode {
+  return {
+    id,
+    canvas_id: 1,
+    type: 'text',
+    x,
+    y,
+    width: null,
+    height: null,
+    ref_type: null,
+    ref_id: null,
+    text,
+    settings: {},
+    current_result_id: null,
+    current_result: null,
+    latest_result: null,
+    result_count: 0,
+    reference: null,
+    created_at: '2026-11-29T00:00:00Z',
+    updated_at: '2026-11-29T00:00:00Z',
+  }
+}
+
+function makeCanvas(nodes: CanvasNode[], revision = 1): CanvasDetail {
+  return {
+    id: 1,
+    series_id: 1,
+    project_id: 1,
+    name: '队列测试画布',
+    viewport: { x: 0, y: 0, zoom: 1 },
+    revision,
+    nodes,
+    edges: [],
+    created_at: '2026-11-29T00:00:00Z',
+    updated_at: '2026-11-29T00:00:00Z',
+  }
+}
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('CanvasSyncController 队列、防抖与 409 恢复', () => {
+  it('防抖合并批量提交，且未提交操作支持撤销', async () => {
+    vi.useFakeTimers()
+    const initial = makeCanvas([makeNode('n1', '初始')], 1)
+    const calls: Array<{ revision: number; ops: CanvasOp[] }> = []
+    const ctrl = new CanvasSyncController({
+      initial,
+      debounceMs: 200,
+      submitOps: async (revision, ops) => {
+        calls.push({ revision, ops })
+        return { ...applyOpsLocally(initial, ops), revision: revision + 1 }
+      },
+    })
+
+    ctrl.enqueue({ op: 'update_node', id: 'n1', x: 50, y: 60 })
+    ctrl.enqueue({ op: 'update_node', id: 'n1', x: 120, y: 80 })
+    expect(ctrl.getSnapshot().canUndo).toBe(true)
+    expect(ctrl.getSnapshot().localCanvas.nodes[0].x).toBe(120)
+
+    // 撤销最后一次移动，回到 (50, 60)
+    expect(ctrl.undo()).toBe(true)
+    expect(ctrl.getSnapshot().localCanvas.nodes[0].x).toBe(50)
+
+    await vi.advanceTimersByTimeAsync(250)
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toEqual({ revision: 1, ops: [{ op: 'update_node', id: 'n1', x: 50, y: 60 }] })
+    expect(ctrl.getSnapshot().saveStatus).toBe('saved')
+    // 提交完成后本地撤销栈清空
+    expect(ctrl.getSnapshot().canUndo).toBe(false)
+    ctrl.dispose()
+  })
+
+  it('在途请求期间产生的新操作不会丢失，会在返回后继续提交', async () => {
+    vi.useFakeTimers()
+    let server = makeCanvas([makeNode('n1', '初始')], 1)
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const calls: CanvasOp[][] = []
+    const ctrl = new CanvasSyncController({
+      initial: server,
+      debounceMs: 100,
+      submitOps: async (revision, ops) => {
+        calls.push(ops)
+        if (calls.length === 1) await firstGate
+        server = { ...applyOpsLocally(server, ops), revision: revision + 1 }
+        return server
+      },
+    })
+
+    ctrl.enqueue({ op: 'update_node', id: 'n1', text: '第一段' }, { immediate: true })
+    // 在第一批请求未返回前继续编辑
+    ctrl.enqueue({ op: 'update_node', id: 'n1', text: '第二段' })
+    expect(ctrl.getSnapshot().localCanvas.nodes[0].text).toBe('第二段')
+
+    releaseFirst()
+    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(150)
+
+    expect(calls).toHaveLength(2)
+    expect(ctrl.getSnapshot().serverCanvas.revision).toBe(3)
+    expect(ctrl.getSnapshot().localCanvas.nodes[0].text).toBe('第二段')
+    ctrl.dispose()
+  })
+
+  it('409 可自动合并时自动重放提交；无法自动合并时保留本地内容并支持三种兜底选择', async () => {
+    const base = makeCanvas([makeNode('n1', '原文', 0, 0), makeNode('n2', '节点2', 200, 0)], 1)
+    // 场景 A：自动重放（不同节点）
+    const serverMovedN1 = makeCanvas([makeNode('n1', '原文', 99, 99), makeNode('n2', '节点2', 200, 0)], 2)
+    let attempt = 0
+    const ctrlAuto = new CanvasSyncController({
+      initial: base,
+      debounceMs: 50,
+      submitOps: async (revision, ops) => {
+        attempt += 1
+        if (attempt === 1) {
+          throw new ApiError(409, '画布已更新', { code: 'stale_revision', canvas: serverMovedN1 })
+        }
+        expect(revision).toBe(2)
+        return { ...applyOpsLocally(serverMovedN1, ops), revision: 3 }
+      },
+    })
+    ctrlAuto.enqueue({ op: 'update_node', id: 'n2', x: 400, y: 50 })
+    expect(await ctrlAuto.flush()).toBe(true)
+    expect(ctrlAuto.getSnapshot().serverCanvas.revision).toBe(3)
+    expect(ctrlAuto.getSnapshot().localCanvas.nodes.find((n) => n.id === 'n1')?.x).toBe(99)
+    expect(ctrlAuto.getSnapshot().localCanvas.nodes.find((n) => n.id === 'n2')?.x).toBe(400)
+    ctrlAuto.dispose()
+
+    // 场景 B：双端改同一节点文本 -> 进入冲突态，保留本地修改并可选择覆盖提交
+    const serverEditedN1 = makeCanvas([makeNode('n1', '别人改的文本', 0, 0), makeNode('n2', '节点2', 200, 0)], 2)
+    let overwriteCalls = 0
+    const ctrlConflict = new CanvasSyncController({
+      initial: base,
+      debounceMs: 50,
+      submitOps: async (revision, ops) => {
+        if (revision === 1) {
+          throw new ApiError(409, '画布已更新', { code: 'stale_revision', canvas: serverEditedN1 })
+        }
+        overwriteCalls += 1
+        return { ...applyOpsLocally(serverEditedN1, ops), revision: revision + 1 }
+      },
+    })
+    ctrlConflict.enqueue({ op: 'update_node', id: 'n1', text: '我精心写的提示词' })
+    expect(await ctrlConflict.flush()).toBe(false)
+    expect(ctrlConflict.getSnapshot().saveStatus).toBe('conflict')
+    // 本地内容未丢失
+    expect(ctrlConflict.getSnapshot().localCanvas.nodes[0].text).toBe('我精心写的提示词')
+    expect(ctrlConflict.getSnapshot().conflict?.replay.conflicts).toHaveLength(1)
+
+    // 用户选择「保留我的版本并覆盖」
+    expect(await ctrlConflict.resolveOverwriteWithLocal()).toBe(true)
+    expect(overwriteCalls).toBe(1)
+    expect(ctrlConflict.getSnapshot().serverCanvas.revision).toBe(3)
+    expect(ctrlConflict.getSnapshot().serverCanvas.nodes[0].text).toBe('我精心写的提示词')
+    ctrlConflict.dispose()
+  })
+
+  it('过期快照不会覆盖已确认的更高修订号画布', () => {
+    const rev3 = makeCanvas([makeNode('n1', '新版')], 3)
+    const staleRev2 = makeCanvas([makeNode('n1', '旧版')], 2)
+    const ctrl = new CanvasSyncController({
+      initial: rev3,
+      submitOps: async () => rev3,
+    })
+    ctrl.mergeServerSnapshot(staleRev2)
+    expect(ctrl.getSnapshot().serverCanvas.revision).toBe(3)
+    expect(ctrl.getSnapshot().localCanvas.nodes[0].text).toBe('新版')
+    ctrl.dispose()
+  })
+})

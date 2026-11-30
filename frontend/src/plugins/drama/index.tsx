@@ -11,6 +11,7 @@ export const dramaPlugin: FeaturePlugin = {
     'drama.extract': { label: '提取短剧素材', collaboratorStream: true },
     'drama.storyboard': { label: '拆解短剧分镜', collaboratorStream: true },
     'drama.prompts': { label: '生成短剧提示词', collaboratorStream: true },
+    'drama.canvas': { label: '画布节点生成', collaboratorStream: true },
   },
   project: [
     {
@@ -20,5 +21,6 @@ export const dramaPlugin: FeaturePlugin = {
     },
     { path: 'drama/:sid', load: () => import('./pages/SeriesDetail') },
     { path: 'drama/:sid/episodes/:eid', load: () => import('./pages/EpisodeWorkbench') },
+    { path: 'drama/:sid/canvas/:cid', load: () => import('./canvas/CanvasPage') },
   ],
 }

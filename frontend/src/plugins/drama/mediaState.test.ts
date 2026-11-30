@@ -43,5 +43,6 @@ it('刷新重连按插件通用作用域准确定位剧与集，不把其他任�
   expect(isCurrentDramaTask({kind:'drama.video',plugin_scope:{series_id:4,episode_id:8}},4,7)).toBe(false)
   expect(isCurrentDramaTask({kind:'drama.video',plugin_scope:{series_id:5,episode_id:7}},4,7)).toBe(false)
   expect(isCurrentDramaTask({kind:'chapter.generate',plugin_scope:{series_id:4,episode_id:7}},4,7)).toBe(false)
+  expect(isCurrentDramaTask({kind:'drama.canvas',plugin_scope:{series_id:4,canvas_id:2}},4)).toBe(false)
   expect(isCurrentDramaTask({kind:'drama.video'},4,7)).toBe(false)
 })

@@ -34,9 +34,9 @@ export function videoEstimate(price: UsageModelPrice | null | undefined, seconds
   return Number.isFinite(total) ? `${total.toFixed(4)} ${price.currency}（按当前${price.off_peak ? offPeak(price, now) ? '空闲价' : '高峰价' : '固定单价'}估算）` : '未定价，以实际用量为准'
 }
 
-/** 插件任务作用域只从服务端投影读取，不按标题或整数任务 ID 推断。 */
+/** 插件任务作用域只从服务端投影读取，不按标题或整数任务 ID 推断。画布任务由画布页独立接管。 */
 export function isCurrentDramaTask(task: Pick<Task, 'kind' | 'plugin_scope'>, seriesId: number, episodeId?: number) {
   const scope = task.plugin_scope
-  return task.kind.startsWith('drama.') && scope?.series_id === seriesId &&
+  return task.kind.startsWith('drama.') && task.kind !== 'drama.canvas' && scope?.series_id === seriesId &&
     (episodeId === undefined ? scope.episode_id == null : scope.episode_id === episodeId)
 }

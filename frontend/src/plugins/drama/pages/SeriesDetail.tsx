@@ -10,6 +10,7 @@ import NewEpisode from '../components/NewEpisode'
 import PageScope, { LoadError, type Access } from '../components/PageScope'
 import SeriesForm from '../components/SeriesForm'
 import TaskPanel from '../components/TaskPanel'
+import CanvasList from '../canvas/CanvasList'
 
 function SeriesDetail({ pid, sid, access }: { pid: number; sid: number; access: Access }) {
   const { data, error, reload } = useLoader(
@@ -111,6 +112,11 @@ function SeriesDetail({ pid, sid, access }: { pid: number; sid: number; access: 
                 )}
               </TaskPanel>
             ),
+          },
+          {
+            key: 'canvases',
+            label: '画布',
+            children: <CanvasList pid={pid} sid={sid} access={access} />,
           },
         ]}
       />

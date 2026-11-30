@@ -14,7 +14,7 @@ export default function PageScope({ children }: { children: Content }) {
   const scope = useProjectStore((s) => s.scopeVersion)
   return (
     <ScopedContent
-      key={[pid, params.sid, params.eid, actor, scope].join('/')}
+      key={[pid, params.sid, params.eid, params.cid, actor, scope].join('/')}
       pid={pid}
       sid={Number(params.sid)}
       eid={Number(params.eid)}

@@ -1,0 +1,674 @@
+import {
+  CheckCircleOutlined,
+  CloseOutlined,
+  CopyOutlined,
+  DeleteOutlined,
+  SendOutlined,
+  StopOutlined,
+  ThunderboltOutlined,
+  UploadOutlined,
+} from '@ant-design/icons'
+import {
+  Alert,
+  Button,
+  Divider,
+  Empty,
+  Input,
+  InputNumber,
+  Modal,
+  Popconfirm,
+  Progress,
+  Select,
+  Space,
+  Spin,
+  Tag,
+  Typography,
+} from 'antd'
+import dayjs from 'dayjs'
+import { useEffect, useMemo, useState } from 'react'
+import { errorMessage } from '../../../api/client'
+import type { AIConfig } from '../../../api/types'
+import MediaImage from '../../../components/media/MediaImage'
+import MediaVideo from '../../../components/media/MediaVideo'
+import { canvasApi } from './api'
+import { MAX_RESULTS_PER_NODE, nodeDisplayTitle, nodeTypeLabel, refTypeLabel } from './model'
+import {
+  findPromoteTarget,
+  promoteTargetsForNode,
+  type CanvasCapabilities,
+  type NodeTaskState,
+} from './taskState'
+import type {
+  CanvasInputsPreview,
+  CanvasNode,
+  CanvasNodeSettings,
+  CanvasResult,
+  CanvasSources,
+  ImageAspectRatio,
+  VideoAspectRatio,
+  VideoResolution,
+} from './types'
+
+const IMAGE_RATIOS: ImageAspectRatio[] = ['16:9', '9:16', '1:1', '4:3', '3:4']
+const VIDEO_RATIOS: VideoAspectRatio[] = ['16:9', '9:16', '1:1']
+const VIDEO_RESOLUTIONS: VideoResolution[] = ['480p', '720p', '1080p']
+
+export function PromoteModal({
+  open,
+  canvasId,
+  node,
+  resultId,
+  sources,
+  onClose,
+  onPromoted,
+}: {
+  open: boolean
+  canvasId: number
+  node: CanvasNode
+  resultId: number | null
+  sources: CanvasSources | null
+  onClose: () => void
+  onPromoted: (summary: string) => void
+}) {
+  const [selectedValue, setSelectedValue] = useState<string>('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const groups = useMemo(() => promoteTargetsForNode(node.type, sources), [node.type, sources])
+
+  const target = selectedValue ? findPromoteTarget(groups, selectedValue) : null
+
+  const submit = async () => {
+    if (!target || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await canvasApi.promoteResult(canvasId, node.id, {
+        target_type: target.target_type,
+        target_id: target.target_id,
+        result_id: resultId ?? undefined,
+      })
+      onPromoted(`已存回至「${target.label}」（未自动设为当前选定，可前往对应页面决定是否选用）`)
+      onClose()
+    } catch (e) {
+      setError(errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      title={node.type === 'image' ? '存回剧内素材图' : '存回分镜视频版本'}
+      okText="确认存回"
+      cancelText="取消"
+      confirmLoading={busy}
+      okButtonProps={{ disabled: !target }}
+      onCancel={onClose}
+      onOk={() => void submit()}
+    >
+      <Space direction="vertical" style={{ width: '100%' }} size={12}>
+        <Alert
+          type="info"
+          showIcon
+          message="存回后将复制一份独立文件添加到目标列表，不会自动替换现有选定版本，删除画布结果也不影响已存回文件。"
+        />
+        {error && <Alert type="error" showIcon message={error} />}
+        {groups.length === 0 ? (
+          <Empty
+            description={
+              node.type === 'image'
+                ? '当前短剧还没有可存回的造型、场景或道具，请先在素材库创建'
+                : '当前短剧还没有可存回的分镜，请先在剧集里创建分镜'
+            }
+          />
+        ) : (
+          <Select
+            style={{ width: '100%' }}
+            showSearch
+            optionFilterProp="label"
+            placeholder={node.type === 'image' ? '选择目标造型、场景或道具' : '选择目标分镜'}
+            value={selectedValue || undefined}
+            options={groups}
+            onChange={(value) => setSelectedValue(value)}
+          />
+        )}
+      </Space>
+    </Modal>
+  )
+}
+
+export default function NodeDetailsPanel({
+  canvasId,
+  node,
+  persisted,
+  edgeVersion,
+  saveStatus,
+  sources,
+  aiConfigs,
+  capabilities,
+  taskState,
+  submitting,
+  onClose,
+  onSelectNode,
+  onTextChange,
+  onSettingsChange,
+  onRunNode,
+  onCancelNode,
+  onSetCurrentResult,
+  onDeleteResult,
+  onTriggerUpload,
+  onDuplicateNode,
+  onDeleteNode,
+  onOpenPromote,
+}: {
+  canvasId: number
+  node: CanvasNode
+  persisted: boolean
+  edgeVersion: string
+  saveStatus: string
+  sources: CanvasSources | null
+  aiConfigs: readonly AIConfig[]
+  capabilities: CanvasCapabilities
+  taskState: NodeTaskState | null
+  submitting: boolean
+  onClose: () => void
+  onSelectNode: (nodeId: string) => void
+  onTextChange: (nodeId: string, text: string) => void
+  onSettingsChange: (nodeId: string, settings: CanvasNodeSettings) => void
+  onRunNode: (nodeId: string) => void
+  onCancelNode: (nodeId: string) => void
+  onSetCurrentResult: (nodeId: string, resultId: number | null) => void
+  onDeleteResult: (nodeId: string, resultId: number) => Promise<void>
+  onTriggerUpload: (nodeId: string) => void
+  onDuplicateNode: (nodeId: string) => void
+  onDeleteNode: (nodeId: string) => void
+  onOpenPromote: (nodeId: string, resultId: number | null) => void
+}) {
+  const isRef = node.ref_type != null
+  const isRunning =
+    Boolean(taskState) ||
+    node.latest_result?.status === 'pending' ||
+    node.latest_result?.status === 'generating'
+
+  const [results, setResults] = useState<CanvasResult[]>([])
+  const [resultsLoading, setResultsLoading] = useState(!isRef && persisted)
+  const [resultsError, setResultsError] = useState('')
+  const [resultsVersion, setResultsVersion] = useState(0)
+  const [inputs, setInputs] = useState<CanvasInputsPreview | null>(null)
+  const [playingResultId, setPlayingResultId] = useState<number | null>(null)
+
+  const matchingConfigs = useMemo(
+    () => aiConfigs.filter((cfg) => cfg.model_type === node.type),
+    [aiConfigs, node.type],
+  )
+
+  useEffect(() => {
+    if (isRef || !persisted) return
+    let active = true
+    void canvasApi
+      .listResults(canvasId, node.id)
+      .then((list) => {
+        if (!active) return
+        setResults(list)
+        setResultsError('')
+      })
+      .catch((e) => {
+        if (active) setResultsError(errorMessage(e))
+      })
+      .finally(() => {
+        if (active) setResultsLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [
+    canvasId,
+    node.id,
+    isRef,
+    persisted,
+    resultsVersion,
+    node.result_count,
+    node.current_result_id,
+    node.latest_result?.id,
+    node.latest_result?.status,
+  ])
+
+  useEffect(() => {
+    if (isRef || !persisted || saveStatus === 'saving') return
+    let active = true
+    void canvasApi
+      .previewInputs(canvasId, node.id, node.settings.ai_config_id)
+      .then((data) => {
+        if (active) setInputs(data)
+      })
+      .catch(() => {
+        if (active) setInputs(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [canvasId, node.id, isRef, persisted, node.settings.ai_config_id, edgeVersion, saveStatus, node.text])
+
+  const updateSetting = <K extends keyof CanvasNodeSettings>(key: K, value: CanvasNodeSettings[K]) => {
+    if (!capabilities.canEdit || isRef) return
+    const next: CanvasNodeSettings = { ...node.settings }
+    if (value === undefined || value === null) delete next[key]
+    else next[key] = value
+    onSettingsChange(node.id, next)
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <Space size={6} wrap>
+          <Tag color={isRef ? (node.reference?.deleted ? 'error' : 'geekblue') : 'default'}>
+            {isRef ? `引用 · ${refTypeLabel(node.ref_type!)}` : `${nodeTypeLabel(node.type)}节点`}
+          </Tag>
+          <Typography.Text strong ellipsis style={{ maxWidth: 180 }}>
+            {nodeDisplayTitle(node)}
+          </Typography.Text>
+        </Space>
+        <Button size="small" type="text" icon={<CloseOutlined />} aria-label="关闭节点详情" onClick={onClose} />
+      </div>
+
+      {isRef ? (
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          {node.reference?.deleted ? (
+            <Alert type="error" showIcon message="来源已删除，该节点内容不可再作为上游输入。" />
+          ) : (
+            <Alert
+              type="info"
+              showIcon
+              message={
+                node.ref_type === 'shot'
+                  ? '分镜引用节点只读：连出到下游时提供该分镜的视频提示词文本。'
+                  : '素材引用节点只读：画布始终同步源头最新选定图片。'
+              }
+            />
+          )}
+          {node.reference && !node.reference.deleted && (
+            <>
+              <Typography.Text type="secondary">{node.reference.subtitle}</Typography.Text>
+              {node.reference.prompt && (
+                <div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {node.ref_type === 'shot' ? '分镜视频提示词' : '素材提示词'}
+                  </Typography.Text>
+                  <div className="drama-canvas-result-box" style={{ marginTop: 4 }}>
+                    {node.reference.prompt}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+          {capabilities.canEdit && (
+            <Popconfirm title="从画布移除该引用节点？不会删除源素材。" onConfirm={() => onDeleteNode(node.id)}>
+              <Button danger icon={<DeleteOutlined />}>
+                从画布删除
+              </Button>
+            </Popconfirm>
+          )}
+        </Space>
+      ) : (
+        <>
+          <div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {node.type === 'text' ? '文本 / 指令' : '补充提示词（追加在上游文本之后）'}
+            </Typography.Text>
+            <Input.TextArea
+              style={{ marginTop: 4 }}
+              rows={3}
+              value={node.text}
+              readOnly={!capabilities.canEdit}
+              placeholder={node.type === 'text' ? '输入提示词或对上游文本的改写指令…' : '可选补充画面/镜头要求…'}
+              onChange={(e) => onTextChange(node.id, e.target.value)}
+            />
+          </div>
+
+          {capabilities.canEdit && (
+            <Space direction="vertical" style={{ width: '100%' }} size={8}>
+              <div>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  生成模型（{nodeTypeLabel(node.type)}）
+                </Typography.Text>
+                <Select
+                  style={{ width: '100%', marginTop: 4 }}
+                  size="small"
+                  allowClear
+                  placeholder="跟随作品/账号默认模型"
+                  value={node.settings.ai_config_id ?? undefined}
+                  options={matchingConfigs.map((cfg) => ({
+                    value: cfg.id,
+                    label: `${cfg.name}（${cfg.model}）${cfg.is_default ? ' · 默认' : ''}`,
+                  }))}
+                  onChange={(value) => updateSetting('ai_config_id', value)}
+                />
+              </div>
+
+              {(node.type === 'image' || node.type === 'video') && (
+                <div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    画幅比例
+                  </Typography.Text>
+                  <Select
+                    style={{ width: '100%', marginTop: 4 }}
+                    size="small"
+                    allowClear
+                    placeholder="跟随短剧默认画幅"
+                    value={node.settings.aspect_ratio ?? undefined}
+                    options={(node.type === 'image' ? IMAGE_RATIOS : VIDEO_RATIOS).map((ratio) => ({
+                      value: ratio,
+                      label: ratio,
+                    }))}
+                    onChange={(value) => updateSetting('aspect_ratio', value)}
+                  />
+                </div>
+              )}
+
+              {node.type === 'video' && (
+                <Space style={{ width: '100%' }} size={8}>
+                  <div style={{ flex: 1 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      时长（秒）
+                    </Typography.Text>
+                    <InputNumber
+                      style={{ width: '100%', marginTop: 4 }}
+                      size="small"
+                      min={2}
+                      max={30}
+                      placeholder="默认"
+                      value={node.settings.duration_seconds ?? null}
+                      onChange={(value) =>
+                        updateSetting('duration_seconds', typeof value === 'number' ? value : undefined)
+                      }
+                    />
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      分辨率
+                    </Typography.Text>
+                    <Select
+                      style={{ width: '100%', marginTop: 4 }}
+                      size="small"
+                      allowClear
+                      placeholder="默认"
+                      value={node.settings.resolution ?? undefined}
+                      options={VIDEO_RESOLUTIONS.map((res) => ({ value: res, label: res }))}
+                      onChange={(value) => updateSetting('resolution', value)}
+                    />
+                  </div>
+                </Space>
+              )}
+            </Space>
+          )}
+
+          {/* 操作按钮栏 */}
+          {capabilities.canEdit && (
+            <Space wrap size={6}>
+              {isRunning && taskState ? (
+                <Button danger icon={<StopOutlined />} onClick={() => onCancelNode(node.id)}>
+                  取消生成
+                </Button>
+              ) : (
+                capabilities.canGenerate && (
+                  <Button
+                    type="primary"
+                    icon={<ThunderboltOutlined />}
+                    loading={submitting}
+                    disabled={isRunning}
+                    onClick={() => onRunNode(node.id)}
+                  >
+                    生成
+                  </Button>
+                )
+              )}
+              {(node.type === 'image' || node.type === 'video') && (
+                <Button
+                  icon={<UploadOutlined />}
+                  disabled={isRunning}
+                  onClick={() => onTriggerUpload(node.id)}
+                >
+                  上传
+                </Button>
+              )}
+              {(node.type === 'image' || node.type === 'video') &&
+                node.current_result?.status === 'ready' &&
+                node.current_result.media_object_id && (
+                  <Button
+                    icon={<SendOutlined />}
+                    disabled={!sources}
+                    onClick={() => onOpenPromote(node.id, node.current_result_id)}
+                  >
+                    存回短剧
+                  </Button>
+                )}
+              <Button icon={<CopyOutlined />} disabled={isRunning} onClick={() => onDuplicateNode(node.id)}>
+                复制
+              </Button>
+              <Popconfirm title="删除该节点及其历史结果？" onConfirm={() => onDeleteNode(node.id)}>
+                <Button danger icon={<DeleteOutlined />} disabled={isRunning}>
+                  删除
+                </Button>
+              </Popconfirm>
+            </Space>
+          )}
+
+          {/* 实时生成进度 */}
+          {taskState && (
+            <div className="drama-canvas-history-item">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <Typography.Text strong>
+                  {taskState.reconnecting ? '正在重新连接任务…' : taskState.task.stage || '正在生成…'}
+                </Typography.Text>
+                <Tag color="processing">{taskState.task.progress ?? 0}%</Tag>
+              </div>
+              <Progress percent={taskState.task.progress ?? 0} size="small" status="active" />
+              {taskState.streamText && (
+                <div className="drama-canvas-result-box">{taskState.streamText}</div>
+              )}
+            </div>
+          )}
+
+          {/* 上游输入预览与截断/未就绪提示 */}
+          <Divider style={{ margin: '4px 0' }} />
+          <div>
+            <Typography.Text strong style={{ fontSize: 13 }}>
+              上游输入预览
+            </Typography.Text>
+            {inputs && (
+              <Space direction="vertical" style={{ width: '100%', marginTop: 6 }} size={6}>
+                {inputs.unready_nodes.length > 0 && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message="有上游节点尚未就绪，暂无法生成"
+                    description={
+                      <Space direction="vertical" size={4}>
+                        {inputs.unready_nodes.map((item) => (
+                          <div key={item.node_id}>
+                            <span>{item.reason} </span>
+                            <Button
+                              size="small"
+                              type="link"
+                              style={{ paddingInline: 2 }}
+                              onClick={() => onSelectNode(item.node_id)}
+                            >
+                              定位节点
+                            </Button>
+                          </div>
+                        ))}
+                      </Space>
+                    }
+                  />
+                )}
+                {inputs.dropped_image_nodes.length > 0 && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    message={`当前模型最多接受 ${inputs.max_reference_images ?? 0} 张参考图，以下 ${inputs.dropped_image_nodes.length} 张将被忽略：`}
+                    description={inputs.dropped_image_nodes.map((item) => item.title || item.node_id.slice(0, 6)).join('、')}
+                  />
+                )}
+                {inputs.prompt ? (
+                  <div className="drama-canvas-result-box" aria-label="汇集后的提示词预览">
+                    {inputs.prompt}
+                  </div>
+                ) : (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    暂无汇集文本（可连入上游文本节点或填写补充说明）
+                  </Typography.Text>
+                )}
+                {inputs.image_nodes.length > 0 && (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    将带入 {inputs.image_nodes.length} 张上游参考图
+                    {inputs.max_reference_images != null ? `（模型上限 ${inputs.max_reference_images} 张）` : ''}
+                  </Typography.Text>
+                )}
+              </Space>
+            )}
+          </div>
+
+          {/* 历史结果列表 */}
+          <Divider style={{ margin: '4px 0' }} />
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <Typography.Text strong style={{ fontSize: 13 }}>
+                历史结果（{results.length}/{MAX_RESULTS_PER_NODE}）
+              </Typography.Text>
+              <Button
+                size="small"
+                type="link"
+                onClick={() => {
+                  setResultsLoading(true)
+                  setResultsVersion((v) => v + 1)
+                }}
+              >
+                刷新
+              </Button>
+            </div>
+            {resultsError && <Alert type="error" showIcon message={resultsError} style={{ marginBottom: 8 }} />}
+            {resultsLoading && results.length === 0 ? (
+              <Spin size="small" />
+            ) : results.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有历史结果" />
+            ) : (
+              <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                {results.map((item) => {
+                  const isCurrent = node.current_result_id === item.id
+                  const itemRunning = item.status === 'pending' || item.status === 'generating'
+                  return (
+                    <div
+                      key={item.id}
+                      className={`drama-canvas-history-item${isCurrent ? ' is-current' : ''}`}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                        <Space size={4} wrap>
+                          {isCurrent && (
+                            <Tag color="success" icon={<CheckCircleOutlined />}>
+                              当前
+                            </Tag>
+                          )}
+                          <Tag>{item.source === 'uploaded' ? '上传' : '生成'}</Tag>
+                          {item.status !== 'ready' && (
+                            <Tag color={item.status === 'failed' ? 'error' : 'processing'}>{item.status}</Tag>
+                          )}
+                        </Space>
+                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                          {dayjs(item.created_at).format('MM-DD HH:mm')}
+                        </Typography.Text>
+                      </div>
+
+                      {item.kind === 'text' && item.text && (
+                        <div className="drama-canvas-result-box">{item.text}</div>
+                      )}
+                      {item.kind === 'image' && item.media_object_id && (
+                        <div className="drama-canvas-media-frame">
+                          <MediaImage
+                            objectId={item.media_object_id}
+                            variant="thumb"
+                            loading="lazy"
+                            alt="历史图片"
+                            className="drama-canvas-media-img"
+                          />
+                        </div>
+                      )}
+                      {item.kind === 'video' && item.media_object_id && (
+                        <div className="drama-canvas-media-frame">
+                          {playingResultId === item.id ? (
+                            <MediaVideo
+                              objectId={item.media_object_id}
+                              posterObjectId={item.poster_object_id}
+                              label="历史视频"
+                              className="drama-canvas-media-video"
+                            />
+                          ) : (
+                            <>
+                              {item.poster_object_id && (
+                                <MediaImage
+                                  objectId={item.poster_object_id}
+                                  variant="thumb"
+                                  loading="lazy"
+                                  alt="历史视频海报"
+                                  className="drama-canvas-media-img"
+                                />
+                              )}
+                              <button
+                                type="button"
+                                className="drama-canvas-play-overlay"
+                                onClick={() => setPlayingResultId(item.id)}
+                              >
+                                <span className="drama-canvas-play-pill">播放预览</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                      {item.error_message && (
+                        <div className="drama-canvas-node-error">{item.error_message}</div>
+                      )}
+
+                      {capabilities.canEdit && !itemRunning && (
+                        <Space wrap size={4}>
+                          {item.status === 'ready' && !isCurrent && (
+                            <Button
+                              size="small"
+                              type="primary"
+                              ghost
+                              onClick={() => onSetCurrentResult(node.id, item.id)}
+                            >
+                              设为当前
+                            </Button>
+                          )}
+                          {item.status === 'ready' &&
+                            (item.kind === 'image' || item.kind === 'video') &&
+                            item.media_object_id && (
+                              <Button
+                                size="small"
+                                onClick={() => onOpenPromote(node.id, item.id)}
+                              >
+                                存回
+                              </Button>
+                            )}
+                          <Popconfirm
+                            title="删除这条历史结果？"
+                            onConfirm={() => void onDeleteResult(node.id, item.id)}
+                          >
+                            <Button size="small" danger>
+                              删除
+                            </Button>
+                          </Popconfirm>
+                        </Space>
+                      )}
+                    </div>
+                  )
+                })}
+              </Space>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
