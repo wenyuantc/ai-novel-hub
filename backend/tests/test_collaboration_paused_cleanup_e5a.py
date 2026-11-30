@@ -274,6 +274,9 @@ async def test_paused_cleanup_keeps_barrier_when_not_provable(app, client, make_
             return None
 
         monkeypatch.setattr(engine, "scan_admin_cancellations", no_admin_drain)
+        monkeypatch.setattr(engine.admin_cancellations, "scan", no_admin_drain)
+        # 防止已提前进入 scan() 的在途协程在写入伪造意图后派生 _drain 任务。
+        monkeypatch.setattr(engine.admin_cancellations, "request", lambda *_args, **_kwargs: None)
     async with app.state.sessionmaker() as db:
         task = await db.get(Task, row.id)
         if barrier == "admin_intent":

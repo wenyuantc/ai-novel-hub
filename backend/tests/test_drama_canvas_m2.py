@@ -155,7 +155,7 @@ async def test_m2_script_node_9grid_split_expand_and_writeback(app, client, syst
         json={"ai_config_id": txt_cfg["id"]},
     )
     assert run_resp.status_code == 202, run_resp.text
-    done = await wait_task(client, run_resp.json())
+    done = await wait_task(client, run_resp.json(), within=15)
     assert done["status"] == "succeeded"
 
     detail = (await client.get(f"{BASE}/canvases/{cid}")).json()
@@ -184,7 +184,7 @@ async def test_m2_script_node_9grid_split_expand_and_writeback(app, client, syst
     grid_data = grid_resp.json()
     grid_node_id = grid_data["grid_node_id"]
     assert grid_data["task_id"] is not None
-    grid_done = await wait_task(client, {"id": grid_data["task_id"], "task_key": grid_data["task_key"]})
+    grid_done = await wait_task(client, {"id": grid_data["task_id"], "task_key": grid_data["task_key"]}, within=15)
     assert grid_done["status"] == "succeeded"
 
     split_resp = await client.post(

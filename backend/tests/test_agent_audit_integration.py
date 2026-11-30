@@ -87,7 +87,11 @@ async def _prepare(app, owner, admin, monkeypatch, action):
 
     tool = Tool("test_audit", "测试", EmptyArgs, "small", operation, preview_operation=operation)
     monkeypatch.setattr(service, "maybe_resume", no_resume)
-    monkeypatch.setattr(service, "get_tool", lambda name: tool if name == "test_audit" else None)
+
+    async def fake_get_tool(_db, name):
+        return tool if name == "test_audit" else None
+
+    monkeypatch.setattr(service, "get_tool_for_db", fake_get_tool)
 
     detail = await admin.get(f"{base}/agent/conversations/{conversation_id}")
     assert detail.status_code == 200, detail.text
@@ -167,7 +171,7 @@ async def test_background_tool_loop_coordinates_each_root_commit(app, client, sy
         await db.commit()
 
     # E4i-b 起 runner 按协作者执行身份读取作品（job_project），不再需要模拟作者入口。
-    monkeypatch.setattr(runner, "get_tool", service.get_tool)
+    monkeypatch.setattr(runner, "get_tool_for_db", service.get_tool_for_db)
     events = []
     if action == "fatal":
         with pytest.raises(transactions.AgentAuthorizationChangedError):

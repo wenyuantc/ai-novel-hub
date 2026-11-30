@@ -251,7 +251,11 @@ async def test_authorization_loss_terminates_turn_instead_of_failing_change(
 
     tool = Tool("e4ia_write", "测试", EmptyArgs, "small", operation, preview_operation=operation)
     monkeypatch.setattr(service, "maybe_resume", no_resume)
-    monkeypatch.setattr(service, "get_tool", lambda name: tool if name == "e4ia_write" else None)
+
+    async def fake_get_tool(_db, name):
+        return tool if name == "e4ia_write" else None
+
+    monkeypatch.setattr(service, "get_tool_for_db", fake_get_tool)
 
     base = f"/api/v1/projects/{project['id']}/agent"
     detail = await member_client.get(f"{base}/conversations/{conversation_id}")

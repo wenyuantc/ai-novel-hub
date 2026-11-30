@@ -557,7 +557,7 @@ async def test_binding_deserializer_rejects_tampering_and_wrong_identity(app, mo
         changed("actor_id", True), changed("actor_id", w["owner"]), changed("actor_id", 2**100),
         changed("project_id", True), changed("project_id", w["project"] + 1),
         changed("project_owner_id", w["editor"]), changed("config_id", True), changed("config_id", 0),
-        changed("config_owner_id", w["editor"]), changed("source", "unknown"), changed("model_type", "audio"),
+        changed("config_owner_id", w["editor"]), changed("source", "unknown"), changed("model_type", "unknown"),
         changed("config_fingerprint", "A" * 64), changed("config_fingerprint", "x" * 64),
         changed("config_fingerprint", "a" * 63), changed("grant_identity", None),
         changed("config_instance_key", None), changed("config_instance_key", True),
