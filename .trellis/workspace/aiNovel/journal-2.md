@@ -760,3 +760,40 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Next Steps
 
 - 待提供 Seedance / OpenAI 兼容 / MiniMax / 百炼 Wan 四家真实密钥后补做视频实测；LibTV 进阶能力按 TODOS.md 第 35–44 项推进
+
+
+## Session 90: 首页增加短剧与无限创作画布介绍
+<!-- trellis-session: v=2 fp=d0ddb0752677eba3 -->
+
+**Date**: 2026-11-30
+**Task**: 首页增加短剧与无限创作画布介绍
+**Branch**: `main`
+
+### Summary
+
+在公开官网首页增加短剧改编与无限创作画布专题板块，轻量呼应首屏与能力条带，补齐导航锚点与 FAQ，并同步前端组件规范与 README。
+
+### Main Changes
+
+- HomePage 新增 #drama 专题板块（剧集流水线工作台 / 无限创作画布双模式切换与纯 CSS 功能示意舞台）、导航「短剧改编」锚点及短剧启用问答
+- HomePage.css 使用主题 CSS 变量适配 320/375/768/1024/1440px 断点与浅/暗主题；同步更新 .trellis/spec/frontend/component-guidelines.md 与 README.md
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `2f728f1` | feat(frontend): 在首页增加短剧与无限创作画布介绍 |
+| `b226da8` | docs: 同步首页短剧介绍的组件规范与 README 说明 |
+
+### Testing
+
+- [OK] frontend: npm run lint、npm run build（HomePage 23.00 kB，无超限 chunk）及 npm test（314 文件 2109 用例含 noHardcodedColors.test.ts）全部通过
+- [OK] 浏览器实测暗色主题下 320/375/768/1024/1440px 无横向溢出及交互/键盘/FAQ 正常；浅色主题依共享 palette.ts 变量与 noHardcodedColors 校验
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 无遗留代码事项；如需补充浅色主题桌面截图可在支持浅色偏好的浏览环境打开 / 查看 #drama
