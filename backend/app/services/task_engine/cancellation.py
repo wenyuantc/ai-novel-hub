@@ -12,7 +12,7 @@ from app.models import Task, TaskWorkRecord
 from app.models.entities import OPEN_TASK_STATUSES
 from app.services import chapter_claim, project_lifecycle, task_service, task_statistics_service
 from app.services.task_engine import admin_cleanup, cleanup_work, workers
-from app.services.task_engine.registry import get_handler
+from app.services.task_engine.registry import get_handler, should_resume_after_interrupt
 
 if TYPE_CHECKING:
     from app.services.task_engine.engine import TaskEngine
@@ -523,7 +523,7 @@ class AdminCancellationDrain:
                     return
                 interrupted = (task.status == "running"
                                and recovering and not released_review
-                               and getattr(handler, "resume_after_interrupt", False) is not True)
+                               and not should_resume_after_interrupt(handler, task))
                 status = "interrupted" if interrupted else "cancelled"
                 error = "服务重启，任务已中断" if interrupted else "任务已取消"
                 row, committed = await engine.complete_state(

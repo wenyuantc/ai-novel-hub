@@ -86,7 +86,13 @@ from app.services.task_engine.output_flush import OutputFlushTimer, OutputSnapsh
 from app.services.task_engine.peer_handoff import ClaimHandoff, HandoffUnavailable, PeerHandoffs
 from app.services.task_engine.peer_transport import PeerTransport
 from app.services.task_engine.peer_wake import PeerWakes
-from app.services.task_engine.registry import Event, TaskContext, TaskHandler, get_handler
+from app.services.task_engine.registry import (
+    Event,
+    TaskContext,
+    TaskHandler,
+    get_handler,
+    should_resume_after_interrupt,
+)
 from app.services.task_engine.request_worker import RequestWorker
 
 logger = logging.getLogger(__name__)
@@ -835,7 +841,7 @@ class TaskEngine:
             self.request_admin_cancel(task.statistics_key, task.admin_cancel_operation_id)
             return True
         handler = _try_handler(task.kind)
-        if (getattr(handler, "resume_after_interrupt", False) is True
+        if (should_resume_after_interrupt(handler, task)
                 and task.cancel_requested_at is None and task.execution_key is not None):
             # 只有任务锁内再次证明无取消意图才可排队；撞上取消时下一轮走正常终止/清理。
             if not await self._requeue_adopted(task):
@@ -2001,7 +2007,7 @@ class TaskEngine:
             hub.close("error", {"task": None, "detail": "任务执行身份尚未确认"})
             return
         if (execution is not None and (status == "interrupted" and task_id in self._shutdown or self._lease_lost)
-                and getattr(_try_handler(execution.kind), "resume_after_interrupt", False) is True):
+                and should_resume_after_interrupt(_try_handler(execution.kind), execution)):
             # 保留 running 直到旧租约真正停止或被围栏，下一执行者再按持久取消意图决定接管或收尾。
             self.close_hub(task_id, "error", {"task": None, "detail": "执行者已退出，等待恢复任务"},
                            statistics_key=execution.task_key, queued_at=execution.queued_at,

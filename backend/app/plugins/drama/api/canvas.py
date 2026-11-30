@@ -1,0 +1,135 @@
+"""短剧无限创作画布的 HTTP 接口。"""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Path, Query, Response, UploadFile
+
+from app.core.deps import CurrentUser, DbDep, EditorUser, SettingsDep, TaskEngineDep
+from app.plugins.drama.api.episodes import ResourceId
+from app.plugins.drama.canvas_schemas import (
+    CanvasCreate,
+    CanvasDetailOut,
+    CanvasDuplicateRequest,
+    CanvasOpsRequest,
+    CanvasPatch,
+    CanvasPromoteOut,
+    CanvasPromoteRequest,
+    CanvasResultOut,
+    CanvasRunRequest,
+    CanvasSourcesOut,
+    CanvasSummaryOut,
+    UUIDStr,
+)
+from app.plugins.drama.services import canvas as svc
+from app.plugins.drama.services import canvas_media, canvas_refs, canvas_run
+from app.plugins.drama.services.episodes import get_series
+from app.schemas.task import TaskOut
+
+router = APIRouter(prefix="/plugins/drama", tags=["短剧画布"])
+NodeId = Annotated[UUIDStr, Path()]
+
+
+@router.get("/series/{sid}/canvases", response_model=list[CanvasSummaryOut])
+async def list_canvases(sid: ResourceId, user: CurrentUser, db: DbDep):
+    return await svc.list_canvases(db, user.id, sid)
+
+
+@router.post("/series/{sid}/canvases", status_code=201, response_model=CanvasSummaryOut)
+async def create_canvas(sid: ResourceId, body: CanvasCreate, user: EditorUser, db: DbDep):
+    return await svc.create_canvas(db, user.id, sid, body)
+
+
+@router.get("/series/{sid}/canvas-sources", response_model=CanvasSourcesOut)
+async def list_canvas_sources(sid: ResourceId, user: CurrentUser, db: DbDep):
+    series = await get_series(db, user.id, sid)
+    return await canvas_refs.list_series_sources(db, series)
+
+
+@router.get("/canvases/{cid}", response_model=CanvasDetailOut)
+async def get_canvas(cid: ResourceId, user: CurrentUser, db: DbDep):
+    return await svc.read_canvas(db, user.id, cid)
+
+
+@router.patch("/canvases/{cid}", response_model=CanvasSummaryOut)
+async def update_canvas(cid: ResourceId, body: CanvasPatch, user: EditorUser, db: DbDep):
+    return await svc.update_canvas(db, user.id, cid, body)
+
+
+@router.delete("/canvases/{cid}", status_code=204)
+async def delete_canvas(cid: ResourceId, user: EditorUser, db: DbDep):
+    await svc.delete_canvas(db, user.id, cid)
+    return Response(status_code=204)
+
+
+@router.post("/canvases/{cid}/ops", response_model=CanvasDetailOut)
+async def apply_canvas_ops(cid: ResourceId, body: CanvasOpsRequest, user: EditorUser, db: DbDep):
+    return await svc.apply_ops(db, user.id, cid, body)
+
+
+@router.get("/canvases/{cid}/nodes/{nid}/inputs")
+async def preview_node_inputs(
+    cid: ResourceId,
+    nid: NodeId,
+    user: CurrentUser,
+    db: DbDep,
+    engine: TaskEngineDep,
+    ai_config_id: int | None = Query(default=None, gt=0, le=2_147_483_647),
+):
+    return await canvas_run.preview_node_inputs(db, user.id, cid, nid, ai_config_id=ai_config_id, ctx=engine.ctx)
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/run", status_code=202, response_model=TaskOut)
+async def run_canvas_node(
+    cid: ResourceId,
+    nid: NodeId,
+    user: EditorUser,
+    db: DbDep,
+    engine: TaskEngineDep,
+    body: CanvasRunRequest | None = None,
+):
+    return await canvas_run.start_run(db, engine, user.id, cid, nid, body or CanvasRunRequest())
+
+
+@router.get("/canvases/{cid}/nodes/{nid}/results", response_model=list[CanvasResultOut])
+async def list_node_results(cid: ResourceId, nid: NodeId, user: CurrentUser, db: DbDep):
+    return await svc.list_node_results(db, user.id, cid, nid)
+
+
+@router.delete("/canvas-results/{result_id}", status_code=204)
+async def delete_canvas_result(result_id: ResourceId, user: EditorUser, db: DbDep):
+    await svc.delete_result(db, user.id, result_id)
+    return Response(status_code=204)
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/upload", status_code=201, response_model=CanvasResultOut)
+async def upload_node_media(
+    cid: ResourceId,
+    nid: NodeId,
+    file: UploadFile,
+    user: EditorUser,
+    db: DbDep,
+    settings: SettingsDep,
+):
+    return await canvas_media.upload_node_media(db, user.id, cid, nid, file, settings=settings)
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/promote", status_code=201, response_model=CanvasPromoteOut)
+async def promote_node_result(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasPromoteRequest,
+    user: EditorUser,
+    db: DbDep,
+):
+    return await canvas_media.promote_result(db, user.id, cid, nid, body)
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/duplicate", status_code=201, response_model=CanvasDetailOut)
+async def duplicate_canvas_node(
+    cid: ResourceId,
+    nid: NodeId,
+    user: EditorUser,
+    db: DbDep,
+    body: CanvasDuplicateRequest | None = None,
+):
+    return await canvas_media.duplicate_node(db, user.id, cid, nid, body or CanvasDuplicateRequest())

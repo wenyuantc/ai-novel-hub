@@ -18,6 +18,7 @@ _FILES = {
     "drama.extract": "extract.j2",
     "drama.storyboard": "storyboard.j2",
     "drama.prompts": "prompts.j2",
+    "drama.canvas": "canvas.j2",
 }
 
 

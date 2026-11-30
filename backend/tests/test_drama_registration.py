@@ -9,7 +9,7 @@ def test_drama_registers_text_image_video_and_merge_tasks():
     kinds = {kind for handler in manifest.task_handlers for kind in handler.kinds}
     assert kinds == {
         "drama.rewrite", "drama.extract", "drama.storyboard", "drama.prompts", "drama.image", "drama.video",
-        "drama.merge",
+        "drama.merge", "drama.canvas",
     }
     assert all(registry.plugin_of_kind(kind) == "drama" for kind in kinds)
     assert registry.handler("drama.video").admission_model_type == "video"

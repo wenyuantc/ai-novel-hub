@@ -115,3 +115,13 @@ def get_handler(kind: str) -> TaskHandler:
     if handler is None:
         raise BadRequestError(f"不支持的任务类型：{kind}")
     return handler
+
+
+def should_resume_after_interrupt(handler: Any, task_or_execution: Any) -> bool:
+    """判定中断任务是否支持原收据幂等续跑；支持按任务载荷细粒度判定。"""
+    if handler is None:
+        return False
+    check = getattr(handler, "should_resume_after_interrupt", None)
+    if callable(check):
+        return bool(check(task_or_execution))
+    return getattr(handler, "resume_after_interrupt", False) is True
