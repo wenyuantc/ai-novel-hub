@@ -1,0 +1,33 @@
+{
+  "id": "drama-canvas-libtv-full",
+  "name": "drama-canvas-libtv-full",
+  "title": "短剧无限画布全功能对标 LibTV",
+  "description": "父任务：分 M1-M6 六大里程碑实现短剧无限画布对标 LibTV 全链路能力",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P2",
+  "creator": "aiNovel",
+  "assignee": "aiNovel",
+  "createdAt": "2026-11-30",
+  "completedAt": "2026-11-30",
+  "branch": "feat/drama-canvas",
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "11-30-drama-canvas-m1-foundation",
+    "11-30-drama-canvas-m2-storyboard",
+    "11-30-drama-canvas-m3-image-studio",
+    "11-30-drama-canvas-m4-audio",
+    "11-30-drama-canvas-m5-timeline",
+    "11-30-drama-canvas-m6-agent"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}
