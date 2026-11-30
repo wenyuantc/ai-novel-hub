@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 84
-- **Last Active**: 2026-11-29
+- **Total Sessions**: 85
+- **Last Active**: 2026-11-30
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~596 | Active |
+| `journal-2.md` | ~622 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 85 | 2026-11-30 | 实现短剧无限创作画布（11-27-drama-canvas） | `f89645a`, `84b4eb8`, `d08b854`, `8ba7c0f`, `ec1b758` | `feat/drama-canvas` |
 | 84 | 2026-11-29 | 短剧媒体制作完成与本地合并收尾 | `a6f419a` | `codex/short-drama-media-finish` |
 | 83 | 2026-11-28 | 登录方式与本机 MCP 父任务收尾 | `abdab29` | `main` |
 | 82 | 2026-11-28 | 短剧媒体首批交付与模型列表修复 | `7a660b4` | `codex/short-drama-media` |

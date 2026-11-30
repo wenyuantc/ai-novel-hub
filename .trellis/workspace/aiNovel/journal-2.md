@@ -594,3 +594,29 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 85: 实现短剧无限创作画布（11-27-drama-canvas）
+<!-- trellis-session: v=2 fp=d4fee9fa12089084 -->
+
+**Date**: 2026-11-30
+**Task**: 实现短剧无限创作画布（11-27-drama-canvas）
+**Branch**: `feat/drama-canvas`
+
+### Summary
+
+端到端实现短剧无限创作画布：0087 四表迁移与整库恢复校验、批量 ops 协议与 409 冲突重放、前后端共享 DAG 连线校验、剧内素材实时引用与独立复制存回、drama.canvas 三类节点并发生成/取消/历史/上传、单书备份 v20 规则及懒加载前端画布（100 节点实测 58.5-60.0 FPS，前后端全量测试通过）。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `f89645a` | feat(drama): add canvas models, 0087 migration, ops, refs and media services |
+| `84b4eb8` | feat(drama): add project transfer v20 rules for drama canvas |
+| `d08b854` | feat(drama): add drama.canvas generation handler, HTTP routes and backend tests |
+| `8ba7c0f` | feat(drama): add frontend infinite creative canvas workspace and tests |
+| `ec1b758` | docs(drama): update drama canvas specs, README and verification record |
+
+### Status
+
+[OK] **Completed**
