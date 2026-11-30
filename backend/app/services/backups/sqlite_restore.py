@@ -22,6 +22,23 @@ def _snapshot_revision(path: Path) -> str:
         versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
         if len(versions) != 1 or not isinstance(revision := versions[0][0], str) or not revision.isdecimal():
             raise ValueError("无法识别快照的迁移版本")
+        drama_canvas_v2 = {
+            "drama_canvas_groups": {
+                "id", "canvas_id", "title", "color", "x", "y", "width", "height", "created_at", "updated_at",
+            },
+            "drama_canvas_workflows": {
+                "id", "owner_id", "name", "description", "graph", "created_at", "updated_at",
+            },
+        }
+        for table, required in drama_canvas_v2.items():
+            if (table in tables) != (int(revision) >= 88):
+                raise ValueError("快照的短剧画布分组或工作流表和迁移版本不一致")
+            if table in tables and not required <= {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+                raise ValueError("快照的短剧画布分组或工作流表不完整")
+        if int(revision) >= 87:
+            node_cols = {row[1] for row in db.execute("PRAGMA table_info(drama_canvas_nodes)")}
+            if ("group_id" in node_cols) != (int(revision) >= 88):
+                raise ValueError("快照的短剧画布节点分组字段和迁移版本不一致")
         drama_canvas = {
             "drama_canvases": {"id", "series_id", "name", "viewport", "revision", "created_at", "updated_at"},
             "drama_canvas_nodes": {

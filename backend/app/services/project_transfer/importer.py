@@ -630,6 +630,10 @@ _V20_DRAMA_CANVAS_TABLES = (
 )
 
 
+# v21 引入短剧画布分组框表及节点分组归属。
+_V21_DRAMA_CANVAS_GROUP_TABLES = ("drama_canvas_groups",)
+
+
 def _migrate_v18_to_v19(data: dict[str, Any]) -> dict[str, Any]:
     if isinstance(tables := data.get("tables"), dict):
         for name in _V19_DRAMA_TABLES:
@@ -645,6 +649,20 @@ def _migrate_v19_to_v20(data: dict[str, Any]) -> dict[str, Any]:
             if tables.get(name, []) != []:
                 raise BadRequestError("旧版备份不支持短剧画布资料，请使用原始版本文件")
             tables[name] = []
+    return data
+
+
+def _migrate_v20_to_v21(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        for name in _V21_DRAMA_CANVAS_GROUP_TABLES:
+            if tables.get(name, []) != []:
+                raise BadRequestError("旧版备份不支持短剧画布分组资料，请使用原始版本文件")
+            tables[name] = []
+        nodes = tables.get("drama_canvas_nodes")
+        if isinstance(nodes, list):
+            for row in nodes:
+                if isinstance(row, dict) and row.get("group_id") is not None:
+                    raise BadRequestError("旧版备份不支持短剧画布节点分组归属，请使用原始版本文件")
     return data
 
 
@@ -684,6 +702,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         17: _migrate_v17_to_v18,
         18: _migrate_v18_to_v19,
         19: _migrate_v19_to_v20,
+        20: _migrate_v20_to_v21,
     }
     while version < VERSION:
         data = steps[version](data)

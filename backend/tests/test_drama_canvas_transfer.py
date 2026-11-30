@@ -53,6 +53,7 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
     ).json()
 
     cid = (await client.post(f"{BASE}/series/{sid}/canvases", json={"name": "分镜试验板"})).json()["id"]
+    g_main = str(uuid4())
     n_text, n_img, n_vid = str(uuid4()), str(uuid4()), str(uuid4())
     n_look, n_scene, n_prop, n_dead, n_shot = (str(uuid4()) for _ in range(5))
 
@@ -61,11 +62,30 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
         json={
             "revision": 0,
             "ops": [
-                {"op": "add_node", "id": n_text, "type": "text", "x": 10.5, "y": 20.5, "text": "钟楼月色"},
+                {
+                    "op": "add_group",
+                    "id": g_main,
+                    "title": "主分镜组",
+                    "color": "blue",
+                    "x": -10,
+                    "y": -20,
+                    "width": 620,
+                    "height": 340,
+                },
+                {
+                    "op": "add_node",
+                    "id": n_text,
+                    "type": "text",
+                    "group_id": g_main,
+                    "x": 10.5,
+                    "y": 20.5,
+                    "text": "钟楼月色",
+                },
                 {
                     "op": "add_node",
                     "id": n_img,
                     "type": "image",
+                    "group_id": g_main,
                     "x": 260,
                     "y": 40,
                     "text": "胶片质感",
@@ -128,11 +148,12 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
     est = (await client.get(f"/api/v1/projects/{pid}/backup/estimate")).json()
     assert any("画布媒体结果" in w for w in est["warnings"])
 
-    # 2. 导出 v20 备份：含结构与文本结果，不含图片结果和 current_result_id
+    # 2. 导出 v21 备份：含分组、结构与文本结果，不含图片结果和 current_result_id
     exported = await _backup(client, pid)
-    assert (exported["version"], exported["app_schema"]) == (20, "0087")
+    assert (exported["version"], exported["app_schema"]) == (21, "0088")
     tables = exported["tables"]
     assert len(tables["drama_canvases"]) == 1
+    assert len(tables["drama_canvas_groups"]) == 1
     assert len(tables["drama_canvas_nodes"]) == 8
     assert all("current_result_id" not in row for row in tables["drama_canvas_nodes"])
     assert len(tables["drama_canvas_edges"]) == 3
@@ -177,7 +198,12 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
     with pytest.raises(BadRequestError, match="旧版备份不支持短剧画布"):
         parse_backup(json.dumps(legacy_smuggle).encode())
 
-    # 4. 导入到同库的新作品：节点 UUID 全部重生成、位置/连线/视角/引用重映射、媒体节点为空且可读
+    v20_smuggle = deepcopy(exported)
+    v20_smuggle["version"] = 20
+    with pytest.raises(BadRequestError, match="旧版备份不支持短剧画布分组"):
+        parse_backup(json.dumps(v20_smuggle).encode())
+
+    # 4. 导入到同库的新作品：节点/分组 UUID 全部重生成、位置/连线/视角/分组归属/引用重映射、媒体节点为空且可读
     imported_pid = (await _import(client, exported))["project"]["id"]
     new_series_list = (await client.get(f"{BASE}/projects/{imported_pid}/series")).json()
     new_sid = new_series_list[0]["id"]
@@ -187,17 +213,22 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
     detail = (await client.get(f"{BASE}/canvases/{new_cid}")).json()
 
     assert detail["viewport"] == {"x": 42.0, "y": -18.0, "zoom": 0.85}
+    assert len(detail["groups"]) == 1
+    new_group = detail["groups"][0]
+    assert new_group["id"] != g_main and new_group["title"] == "主分镜组" and new_group["color"] == "blue"
     assert len(detail["nodes"]) == 8
     old_ids = {n_text, n_img, n_vid, n_look, n_scene, n_prop, n_dead, n_shot}
     assert old_ids.isdisjoint({n["id"] for n in detail["nodes"]})
     assert len(detail["edges"]) == 3
 
     new_img = next(n for n in detail["nodes"] if n["type"] == "image" and n["ref_type"] is None)
+    assert new_img["group_id"] == new_group["id"]
     assert new_img["current_result"] is None and new_img["result_count"] == 0
     assert new_img["settings"] == {"aspect_ratio": "16:9"}  # ai_config_id 已剥离
     assert (new_img["x"], new_img["y"]) == (260.0, 40.0)
 
     new_text = next(n for n in detail["nodes"] if n["type"] == "text")
+    assert new_text["group_id"] == new_group["id"]
     text_results = (await client.get(f"{BASE}/canvases/{new_cid}/nodes/{new_text['id']}/results")).json()
     assert len(text_results) == 1 and text_results[0]["text"] == "钟楼顶层月色如银"
 
@@ -218,10 +249,27 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
     assert live_prop["ref_id"] != prop["id"] and live_prop["reference"]["title"] == "旧钥匙"
     assert dead_prop_node["ref_id"] == 0 and dead_prop_node["reference"]["title"] == "来源已删除"
 
-    # 5. 旧版本 v19 备份（无画布表）仍可干净导入
+    # 5. 旧版本 v19 / v20 备份（无画布表 / 无分组表）仍可干净导入
+    v20 = deepcopy(exported)
+    v20["version"] = 20
+    v20["tables"].pop("drama_canvas_groups", None)
+    for node_row in v20["tables"]["drama_canvas_nodes"]:
+        node_row.pop("group_id", None)
+    v20_pid = (await _import(client, v20))["project"]["id"]
+    v20_sid = (await client.get(f"{BASE}/projects/{v20_pid}/series")).json()[0]["id"]
+    v20_cid = (await client.get(f"{BASE}/series/{v20_sid}/canvases")).json()[0]["id"]
+    v20_detail = (await client.get(f"{BASE}/canvases/{v20_cid}")).json()
+    assert v20_detail["groups"] == [] and len(v20_detail["nodes"]) == 8
+
     v19 = deepcopy(exported)
     v19["version"] = 19
-    for tbl in ("drama_canvases", "drama_canvas_nodes", "drama_canvas_edges", "drama_canvas_results"):
+    for tbl in (
+        "drama_canvases",
+        "drama_canvas_groups",
+        "drama_canvas_nodes",
+        "drama_canvas_edges",
+        "drama_canvas_results",
+    ):
         v19["tables"].pop(tbl, None)
     v19_pid = (await _import(client, v19))["project"]["id"]
     v19_sid = (await client.get(f"{BASE}/projects/{v19_pid}/series")).json()[0]["id"]

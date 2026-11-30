@@ -288,3 +288,96 @@ async def test_canvas_permissions_and_cross_user_isolation(client, make_client, 
     assert disabled.is_success
     blocked = await client.get(f"{BASE}/canvases/{cid}")
     assert blocked.status_code == 403 and blocked.json()["code"] == "plugin_disabled"
+
+
+async def test_canvas_group_ops_and_limits(client, system_admin):
+    _, _, series = await _setup_series(client, system_admin, title="分组测试剧")
+    cid = (await client.post(f"{BASE}/series/{series['id']}/canvases", json={"name": "分组板"})).json()["id"]
+
+    gid = str(uuid4())
+    n1, n2 = str(uuid4()), str(uuid4())
+    created = await client.post(
+        f"{BASE}/canvases/{cid}/ops",
+        json={
+            "revision": 0,
+            "ops": [
+                {
+                    "op": "add_group",
+                    "id": gid,
+                    "title": "开场镜头",
+                    "color": "blue",
+                    "x": 0,
+                    "y": 0,
+                    "width": 640,
+                    "height": 300,
+                },
+                {"op": "add_node", "id": n1, "type": "text", "group_id": gid, "x": 20, "y": 50, "text": "镜1"},
+                {"op": "add_node", "id": n2, "type": "image", "group_id": gid, "x": 320, "y": 50},
+            ],
+        },
+    )
+    assert created.status_code == 200, created.text
+    detail = created.json()
+    assert len(detail["groups"]) == 1 and detail["groups"][0]["title"] == "开场镜头"
+    assert {n["id"]: n["group_id"] for n in detail["nodes"]} == {n1: gid, n2: gid}
+
+    # 更新分组标题/颜色/坐标，并将 n2 移出分组
+    updated = await client.post(
+        f"{BASE}/canvases/{cid}/ops",
+        json={
+            "revision": detail["revision"],
+            "ops": [
+                {"op": "update_group", "id": gid, "title": "高潮镜头", "color": "amber", "x": 40, "width": 700},
+                {"op": "update_node", "id": n2, "group_id": None},
+            ],
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    u_detail = updated.json()
+    assert u_detail["groups"][0]["title"] == "高潮镜头"
+    assert u_detail["groups"][0]["color"] == "amber"
+    assert u_detail["groups"][0]["width"] == 700.0
+    assert {n["id"]: n["group_id"] for n in u_detail["nodes"]} == {n1: gid, n2: None}
+
+    # 引用不存在的 group_id 被 400 拒绝
+    bad_group = await client.post(
+        f"{BASE}/canvases/{cid}/ops",
+        json={"revision": u_detail["revision"], "ops": [{"op": "update_node", "id": n2, "group_id": str(uuid4())}]},
+    )
+    assert bad_group.status_code == 400 and "分组不存在" in bad_group.json()["detail"]
+
+    # 删除分组后，原成员 n1 保留且 group_id 自动置空
+    ungrouped = await client.post(
+        f"{BASE}/canvases/{cid}/ops",
+        json={"revision": u_detail["revision"], "ops": [{"op": "delete_group", "id": gid}]},
+    )
+    assert ungrouped.status_code == 200, ungrouped.text
+    ug_detail = ungrouped.json()
+    assert ug_detail["groups"] == []
+    assert {n["id"]: n["group_id"] for n in ug_detail["nodes"]} == {n1: None, n2: None}
+
+    # 单画布 50 个分组上限校验
+    fifty_ops = [
+        {"op": "add_group", "id": str(uuid4()), "title": f"组{i}", "x": i * 10, "y": 0, "width": 200, "height": 200}
+        for i in range(50)
+    ]
+    r50 = await client.post(f"{BASE}/canvases/{cid}/ops", json={"revision": ug_detail["revision"], "ops": fifty_ops})
+    assert r50.status_code == 200, r50.text
+    r51 = await client.post(
+        f"{BASE}/canvases/{cid}/ops",
+        json={
+            "revision": r50.json()["revision"],
+            "ops": [
+                {
+                    "op": "add_group",
+                    "id": str(uuid4()),
+                    "title": "超限",
+                    "x": 0,
+                    "y": 0,
+                    "width": 200,
+                    "height": 200,
+                }
+            ],
+        },
+    )
+    assert r51.status_code == 400 and "50" in r51.json()["detail"]

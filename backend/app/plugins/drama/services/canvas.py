@@ -11,11 +11,18 @@ from app.media.cleanup import mark_deleted
 from app.models import Project, Task
 from app.models.ai_external_jobs import AiExternalJob
 from app.models.media import MediaObject
-from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasEdge, DramaCanvasNode, DramaCanvasResult
+from app.plugins.drama.canvas_models import (
+    DramaCanvas,
+    DramaCanvasEdge,
+    DramaCanvasGroup,
+    DramaCanvasNode,
+    DramaCanvasResult,
+)
 from app.plugins.drama.canvas_schemas import (
     CanvasCreate,
     CanvasDetailOut,
     CanvasEdgeOut,
+    CanvasGroupOut,
     CanvasNodeOut,
     CanvasOpsRequest,
     CanvasPatch,
@@ -23,11 +30,14 @@ from app.plugins.drama.canvas_schemas import (
     CanvasSummaryOut,
     CanvasViewport,
     OpAddEdge,
+    OpAddGroup,
     OpAddNode,
     OpDeleteEdge,
+    OpDeleteGroup,
     OpDeleteNode,
     OpSetCurrentResult,
     OpSetViewport,
+    OpUpdateGroup,
     OpUpdateNode,
     validate_node_settings,
 )
@@ -37,6 +47,7 @@ from app.plugins.drama.services.episodes import check_revision, get_series
 
 MAX_CANVASES_PER_SERIES = 10
 MAX_NODES_PER_CANVAS = 300
+MAX_GROUPS_PER_CANVAS = 50
 MAX_RESULTS_PER_NODE = 10
 ACTIVE_RESULT_STATUSES = frozenset({"pending", "generating"})
 
@@ -294,11 +305,19 @@ async def delete_canvas(db: AsyncSession, actor: int, canvas_id: int) -> None:
         await db.execute(delete(DramaCanvasEdge).where(DramaCanvasEdge.canvas_id == canvas.id))
         await db.execute(delete(DramaCanvasResult).where(DramaCanvasResult.node_id.in_(node_ids)))
         await db.execute(delete(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id))
+    await db.execute(delete(DramaCanvasGroup).where(DramaCanvasGroup.canvas_id == canvas.id))
     await db.delete(canvas)
     await db.commit()
 
 
 async def build_canvas_detail(db: AsyncSession, series: DramaSeries, canvas: DramaCanvas) -> CanvasDetailOut:
+    groups = list(
+        await db.scalars(
+            select(DramaCanvasGroup)
+            .where(DramaCanvasGroup.canvas_id == canvas.id)
+            .order_by(DramaCanvasGroup.created_at, DramaCanvasGroup.id)
+        )
+    )
     nodes = list(
         await db.scalars(
             select(DramaCanvasNode)
@@ -349,6 +368,7 @@ async def build_canvas_detail(db: AsyncSession, series: DramaSeries, canvas: Dra
         CanvasNodeOut(
             id=n.id,
             canvas_id=n.canvas_id,
+            group_id=n.group_id,
             type=n.type,
             x=n.x,
             y=n.y,
@@ -381,6 +401,7 @@ async def build_canvas_detail(db: AsyncSession, series: DramaSeries, canvas: Dra
         name=canvas.name,
         viewport=viewport,
         revision=canvas.revision,
+        groups=[CanvasGroupOut.model_validate(g) for g in groups],
         nodes=node_outs,
         edges=[CanvasEdgeOut(source_id=e.source_id, target_id=e.target_id) for e in edges],
         created_at=canvas.created_at,
@@ -402,6 +423,10 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
             extra={"code": "stale_revision", "canvas": current.model_dump(mode="json")},
         )
 
+    existing_groups = list(
+        await db.scalars(select(DramaCanvasGroup).where(DramaCanvasGroup.canvas_id == canvas.id))
+    )
+    groups_by_id: dict[str, DramaCanvasGroup] = {g.id: g for g in existing_groups}
     existing_nodes = list(
         await db.scalars(select(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id))
     )
@@ -415,18 +440,72 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
 
     try:
         for op in body.ops:
-            if isinstance(op, OpAddNode):
+            if isinstance(op, OpAddGroup):
+                if len(groups_by_id) >= MAX_GROUPS_PER_CANVAS:
+                    raise BadRequestError(
+                        f"单块画布最多包含 {MAX_GROUPS_PER_CANVAS} 个分组", extra={"code": "canvas_group_limit"}
+                    )
+                if op.id in groups_by_id or await db.get(DramaCanvasGroup, op.id) is not None:
+                    raise ConflictError("分组标识已存在", extra={"code": "canvas_group_exists"})
+                group = DramaCanvasGroup(
+                    id=op.id,
+                    canvas_id=canvas.id,
+                    title=op.title,
+                    color=op.color,
+                    x=op.x,
+                    y=op.y,
+                    width=op.width,
+                    height=op.height,
+                )
+                db.add(group)
+                await db.flush()
+                groups_by_id[group.id] = group
+
+            elif isinstance(op, OpUpdateGroup):
+                group = groups_by_id.get(op.id)
+                if group is None:
+                    raise NotFoundError("画布分组不存在")
+                fields = op.model_fields_set - {"op", "id"}
+                if "title" in fields and op.title is not None:
+                    group.title = op.title
+                if "color" in fields and op.color is not None:
+                    group.color = op.color
+                if "x" in fields and op.x is not None:
+                    group.x = op.x
+                if "y" in fields and op.y is not None:
+                    group.y = op.y
+                if "width" in fields and op.width is not None:
+                    group.width = op.width
+                if "height" in fields and op.height is not None:
+                    group.height = op.height
+
+            elif isinstance(op, OpDeleteGroup):
+                group = groups_by_id.get(op.id)
+                if group is None:
+                    raise NotFoundError("画布分组不存在")
+                for member in nodes_by_id.values():
+                    if member.group_id == group.id:
+                        member.group_id = None
+                await db.flush()
+                await db.delete(group)
+                await db.flush()
+                del groups_by_id[group.id]
+
+            elif isinstance(op, OpAddNode):
                 if len(nodes_by_id) >= MAX_NODES_PER_CANVAS:
                     raise BadRequestError(
                         f"单块画布最多包含 {MAX_NODES_PER_CANVAS} 个节点", extra={"code": "canvas_node_limit"}
                     )
                 if op.id in nodes_by_id or await db.get(DramaCanvasNode, op.id) is not None:
                     raise ConflictError("节点标识已存在", extra={"code": "canvas_node_exists"})
+                if op.group_id is not None and op.group_id not in groups_by_id:
+                    raise BadRequestError("目标画布分组不存在", extra={"code": "canvas_group_not_found"})
                 if op.ref_type is not None and op.ref_id is not None:
                     await canvas_refs.require_same_series_ref(db, series.id, op.ref_type, op.ref_id)
                 node = DramaCanvasNode(
                     id=op.id,
                     canvas_id=canvas.id,
+                    group_id=op.group_id,
                     type=op.type,
                     x=op.x,
                     y=op.y,
@@ -448,6 +527,10 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                 fields = op.model_fields_set - {"op", "id"}
                 if node.ref_type is not None and ({"text", "settings"} & fields):
                     raise BadRequestError("引用节点内容只读，不可修改", extra={"code": "canvas_ref_readonly"})
+                if "group_id" in fields:
+                    if op.group_id is not None and op.group_id not in groups_by_id:
+                        raise BadRequestError("目标画布分组不存在", extra={"code": "canvas_group_not_found"})
+                    node.group_id = op.group_id
                 if "x" in fields and op.x is not None:
                     node.x = op.x
                 if "y" in fields and op.y is not None:

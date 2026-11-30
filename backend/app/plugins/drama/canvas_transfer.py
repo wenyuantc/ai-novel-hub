@@ -12,7 +12,12 @@ from app.core.errors import BadRequestError
 from app.plugins.drama import canvas_models as cm
 from app.plugins.drama import models as m
 from app.plugins.drama.canvas_schemas import CanvasViewport, validate_node_settings
-from app.plugins.drama.services.canvas import MAX_CANVASES_PER_SERIES, MAX_NODES_PER_CANVAS, validate_connection
+from app.plugins.drama.services.canvas import (
+    MAX_CANVASES_PER_SERIES,
+    MAX_GROUPS_PER_CANVAS,
+    MAX_NODES_PER_CANVAS,
+    validate_connection,
+)
 from app.services.project_transfer import remap
 from app.services.project_transfer.rules import TableRule
 
@@ -75,10 +80,16 @@ CANVAS_TRANSFER_RULES = (
         json_plain=("viewport",),
     ),
     TableRule(
+        "drama_canvas_groups",
+        cm.DramaCanvasGroup,
+        lambda pid: cm.DramaCanvasGroup.canvas_id.in_(_canvases(pid)),
+        fk={"canvas_id": "drama_canvases"},
+    ),
+    TableRule(
         "drama_canvas_nodes",
         cm.DramaCanvasNode,
         lambda pid: cm.DramaCanvasNode.canvas_id.in_(_canvases(pid)),
-        fk={"canvas_id": "drama_canvases"},
+        fk={"canvas_id": "drama_canvases", "group_id": "drama_canvas_groups"},
         exclude=("current_result_id",),
         json_refs={"settings": remap_node_settings},
         row_remap=remap_node_row,
@@ -138,6 +149,7 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
             raise BadRequestError(f"备份缺少短剧画布表 {rule.table}")
 
     canvases = tables["drama_canvases"]
+    groups = tables["drama_canvas_groups"]
     nodes = tables["drama_canvas_nodes"]
     edges = tables["drama_canvas_edges"]
     results = tables["drama_canvas_results"]
@@ -170,6 +182,30 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
         "shot": {r["id"]: episodes[r["episode_id"]] for r in tables["drama_shots"]},
     }
 
+    group_canvas: dict[str, int] = {}
+    groups_per_canvas = Counter()
+    for row in groups:
+        gid = row["id"]
+        try:
+            parsed = UUID(gid)
+            if str(parsed) != gid.lower():
+                raise ValueError
+        except (TypeError, ValueError) as exc:
+            raise BadRequestError("短剧画布分组 ID 必须为合法 UUID") from exc
+        cid = row["canvas_id"]
+        groups_per_canvas[cid] += 1
+        if groups_per_canvas[cid] > MAX_GROUPS_PER_CANVAS:
+            raise BadRequestError(f"单块画布分组数超过上限 {MAX_GROUPS_PER_CANVAS}")
+        title = str(row.get("title") or "").strip()
+        if not title or len(title) > 100:
+            raise BadRequestError("短剧画布分组名称不能为空且不能超过 100 字")
+        if row.get("color", "default") not in cm.CANVAS_GROUP_COLORS:
+            raise BadRequestError("短剧画布分组颜色取值不合法")
+        width, height = row.get("width"), row.get("height")
+        if width is None or height is None or width <= 0 or height <= 0:
+            raise BadRequestError("短剧画布分组尺寸必须为正数")
+        group_canvas[gid] = cid
+
     node_canvas: dict[str, int] = {}
     nodes_by_canvas: dict[int, dict[str, _BackupNode]] = {}
     per_canvas = Counter()
@@ -185,6 +221,9 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
         per_canvas[cid] += 1
         if per_canvas[cid] > MAX_NODES_PER_CANVAS:
             raise BadRequestError(f"单块画布节点数超过上限 {MAX_NODES_PER_CANVAS}")
+        gid = row.get("group_id")
+        if gid is not None and group_canvas.get(gid) != cid:
+            raise BadRequestError("短剧画布节点的分组归属跨画布或引用了不存在的分组")
         ntype = row.get("type")
         if ntype not in cm.CANVAS_NODE_TYPES:
             raise BadRequestError("短剧画布节点类型不合法")

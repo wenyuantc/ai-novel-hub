@@ -11,6 +11,7 @@ from app.plugins.drama.episode_schemas import PositiveId, Revision, Title
 
 NodeType = Literal["text", "image", "video"]
 RefType = Literal["look", "scene", "prop", "shot"]
+GroupColor = Literal["default", "blue", "green", "amber", "purple", "rose"]
 ResultStatus = Literal["pending", "generating", "ready", "failed", "cancelled"]
 ResultSource = Literal["generated", "uploaded"]
 ImageAspectRatio = Literal["1:1", "16:9", "9:16", "4:3", "3:4"]
@@ -19,6 +20,25 @@ VideoResolution = Literal["480p", "720p", "1080p"]
 
 CANVAS_TEXT_MAX = 20_000
 MAX_OPS_PER_BATCH = 500
+MAX_WORKFLOW_NODES = 100
+MAX_WORKFLOW_EDGES = 300
+MAX_WORKFLOW_GROUPS = 20
+
+
+def _check_short_title(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError("名称不能为空")
+    if len(cleaned) > 100:
+        raise ValueError("名称不能超过 100 字")
+    return cleaned
+
+
+def _check_workflow_key(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 64:
+        raise ValueError("模板内部标识长度须在 1 到 64 之间")
+    return cleaned
 
 
 def _check_finite(value: float) -> float:
@@ -58,6 +78,8 @@ FiniteFloat = Annotated[float, AfterValidator(_check_finite)]
 PositiveDim = Annotated[float, AfterValidator(_check_positive_dim)]
 ZoomFloat = Annotated[float, AfterValidator(_check_zoom)]
 UUIDStr = Annotated[str, AfterValidator(_check_uuid)]
+ShortTitle = Annotated[str, AfterValidator(_check_short_title)]
+WorkflowKey = Annotated[str, AfterValidator(_check_workflow_key)]
 CanvasText = Annotated[str, Field(max_length=CANVAS_TEXT_MAX)]
 
 
@@ -147,9 +169,23 @@ class CanvasRefOut(StrictModel):
     episode_id: int | None = None
 
 
+class CanvasGroupOut(StrictModel):
+    id: str
+    canvas_id: int
+    title: str
+    color: GroupColor
+    x: float
+    y: float
+    width: float
+    height: float
+    created_at: datetime
+    updated_at: datetime
+
+
 class CanvasNodeOut(StrictModel):
     id: str
     canvas_id: int
+    group_id: str | None = None
     type: NodeType
     x: float
     y: float
@@ -180,6 +216,7 @@ class CanvasDetailOut(StrictModel):
     name: str
     viewport: CanvasViewport
     revision: int
+    groups: list[CanvasGroupOut] = Field(default_factory=list)
     nodes: list[CanvasNodeOut]
     edges: list[CanvasEdgeOut]
     created_at: datetime
@@ -187,6 +224,43 @@ class CanvasDetailOut(StrictModel):
 
 
 # ---------------- 批量操作 ----------------
+
+
+class OpAddGroup(StrictModel):
+    op: Literal["add_group"]
+    id: UUIDStr
+    title: ShortTitle = "新建分组"
+    color: GroupColor = "default"
+    x: FiniteFloat = 0.0
+    y: FiniteFloat = 0.0
+    width: PositiveDim = 360.0
+    height: PositiveDim = 260.0
+
+
+class OpUpdateGroup(StrictModel):
+    op: Literal["update_group"]
+    id: UUIDStr
+    title: ShortTitle | None = None
+    color: GroupColor | None = None
+    x: FiniteFloat | None = None
+    y: FiniteFloat | None = None
+    width: PositiveDim | None = None
+    height: PositiveDim | None = None
+
+    @model_validator(mode="after")
+    def check_changes(self):
+        changes = self.model_fields_set - {"op", "id"}
+        if not changes:
+            raise ValueError("分组更新至少包含一项变更")
+        for non_null in ("title", "color", "x", "y", "width", "height"):
+            if non_null in changes and getattr(self, non_null) is None:
+                raise ValueError(f"字段 {non_null} 不能为空值")
+        return self
+
+
+class OpDeleteGroup(StrictModel):
+    op: Literal["delete_group"]
+    id: UUIDStr
 
 
 class OpAddNode(StrictModel):
@@ -197,6 +271,7 @@ class OpAddNode(StrictModel):
     y: FiniteFloat = 0.0
     width: PositiveDim | None = None
     height: PositiveDim | None = None
+    group_id: UUIDStr | None = None
     ref_type: RefType | None = None
     ref_id: PositiveId | None = None
     text: CanvasText = ""
@@ -224,6 +299,7 @@ class OpUpdateNode(StrictModel):
     y: FiniteFloat | None = None
     width: PositiveDim | None = None
     height: PositiveDim | None = None
+    group_id: UUIDStr | None = None
     text: CanvasText | None = None
     settings: dict[str, Any] | None = None
 
@@ -269,7 +345,10 @@ class OpSetCurrentResult(StrictModel):
 
 
 CanvasOp = Annotated[
-    OpAddNode
+    OpAddGroup
+    | OpUpdateGroup
+    | OpDeleteGroup
+    | OpAddNode
     | OpUpdateNode
     | OpDeleteNode
     | OpAddEdge
@@ -368,3 +447,88 @@ class CanvasSourcesOut(StrictModel):
     scenes: list[CanvasSourceSceneOut]
     props: list[CanvasSourcePropOut]
     shots: list[CanvasSourceShotOut]
+
+
+# ---------------- 个人跨剧工作流模板 ----------------
+
+
+class CanvasWorkflowGroupItem(StrictModel):
+    key: WorkflowKey
+    title: ShortTitle = "新建分组"
+    color: GroupColor = "default"
+    x: FiniteFloat = 0.0
+    y: FiniteFloat = 0.0
+    width: PositiveDim = 360.0
+    height: PositiveDim = 260.0
+
+
+class CanvasWorkflowNodeItem(StrictModel):
+    key: WorkflowKey
+    type: NodeType
+    x: FiniteFloat = 0.0
+    y: FiniteFloat = 0.0
+    width: PositiveDim | None = None
+    height: PositiveDim | None = None
+    text: CanvasText = ""
+    settings: dict[str, Any] = Field(default_factory=dict)
+    group_key: WorkflowKey | None = None
+
+    @model_validator(mode="after")
+    def sanitize_settings(self):
+        cleaned = {k: v for k, v in (self.settings or {}).items() if k != "ai_config_id"}
+        self.settings = validate_node_settings(self.type, cleaned)
+        return self
+
+
+class CanvasWorkflowEdgeItem(StrictModel):
+    source_key: WorkflowKey
+    target_key: WorkflowKey
+
+
+class CanvasWorkflowGraph(StrictModel):
+    nodes: list[CanvasWorkflowNodeItem] = Field(min_length=1, max_length=MAX_WORKFLOW_NODES)
+    edges: list[CanvasWorkflowEdgeItem] = Field(default_factory=list, max_length=MAX_WORKFLOW_EDGES)
+    groups: list[CanvasWorkflowGroupItem] = Field(default_factory=list, max_length=MAX_WORKFLOW_GROUPS)
+
+
+class CanvasWorkflowCreate(StrictModel):
+    name: ShortTitle
+    description: Annotated[str, Field(max_length=500)] = ""
+    graph: CanvasWorkflowGraph
+
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str) -> str:
+        return value.strip()
+
+
+class CanvasWorkflowPatch(StrictModel):
+    name: ShortTitle | None = None
+    description: Annotated[str, Field(max_length=500)] | None = None
+
+    @field_validator("description")
+    @classmethod
+    def clean_description(cls, value: str | None) -> str | None:
+        return value.strip() if value is not None else None
+
+    @model_validator(mode="after")
+    def check_changes(self):
+        changes = self.model_fields_set
+        if not changes:
+            raise ValueError("模板更新至少包含一项变更")
+        for field in ("name", "description"):
+            if field in changes and getattr(self, field) is None:
+                raise ValueError(f"字段 {field} 不能为空值")
+        return self
+
+
+class CanvasWorkflowOut(StrictModel):
+    id: int
+    name: str
+    description: str
+    graph: CanvasWorkflowGraph
+    node_count: int
+    edge_count: int
+    group_count: int
+    created_at: datetime
+    updated_at: datetime

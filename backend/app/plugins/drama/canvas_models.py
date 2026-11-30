@@ -10,6 +10,7 @@ from app.models.base import Base, TimestampMixin
 
 CANVAS_NODE_TYPES = ("text", "image", "video")
 CANVAS_REF_TYPES = ("look", "scene", "prop", "shot")
+CANVAS_GROUP_COLORS = ("default", "blue", "green", "amber", "purple", "rose")
 CANVAS_RESULT_STATUSES = ("pending", "generating", "ready", "failed", "cancelled")
 CANVAS_RESULT_SOURCES = ("generated", "uploaded")
 
@@ -36,6 +37,29 @@ class DramaCanvas(TimestampMixin, Base):
     revision: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
+class DramaCanvasGroup(TimestampMixin, Base):
+    """画布分组框；用于模块化管理节点与整组运行，节点通过 group_id 归属。"""
+
+    __tablename__ = "drama_canvas_groups"
+    __table_args__ = (
+        CheckConstraint(
+            "color IN ('default','blue','green','amber','purple','rose')",
+            name="color",
+        ),
+        CheckConstraint("width > 0", name="width"),
+        CheckConstraint("height > 0", name="height"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    canvas_id: Mapped[int] = mapped_column(ForeignKey("drama_canvases.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(100), default="新建分组", server_default="新建分组")
+    color: Mapped[str] = mapped_column(String(24), default="default", server_default="default")
+    x: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    y: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
+    width: Mapped[float] = mapped_column(Float, default=360.0, server_default="360")
+    height: Mapped[float] = mapped_column(Float, default=260.0, server_default="260")
+
+
 class DramaCanvasNode(TimestampMixin, Base):
     """画布节点；客户端生成 UUID 作为主键，引用节点仅存来源指向。"""
 
@@ -56,6 +80,9 @@ class DramaCanvasNode(TimestampMixin, Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     canvas_id: Mapped[int] = mapped_column(ForeignKey("drama_canvases.id", ondelete="CASCADE"), index=True)
+    group_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("drama_canvas_groups.id", ondelete="SET NULL"), index=True, nullable=True
+    )
     type: Mapped[str] = mapped_column(String(16))
     x: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     y: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
@@ -123,3 +150,16 @@ class DramaCanvasResult(TimestampMixin, Base):
     params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
     error_message: Mapped[str] = mapped_column(Text, default="", server_default="")
     source: Mapped[str] = mapped_column(String(16), default="generated", server_default="generated")
+
+
+class DramaCanvasWorkflow(TimestampMixin, Base):
+    """个人跨剧复用的画布工作流模板（账号级资产，不随单书备份导出）。"""
+
+    __tablename__ = "drama_canvas_workflows"
+    __table_args__ = ({"sqlite_autoincrement": True},)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(Text, default="", server_default="")
+    graph: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")

@@ -18,10 +18,13 @@ from app.plugins.drama.canvas_schemas import (
     CanvasRunRequest,
     CanvasSourcesOut,
     CanvasSummaryOut,
+    CanvasWorkflowCreate,
+    CanvasWorkflowOut,
+    CanvasWorkflowPatch,
     UUIDStr,
 )
 from app.plugins.drama.services import canvas as svc
-from app.plugins.drama.services import canvas_media, canvas_refs, canvas_run
+from app.plugins.drama.services import canvas_media, canvas_refs, canvas_run, canvas_workflows
 from app.plugins.drama.services.episodes import get_series
 from app.schemas.task import TaskOut
 
@@ -133,3 +136,24 @@ async def duplicate_canvas_node(
     body: CanvasDuplicateRequest | None = None,
 ):
     return await canvas_media.duplicate_node(db, user.id, cid, nid, body or CanvasDuplicateRequest())
+
+
+@router.get("/canvas-workflows", response_model=list[CanvasWorkflowOut])
+async def list_canvas_workflows(user: CurrentUser, db: DbDep):
+    return await canvas_workflows.list_workflows(db, user.id)
+
+
+@router.post("/canvas-workflows", status_code=201, response_model=CanvasWorkflowOut)
+async def create_canvas_workflow(body: CanvasWorkflowCreate, user: EditorUser, db: DbDep):
+    return await canvas_workflows.create_workflow(db, user.id, body)
+
+
+@router.patch("/canvas-workflows/{wid}", response_model=CanvasWorkflowOut)
+async def update_canvas_workflow(wid: ResourceId, body: CanvasWorkflowPatch, user: EditorUser, db: DbDep):
+    return await canvas_workflows.update_workflow(db, user.id, wid, body)
+
+
+@router.delete("/canvas-workflows/{wid}", status_code=204)
+async def delete_canvas_workflow(wid: ResourceId, user: EditorUser, db: DbDep):
+    await canvas_workflows.delete_workflow(db, user.id, wid)
+    return Response(status_code=204)
