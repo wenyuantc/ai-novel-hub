@@ -4,20 +4,40 @@ import { OPEN_API_DOCS_URL, OPEN_API_SCHEMA_URL } from '../api/apiKeys'
 import { StudioBrand } from '../components/StudioUI'
 import { AuthenticationGuide, PaginationGuide, ResponseGuide } from '../components/developerDocs/AccessAndResponses'
 import ApiReference from '../components/developerDocs/ApiReference'
-import { DOC_SECTIONS } from '../components/developerDocs/content'
+import { DOC_GROUPS } from '../components/developerDocs/content'
 import { DeveloperResources, DownloadGuide, ErrorGuide } from '../components/developerDocs/ErrorsAndDownloads'
+import PluginAnatomy from '../components/developerDocs/PluginAnatomy'
+import PluginChecklist from '../components/developerDocs/PluginChecklist'
+import PluginExtensionPoints from '../components/developerDocs/PluginExtensionPoints'
+import PluginLifecycle from '../components/developerDocs/PluginLifecycle'
+import PluginOverview from '../components/developerDocs/PluginOverview'
+import PluginWalkthrough from '../components/developerDocs/PluginWalkthrough'
 import QuickStart from '../components/developerDocs/QuickStart'
 import './DeveloperDocsPage.css'
 
 function Contents() {
   return (
-    <ol>
-      {DOC_SECTIONS.map((section, index) => <li key={section.id}><a href={`#${section.id}`}><span>{String(index + 1).padStart(2, '0')}</span>{section.title}</a></li>)}
-    </ol>
+    <div className="developer-toc-groups">
+      {DOC_GROUPS.map((group) => (
+        <div className="developer-toc-group" key={group.id}>
+          <p className="developer-toc-group-title">{group.title}</p>
+          <ol>
+            {group.sections.map((section, index) => (
+              <li key={section.id}>
+                <a href={`#${section.id}`}>
+                  <span>{String(index + 1).padStart(2, '0')}</span>
+                  {section.title}
+                </a>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ))}
+    </div>
   )
 }
 
-/** 面向第三方客户的公开接入指南；不加载私有数据或收集真实密钥。 */
+/** 公开的开发文档：上半部分面向第三方开放接口调用方，下半部分面向仓库内功能插件开发者；不加载私有数据或收集真实密钥。 */
 export default function DeveloperDocsPage() {
   const baseUrl = `${window.location.origin}/api/open/v1`
   return (
@@ -59,6 +79,20 @@ export default function DeveloperDocsPage() {
             <ErrorGuide />
             <DownloadGuide />
             <DeveloperResources />
+            <div className="developer-part-divider" id="feature-plugins-guide" tabIndex={-1}>
+              <p className="developer-eyebrow">仓库内置开发 · 功能插件</p>
+              <p className="developer-part-title">功能插件开发指南</p>
+              <p className="developer-lead">为平台增加完整可选的创作模块，由管理员在后台按需启用。</p>
+              <p className="developer-intro-description">
+                本部分面向在本仓库内开发内置功能插件的开发者，与上方面向外部接入方的「开放接口」相互独立。文中字段、接口与文件路径均以当前代码为准。
+              </p>
+            </div>
+            <PluginOverview />
+            <PluginAnatomy />
+            <PluginExtensionPoints />
+            <PluginLifecycle />
+            <PluginWalkthrough />
+            <PluginChecklist />
           </div>
         </div>
       </main>

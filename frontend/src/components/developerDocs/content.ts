@@ -1,13 +1,41 @@
-export const DOC_SECTIONS = [
-  { id: 'quick-start', title: '快速开始' },
-  { id: 'authentication', title: '密钥与鉴权' },
-  { id: 'endpoints', title: '接口目录' },
-  { id: 'pagination', title: '分页与筛选' },
-  { id: 'responses', title: '响应与时间' },
-  { id: 'errors', title: '错误与限流' },
-  { id: 'downloads', title: '封面与全文导出' },
-  { id: 'resources', title: '相关入口' },
-]
+export interface DocSection { id: string; title: string }
+export interface DocGroup { id: 'open-api' | 'feature-plugins'; title: string; sections: readonly DocSection[] }
+
+export const DOC_GROUPS: readonly DocGroup[] = [
+  {
+    id: 'open-api',
+    title: '开放接口',
+    sections: [
+      { id: 'quick-start', title: '快速开始' },
+      { id: 'authentication', title: '密钥与鉴权' },
+      { id: 'endpoints', title: '接口目录' },
+      { id: 'pagination', title: '分页与筛选' },
+      { id: 'responses', title: '响应与时间' },
+      { id: 'errors', title: '错误与限流' },
+      { id: 'downloads', title: '封面与全文导出' },
+      { id: 'resources', title: '相关入口' },
+    ],
+  },
+  {
+    id: 'feature-plugins',
+    title: '功能插件开发',
+    sections: [
+      { id: 'plugin-overview', title: '功能插件是什么' },
+      { id: 'plugin-anatomy', title: '目录结构与登记' },
+      { id: 'plugin-manifest', title: '清单字段契约' },
+      { id: 'plugin-api', title: '后端接口与上传限制' },
+      { id: 'plugin-tasks', title: '后台任务与智能体工具' },
+      { id: 'plugin-frontend', title: '页面、导航与状态同步' },
+      { id: 'plugin-data', title: '数据表、备份与媒体存储' },
+      { id: 'plugin-lifecycle', title: '启停行为与数据保留' },
+      { id: 'plugin-quickstart', title: '最小示例' },
+      { id: 'plugin-example-drama', title: '完整示例：短剧插件' },
+      { id: 'plugin-checklist', title: '发布前检查清单' },
+    ],
+  },
+] as const
+
+export const DOC_SECTIONS: DocSection[] = DOC_GROUPS.flatMap((group) => [...group.sections])
 
 interface Endpoint { path: string; description: string; extra?: string }
 interface EndpointGroup { title: string; endpoints: Endpoint[] }
