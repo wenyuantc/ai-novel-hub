@@ -644,3 +644,43 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 87: 短剧无限画布 LibTV 全功能对标交付（M1–M6）
+<!-- trellis-session: v=2 fp=13618e8374414f82 -->
+
+**Date**: 2026-11-30
+**Task**: 短剧无限画布 LibTV 全功能对标交付（M1–M6）
+**Branch**: `feat/drama-canvas`
+
+### Summary
+
+完成 M1-M6 六大里程碑交付（0089/v22 迁移与首尾帧/抽帧/标脏/多候选、剧本拆镜与 2x2/3x3 宫格及双向存回、5 模式图像工坊与 3D 导演机位、全局音频 TTS 与波形节点、画布多轨时间线剪辑与 MP4 导出、项目智能体 7 白名单工具双入口联动），同步规格文档、README 与 TODOS 第 35-44 项。
+
+### Main Changes
+
+- 后端扩展全局 audio 模型与 MiniMax/OpenAI TTS、4 家视频首尾帧/音频参考、图像编辑、FFmpeg 抽帧/波形/多轨混流渲染及插件 agent_tools 机制
+- 短剧画布落地迁移 0089、v22 单书迁移、M1-M6 全链路服务/接口与 7 个 drama_canvas_* 智能体工具，以及前端 6 个新交互组件与项目智能体双向联动
+- 同步更新 .trellis/spec/backend/drama.md、README.md 与 TODOS.md（第 35-44 项 LibTV 进阶待办）
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b966c8e` | feat(ai): 扩展全局音频 TTS 模型、图像编辑、视频首尾帧与 FFmpeg 多轨渲染 |
+| `536f68e` | feat(agent): 支持功能插件按启用态注册项目智能体工具并扩展画布上下文校验 |
+| `5a6a5a5` | feat(drama): 实现短剧画布 M1–M6 后端全链路、0089 迁移、v22 备份与智能体工具 |
+| `724a110` | feat(frontend): 完成短剧无限画布 LibTV 全功能工作台、音频模型配置与项目智能体联动 |
+| `189d25b` | docs(drama): 同步短剧画布规格文档、README 与 LibTV 进阶待办清单 |
+
+### Testing
+
+- [OK] 后端 ruff check 0 错误，M1-M6 与迁移/隔离/备份 v22/智能体/用量全量回归通过；前端 eslint/build 及 313 测试文件 2106 用例全绿，@xyflow/react 保持 CanvasPage 懒加载隔离
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 按 TODOS.md 第 35-38 项（P1：字幕轨与烧录、画布便签审片、三视图与灯光控制、AI 导演时间线/导出闭环）继续迭代
