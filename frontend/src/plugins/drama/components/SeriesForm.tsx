@@ -63,6 +63,7 @@ export default function SeriesForm({
       title={initial ? '编辑短剧' : '新建短剧'}
       onCancel={close}
       okText="保存"
+      cancelText="取消"
       confirmLoading={busy}
       onOk={() => form.submit()}
     >

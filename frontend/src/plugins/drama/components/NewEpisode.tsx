@@ -73,6 +73,7 @@ export default function NewEpisode({
       onCancel={close}
       onOk={save}
       okText="建集"
+      cancelText="取消"
       confirmLoading={saving}
       okButtonProps={{
         disabled: !title.trim() || Boolean(invalid) || (mode === 'chapter' ? !selected.length || !data : !text.trim()),

@@ -124,7 +124,12 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
             </Dropdown>
           )}
           {access.canEdit && (
-            <Popconfirm title="删除本集及其全部分镜？" onConfirm={remove}>
+            <Popconfirm
+              title="删除本集及其全部分镜？"
+              okText="删除"
+              cancelText="取消"
+              onConfirm={remove}
+            >
               <Button danger icon={<DeleteOutlined />}>
                 删除本集
               </Button>

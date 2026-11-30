@@ -304,7 +304,12 @@ export default function NodeDetailsPanel({
             </>
           )}
           {capabilities.canEdit && (
-            <Popconfirm title="从画布移除该引用节点？不会删除源素材。" onConfirm={() => onDeleteNode(node.id)}>
+            <Popconfirm
+              title="从画布移除该引用节点？不会删除源素材。"
+              okText="移除"
+              cancelText="取消"
+              onConfirm={() => onDeleteNode(node.id)}
+            >
               <Button danger icon={<DeleteOutlined />}>
                 从画布删除
               </Button>
@@ -447,7 +452,12 @@ export default function NodeDetailsPanel({
               <Button icon={<CopyOutlined />} disabled={isRunning} onClick={() => onDuplicateNode(node.id)}>
                 复制
               </Button>
-              <Popconfirm title="删除该节点及其历史结果？" onConfirm={() => onDeleteNode(node.id)}>
+              <Popconfirm
+                title="删除该节点及其历史结果？"
+                okText="删除"
+                cancelText="取消"
+                onConfirm={() => onDeleteNode(node.id)}
+              >
                 <Button danger icon={<DeleteOutlined />} disabled={isRunning}>
                   删除
                 </Button>
@@ -653,6 +663,8 @@ export default function NodeDetailsPanel({
                             )}
                           <Popconfirm
                             title="删除这条历史结果？"
+                            okText="删除"
+                            cancelText="取消"
                             onConfirm={() => void onDeleteResult(node.id, item.id)}
                           >
                             <Button size="small" danger>

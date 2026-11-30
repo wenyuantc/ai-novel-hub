@@ -394,7 +394,12 @@ export default function TaskPanel({
                   </details>
                   <Space>
                     <Button onClick={() => setDraft(null)}>保留当前内容</Button>
-                    <Popconfirm title="采用 AI 草稿并更新当前内容？" onConfirm={apply}>
+                    <Popconfirm
+                      title="采用 AI 草稿并更新当前内容？"
+                      okText="采用"
+                      cancelText="取消"
+                      onConfirm={apply}
+                    >
                       <Button type="primary" disabled={streamPending}>
                         采用 AI 结果
                       </Button>

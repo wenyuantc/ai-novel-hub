@@ -183,6 +183,8 @@ export default function CanvasList({ pid, sid, access }: { pid: number; sid: num
                     </Button>
                     <Popconfirm
                       title="删除画布及其节点与历史结果？"
+                      okText="删除"
+                      cancelText="取消"
                       onConfirm={() => void handleDelete(item.id)}
                     >
                       <Button type="text" size="small" danger icon={<DeleteOutlined />}>

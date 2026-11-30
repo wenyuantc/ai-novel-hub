@@ -87,7 +87,12 @@ function SeriesDetail({ pid, sid, access }: { pid: number; sid: number; access: 
               <Button icon={<EditOutlined />} onClick={() => setModal('edit')}>
                 编辑短剧
               </Button>
-              <Popconfirm title="删除短剧及其全部剧集和素材？" onConfirm={remove}>
+              <Popconfirm
+                title="删除短剧及其全部剧集和素材？"
+                okText="删除"
+                cancelText="取消"
+                onConfirm={remove}
+              >
                 <Button danger icon={<DeleteOutlined />}>
                   删除短剧
                 </Button>
