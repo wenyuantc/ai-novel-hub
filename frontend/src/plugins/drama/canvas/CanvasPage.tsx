@@ -1,16 +1,18 @@
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
-  BorderOutlined,
   EditOutlined,
   FileTextOutlined,
+  PartitionOutlined,
   PictureOutlined,
+  RedoOutlined,
   SaveOutlined,
   UndoOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
+  App,
   Button,
   Drawer,
   Form,
@@ -30,20 +32,45 @@ import { useLoader } from '../../../hooks/useLoader'
 import { useAIConfigStore } from '../../../stores/aiConfigs'
 import PageScope, { LoadError, type Access } from '../components/PageScope'
 import { canvasApi } from './api'
-import CanvasGraph from './CanvasGraph'
-import CanvasSourcesPanel from './CanvasSources'
-import type { DragRefPayload } from './dragRef'
+import CanvasGraph, { type CanvasGraphHandle } from './CanvasGraph'
+import CanvasSourcesPanel, { type CanvasSidebarTab } from './CanvasSources'
+import { ImageLightboxModal, SaveWorkflowModal, ShortcutsModal } from './CanvasToolbarOverlays'
 import { CanvasSyncController, type CanvasControllerSnapshot } from './controller'
+import type { DragRefPayload, DragWorkflowPayload } from './dragRef'
 import {
+  buildPasteClipboardOps,
+  buildSubgraphClipboard,
+  buildWorkflowInsertOps,
+  computeAlignment,
+  computeAutoLayout,
+  computeDerivedNodePosition,
+  computeGroupBounds,
+  computeTopologicalLevels,
+  extractWorkflowGraph,
+  type AlignMode,
+  type SubgraphClipboard,
+} from './layout'
+import {
+  MAX_GROUPS_PER_CANVAS,
   MAX_NODES_PER_CANVAS,
   createNodeId,
   opSummary,
+  validateConnection,
 } from './model'
 import type { CanvasNodeActions } from './nodeContext'
 import NodeDetailsPanel, { PromoteModal } from './NodeDetails'
 import { canvasCapabilities } from './taskState'
-import type { CanvasDetail, CanvasNodeSettings, CanvasOp, CanvasViewport, NodeType } from './types'
+import type {
+  CanvasDetail,
+  CanvasNodeSettings,
+  CanvasOp,
+  CanvasViewport,
+  CanvasWorkflowGraph,
+  GroupColor,
+  NodeType,
+} from './types'
 import { useCanvasTasks } from './useCanvasTasks'
+import { BUILTIN_WORKFLOW_PRESETS } from './workflowPresets'
 import './canvas.css'
 
 const SAVE_STATUS_META: Record<
@@ -77,6 +104,7 @@ function CanvasWorkspace({
   initial: CanvasDetail
   access: Access
 }) {
+  const { message } = App.useApp()
   const screens = Grid.useBreakpoint()
   const isCompact = !screens.lg
   const capabilities = useMemo(
@@ -93,12 +121,22 @@ function CanvasWorkspace({
   }, [access.canUseAI, loadAIConfigs])
 
   const sourcesLoader = useLoader(useCallback(() => canvasApi.sources(sid), [sid]))
+  const workflowsLoader = useLoader(useCallback(() => canvasApi.listWorkflows(), []))
+
+  const normalizedInitial = useMemo<CanvasDetail>(
+    () => ({ ...initial, groups: initial.groups ?? [] }),
+    [initial],
+  )
+
   const [snapshot, setSnapshot] = useState<CanvasControllerSnapshot>(() => ({
-    serverCanvas: initial,
-    localCanvas: initial,
+    serverCanvas: normalizedInitial,
+    localCanvas: normalizedInitial,
     pendingOps: [],
     inFlightOps: [],
     canUndo: false,
+    canRedo: false,
+    undoLabel: '',
+    redoLabel: '',
     saveStatus: 'idle',
     error: '',
     notice: '',
@@ -109,18 +147,34 @@ function CanvasWorkspace({
   const [renameBusy, setRenameBusy] = useState(false)
   const [renameForm] = Form.useForm<{ name: string }>()
   const [sidebarOpen, setSidebarOpen] = useState(!isCompact)
+  const [sidebarTab, setSidebarTab] = useState<CanvasSidebarTab>('sources')
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
+  const [selectedNodeIds, setSelectedNodeIds] = useState<ReadonlySet<string>>(() => new Set())
+  // 方案 A：单击节点仅高亮选中，点击「详情/历史」/ 双击节点头 / 右键「打开详情」再展开右侧详情栏
+  const [inspectorOpen, setInspectorOpen] = useState(false)
   const [selectionMode, setSelectionMode] = useState(false)
-  const [feedback, setFeedback] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null)
   const [promoteTarget, setPromoteTarget] = useState<{ nodeId: string; resultId: number | null } | null>(null)
+  const [previewTarget, setPreviewTarget] = useState<{ objectId: string; title: string } | null>(null)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [saveWfDraft, setSaveWfDraft] = useState<{
+    graph: CanvasWorkflowGraph
+    convertedRefCount: number
+    defaultName: string
+  } | null>(null)
+  const [saveWfBusy, setSaveWfBusy] = useState(false)
+  const [clipboard, setClipboard] = useState<SubgraphClipboard | null>(null)
+  const [groupRunProgress, setGroupRunProgress] = useState<Record<string, string>>({})
 
+  const graphHandleRef = useRef<CanvasGraphHandle | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const uploadNodeIdRef = useRef<string | null>(null)
+  const pasteOffsetStepRef = useRef(0)
+  const groupRunsRef = useRef<Record<string, { aborted: boolean; activeNodeIds: Set<string> }>>({})
 
   const [controller] = useState(
     () =>
       new CanvasSyncController({
-        initial,
+        initial: normalizedInitial,
         debounceMs: 450,
         submitOps: (revision, ops) => canvasApi.applyOps(cid, revision, ops, canEditNow),
         onChange: (next) => setSnapshot(next),
@@ -152,15 +206,19 @@ function CanvasWorkspace({
     return () => window.removeEventListener('beforeunload', handler)
   }, [snapshot.pendingOps.length, snapshot.inFlightOps.length])
 
-  const refreshFromServer = useCallback(() => {
-    void canvasApi
-      .get(cid)
-      .then((fresh) => {
-        setCanvasName(fresh.name)
-        controller.mergeServerSnapshot(fresh)
-      })
-      .catch(() => {})
+  const refreshFromServerAsync = useCallback(async () => {
+    try {
+      const fresh = await canvasApi.get(cid)
+      setCanvasName(fresh.name)
+      controller.mergeServerSnapshot({ ...fresh, groups: fresh.groups ?? [] })
+    } catch {
+      // 网络波动时保留现有本地快照
+    }
   }, [cid, controller])
+
+  const refreshFromServer = useCallback(() => {
+    void refreshFromServerAsync()
+  }, [refreshFromServerAsync])
 
   const tasks = useCanvasTasks({
     pid,
@@ -172,24 +230,14 @@ function CanvasWorkspace({
   })
 
   const { syncActiveTasks, startNodeRun, cancelTask, byNode } = tasks
+  const byNodeRef = useRef(byNode)
+  useEffect(() => {
+    byNodeRef.current = byNode
+  }, [byNode])
+
   useEffect(() => {
     void syncActiveTasks(snapshot.serverCanvas.nodes)
   }, [syncActiveTasks, snapshot.serverCanvas.nodes])
-
-  // 键盘 Ctrl/Cmd+Z 撤销未提交操作
-  useEffect(() => {
-    if (!capabilities.canEdit) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (isEditableElement(event.target)) return
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'z') {
-        if (controller.undo()) {
-          event.preventDefault()
-        }
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [capabilities.canEdit, controller])
 
   const canvas = snapshot.localCanvas
   const selectedNode = useMemo(
@@ -206,35 +254,125 @@ function CanvasWorkspace({
   )
   const nodeMap = useMemo(() => new Map(canvas.nodes.map((n) => [n.id, n])), [canvas.nodes])
 
+  const getRunningNodeIdSet = useCallback(() => {
+    const ids = new Set<string>(Object.keys(byNodeRef.current))
+    for (const n of controller.getSnapshot().localCanvas.nodes) {
+      if (n.latest_result?.status === 'pending' || n.latest_result?.status === 'generating') {
+        ids.add(n.id)
+      }
+    }
+    return ids
+  }, [controller])
+
+  const handleSelectionChange = useCallback((ids: ReadonlySet<string>, primary: string | null) => {
+    setSelectedNodeIds(ids)
+    setSelectedNodeId(primary)
+    if (!primary) setInspectorOpen(false)
+  }, [])
+
+  const handleOpenInspector = useCallback((nodeId: string) => {
+    setSelectedNodeIds(new Set([nodeId]))
+    setSelectedNodeId(nodeId)
+    setInspectorOpen(true)
+  }, [])
+
+  const handleUndo = useCallback(() => {
+    if (!canEditNow()) return
+    const res = controller.undo(getRunningNodeIdSet())
+    if (res.ok) {
+      message.info(`已撤销：${res.label || '上一步操作'}`)
+    } else if (res.blockedRunning) {
+      message.warning('部分节点正在生成中，暂无法撤销删除')
+    }
+  }, [canEditNow, controller, getRunningNodeIdSet, message])
+
+  const handleRedo = useCallback(() => {
+    if (!canEditNow()) return
+    const res = controller.redo(getRunningNodeIdSet())
+    if (res.ok) {
+      message.info(`已重做：${res.label || '编辑操作'}`)
+    } else if (res.blockedRunning) {
+      message.warning('部分节点正在生成中，暂无法重做删除')
+    }
+  }, [canEditNow, controller, getRunningNodeIdSet, message])
+
   const addNodeAt = useCallback(
-    (type: NodeType, position?: { x: number; y: number }, ref?: { ref_type: DragRefPayload['ref_type']; ref_id: number }) => {
+    (
+      type: NodeType,
+      position?: { x: number; y: number },
+      ref?: { ref_type: DragRefPayload['ref_type']; ref_id: number },
+      connectFrom?: { nodeId: string; handleType: 'source' | 'target' },
+    ) => {
       if (!canEditNow()) return
       const cur = controller.getSnapshot().localCanvas
       if (cur.nodes.length >= MAX_NODES_PER_CANVAS) {
-        setFeedback({ type: 'warning', text: `画布节点数已达上限（${MAX_NODES_PER_CANVAS} 个）` })
+        message.warning(`画布节点数已达上限（${MAX_NODES_PER_CANVAS} 个）`)
         return
       }
+      const center = graphHandleRef.current?.getViewportCenter()
       const count = cur.nodes.length
-      const pos = position ?? {
-        x: Math.round(-cur.viewport.x / cur.viewport.zoom + 120 + (count % 5) * 48),
-        y: Math.round(-cur.viewport.y / cur.viewport.zoom + 80 + Math.floor(count / 5) * 42),
-      }
+      const pos = position ?? (center
+        ? { x: center.x - 140 + (count % 4) * 32, y: center.y - 90 + Math.floor(count / 4) * 28 }
+        : {
+            x: Math.round(-cur.viewport.x / cur.viewport.zoom + 120 + (count % 5) * 48),
+            y: Math.round(-cur.viewport.y / cur.viewport.zoom + 80 + Math.floor(count / 5) * 42),
+          })
       const id = createNodeId()
-      const op: CanvasOp = ref
+      const addOp: CanvasOp = ref
         ? { op: 'add_node', id, type, x: pos.x, y: pos.y, ref_type: ref.ref_type, ref_id: ref.ref_id }
         : { op: 'add_node', id, type, x: pos.x, y: pos.y, text: '', settings: {} }
-      controller.enqueue(op)
+
+      const ops: CanvasOp[] = [addOp]
+      if (connectFrom) {
+        const sourceId = connectFrom.handleType === 'source' ? connectFrom.nodeId : id
+        const targetId = connectFrom.handleType === 'source' ? id : connectFrom.nodeId
+        const previewNodes = [...cur.nodes, { id, type, ref_type: ref?.ref_type ?? null }]
+        const check = validateConnection(previewNodes, cur.edges, sourceId, targetId)
+        if (check.ok) {
+          ops.push({ op: 'add_edge', source_id: sourceId, target_id: targetId })
+        } else {
+          message.warning(check.reason)
+          return
+        }
+      }
+
+      controller.enqueue(ops, { label: connectFrom ? '新建并连接节点' : '新建节点' })
+      setSelectedNodeIds(new Set([id]))
       setSelectedNodeId(id)
     },
-    [canEditNow, controller],
+    [canEditNow, controller, message],
+  )
+
+  const handleDeriveFromNode = useCallback(
+    (nodeId: string, type: NodeType) => {
+      if (!canEditNow()) return
+      const cur = controller.getSnapshot().localCanvas
+      const anchor = cur.nodes.find((n) => n.id === nodeId)
+      if (!anchor) return
+      const pos = computeDerivedNodePosition(
+        anchor,
+        'downstream',
+        cur.nodes,
+        graphHandleRef.current?.getMeasuredSizes(),
+      )
+      addNodeAt(type, pos, undefined, { nodeId, handleType: 'source' })
+    },
+    [canEditNow, controller, addNodeAt],
   )
 
   const handleCommitPositions = useCallback(
-    (moves: Array<{ id: string; x: number; y: number }>) => {
-      if (!canEditNow() || moves.length === 0) return
-      controller.enqueue(
-        moves.map((m) => ({ op: 'update_node' as const, id: m.id, x: m.x, y: m.y })),
-      )
+    (
+      nodeMoves: Array<{ id: string; x: number; y: number }>,
+      groupMoves: Array<{ id: string; x: number; y: number }>,
+    ) => {
+      if (!canEditNow()) return
+      const ops: CanvasOp[] = [
+        ...groupMoves.map((g) => ({ op: 'update_group' as const, id: g.id, x: g.x, y: g.y })),
+        ...nodeMoves.map((m) => ({ op: 'update_node' as const, id: m.id, x: m.x, y: m.y })),
+      ]
+      if (ops.length > 0) {
+        controller.enqueue(ops, { label: groupMoves.length > 0 ? '移动分组' : '移动节点' })
+      }
     },
     [canEditNow, controller],
   )
@@ -242,15 +380,62 @@ function CanvasWorkspace({
   const handleConnectEdge = useCallback(
     (sourceId: string, targetId: string) => {
       if (!canEditNow()) return
-      controller.enqueue({ op: 'add_edge', source_id: sourceId, target_id: targetId })
+      controller.enqueue({ op: 'add_edge', source_id: sourceId, target_id: targetId }, { label: '新建连线' })
     },
     [canEditNow, controller],
   )
 
-  const handleDeleteElements = useCallback(
-    (nodeIds: string[], edges: Array<{ source_id: string; target_id: string }>) => {
+  const handleReconnectEdge = useCallback(
+    (oldSourceId: string, oldTargetId: string, newSourceId: string, newTargetId: string) => {
       if (!canEditNow()) return
-      const runningIds = new Set(Object.keys(byNode))
+      controller.enqueue(
+        [
+          { op: 'delete_edge', source_id: oldSourceId, target_id: oldTargetId },
+          { op: 'add_edge', source_id: newSourceId, target_id: newTargetId },
+        ],
+        { label: '改接连线' },
+      )
+      message.success('已改接连线')
+    },
+    [canEditNow, controller, message],
+  )
+
+  const handleDeleteEdge = useCallback(
+    (sourceId: string, targetId: string) => {
+      if (!canEditNow()) return
+      controller.enqueue({ op: 'delete_edge', source_id: sourceId, target_id: targetId }, { label: '断开连线' })
+    },
+    [canEditNow, controller],
+  )
+
+  const handleDisconnectNodeEdges = useCallback(
+    (nodeId: string, direction: 'in' | 'out' | 'all') => {
+      if (!canEditNow()) return
+      const cur = controller.getSnapshot().localCanvas
+      const ops: CanvasOp[] = []
+      for (const e of cur.edges) {
+        const matchIn = (direction === 'in' || direction === 'all') && e.target_id === nodeId
+        const matchOut = (direction === 'out' || direction === 'all') && e.source_id === nodeId
+        if (matchIn || matchOut) {
+          ops.push({ op: 'delete_edge', source_id: e.source_id, target_id: e.target_id })
+        }
+      }
+      if (ops.length > 0) {
+        controller.enqueue(ops, { label: '断开连线' })
+        message.success(`已断开 ${ops.length} 条连线`)
+      }
+    },
+    [canEditNow, controller, message],
+  )
+
+  const handleDeleteElements = useCallback(
+    (
+      nodeIds: string[],
+      edges: Array<{ source_id: string; target_id: string }>,
+      groupIds: string[] = [],
+    ) => {
+      if (!canEditNow()) return
+      const runningIds = getRunningNodeIdSet()
       const ops: CanvasOp[] = []
       const blocked: string[] = []
       for (const id of nodeIds) {
@@ -264,17 +449,28 @@ function CanvasWorkspace({
         if (nodeIds.includes(edge.source_id) || nodeIds.includes(edge.target_id)) continue
         ops.push({ op: 'delete_edge', source_id: edge.source_id, target_id: edge.target_id })
       }
+      for (const gid of groupIds) {
+        ops.push({ op: 'delete_group', id: gid })
+      }
       if (blocked.length > 0) {
-        setFeedback({ type: 'warning', text: '正在生成的节点无法删除，请先取消生成。' })
+        message.warning('正在生成的节点无法删除，请先取消生成。')
       }
       if (ops.length > 0) {
-        controller.enqueue(ops)
+        controller.enqueue(ops, { label: nodeIds.length > 0 ? '删除节点' : groupIds.length > 0 ? '解除分组' : '断开连线' })
         if (selectedNodeId && nodeIds.includes(selectedNodeId) && !blocked.includes(selectedNodeId)) {
           setSelectedNodeId(null)
+          setInspectorOpen(false)
         }
+        setSelectedNodeIds((prev) => {
+          const next = new Set(prev)
+          for (const id of nodeIds) {
+            if (!blocked.includes(id)) next.delete(id)
+          }
+          return next
+        })
       }
     },
-    [canEditNow, byNode, selectedNodeId, controller],
+    [canEditNow, getRunningNodeIdSet, selectedNodeId, controller, message],
   )
 
   const handleViewportCommit = useCallback(
@@ -291,7 +487,10 @@ function CanvasWorkspace({
   const handleTextChange = useCallback(
     (nodeId: string, text: string) => {
       if (!canEditNow()) return
-      controller.enqueue({ op: 'update_node', id: nodeId, text })
+      controller.enqueue(
+        { op: 'update_node', id: nodeId, text },
+        { label: '编辑文本', mergeKey: `text:${nodeId}` },
+      )
     },
     [canEditNow, controller],
   )
@@ -299,62 +498,517 @@ function CanvasWorkspace({
   const handleSettingsChange = useCallback(
     (nodeId: string, settings: CanvasNodeSettings) => {
       if (!canEditNow()) return
-      controller.enqueue({ op: 'update_node', id: nodeId, settings })
+      controller.enqueue({ op: 'update_node', id: nodeId, settings }, { label: '修改节点参数' })
     },
     [canEditNow, controller],
+  )
+
+  const handleResizeNode = useCallback(
+    (nodeId: string, width: number, height: number) => {
+      if (!canEditNow()) return
+      controller.enqueue({ op: 'update_node', id: nodeId, width, height }, { label: '调整节点尺寸' })
+    },
+    [canEditNow, controller],
+  )
+
+  // 分组框操作
+  const handleGroupSelected = useCallback(
+    (nodeIds: string[]) => {
+      if (!canEditNow() || nodeIds.length === 0) return
+      const cur = controller.getSnapshot().localCanvas
+      if ((cur.groups ?? []).length >= MAX_GROUPS_PER_CANVAS) {
+        message.warning(`单块画布最多包含 ${MAX_GROUPS_PER_CANVAS} 个分组框`)
+        return
+      }
+      const members = cur.nodes.filter((n) => nodeIds.includes(n.id))
+      if (members.length === 0) return
+      const bounds = computeGroupBounds(members, graphHandleRef.current?.getMeasuredSizes())
+      const gid = createNodeId()
+      const ops: CanvasOp[] = [
+        {
+          op: 'add_group',
+          id: gid,
+          title: `工作流分组 ${(cur.groups ?? []).length + 1}`,
+          color: 'blue',
+          ...bounds,
+        },
+        ...members.map((m) => ({ op: 'update_node' as const, id: m.id, group_id: gid })),
+      ]
+      controller.enqueue(ops, { label: '打包分组' })
+      message.success(`已将 ${members.length} 个节点打包为分组`)
+    },
+    [canEditNow, controller, message],
+  )
+
+  const handleCreateEmptyGroupAt = useCallback(
+    (pos: { x: number; y: number }) => {
+      if (!canEditNow()) return
+      const cur = controller.getSnapshot().localCanvas
+      if ((cur.groups ?? []).length >= MAX_GROUPS_PER_CANVAS) {
+        message.warning(`单块画布最多包含 ${MAX_GROUPS_PER_CANVAS} 个分组框`)
+        return
+      }
+      const gid = createNodeId()
+      controller.enqueue(
+        {
+          op: 'add_group',
+          id: gid,
+          title: `新建分组 ${(cur.groups ?? []).length + 1}`,
+          color: 'default',
+          x: pos.x,
+          y: pos.y,
+          width: 440,
+          height: 300,
+        },
+        { label: '新建分组框' },
+      )
+    },
+    [canEditNow, controller, message],
+  )
+
+  const handleUpdateGroup = useCallback(
+    (
+      groupId: string,
+      patch: { title?: string; color?: GroupColor; x?: number; y?: number; width?: number; height?: number },
+    ) => {
+      if (!canEditNow()) return
+      controller.enqueue({ op: 'update_group', id: groupId, ...patch }, { label: '更新分组' })
+    },
+    [canEditNow, controller],
+  )
+
+  const handleAssignNodeGroup = useCallback(
+    (nodeId: string, groupId: string | null) => {
+      if (!canEditNow()) return
+      controller.enqueue(
+        { op: 'update_node', id: nodeId, group_id: groupId },
+        { label: groupId ? '加入分组' : '移出分组' },
+      )
+    },
+    [canEditNow, controller],
+  )
+
+  const handleUngroup = useCallback(
+    (groupId: string) => {
+      if (!canEditNow()) return
+      controller.enqueue({ op: 'delete_group', id: groupId }, { label: '解除分组' })
+      message.info('已解除分组，内部节点已保留')
+    },
+    [canEditNow, controller, message],
+  )
+
+  const handleDeleteGroupWithMembers = useCallback(
+    (groupId: string) => {
+      if (!canEditNow()) return
+      const cur = controller.getSnapshot().localCanvas
+      const memberIds = cur.nodes.filter((n) => n.group_id === groupId).map((n) => n.id)
+      const running = getRunningNodeIdSet()
+      if (memberIds.some((id) => running.has(id))) {
+        message.warning('分组内有正在生成的节点，请先取消生成后再删除')
+        return
+      }
+      const ops: CanvasOp[] = [
+        ...memberIds.map((id) => ({ op: 'delete_node' as const, id })),
+        { op: 'delete_group', id: groupId },
+      ]
+      controller.enqueue(ops, { label: '删除分组及成员' })
+      if (selectedNodeId && memberIds.includes(selectedNodeId)) {
+        setSelectedNodeId(null)
+        setInspectorOpen(false)
+      }
+    },
+    [canEditNow, controller, getRunningNodeIdSet, selectedNodeId, message],
+  )
+
+  // 自动排版与多选对齐
+  const handleAutoLayout = useCallback(() => {
+    if (!canEditNow()) return
+    const cur = controller.getSnapshot().localCanvas
+    const { nodeMoves, groupMoves } = computeAutoLayout(
+      cur.nodes,
+      cur.edges,
+      cur.groups ?? [],
+      graphHandleRef.current?.getMeasuredSizes(),
+    )
+    const ops: CanvasOp[] = [
+      ...nodeMoves.map((m) => ({ op: 'update_node' as const, id: m.id, x: m.x, y: m.y })),
+      ...groupMoves.map((g) => ({
+        op: 'update_group' as const,
+        id: g.id,
+        x: g.x,
+        y: g.y,
+        width: g.width,
+        height: g.height,
+      })),
+    ]
+    if (ops.length === 0) {
+      message.info('当前布局已整齐')
+      return
+    }
+    controller.enqueue(ops, { label: '自动整理布局' })
+    message.success('已按上下游依赖自动整理布局')
+    setTimeout(() => graphHandleRef.current?.fitView(), 80)
+  }, [canEditNow, controller, message])
+
+  const handleAlignSelected = useCallback(
+    (mode: AlignMode) => {
+      if (!canEditNow() || selectedNodeIds.size < 2) return
+      const cur = controller.getSnapshot().localCanvas
+      const moves = computeAlignment(cur.nodes, selectedNodeIds, mode, graphHandleRef.current?.getMeasuredSizes())
+      if (moves.length === 0) return
+      controller.enqueue(
+        moves.map((m) => ({ op: 'update_node' as const, id: m.id, x: m.x, y: m.y })),
+        { label: '对齐节点' },
+      )
+    },
+    [canEditNow, selectedNodeIds, controller],
+  )
+
+  // 子图复制 / 粘贴
+  const handleCopySelected = useCallback(
+    (fallbackNodeId?: string, fallbackGroupId?: string) => {
+      const cur = controller.getSnapshot().localCanvas
+      const nodeIds =
+        fallbackGroupId
+          ? new Set<string>()
+          : selectedNodeIds.size > 0
+            ? selectedNodeIds
+            : fallbackNodeId
+              ? new Set([fallbackNodeId])
+              : new Set<string>()
+      const groupIds = fallbackGroupId ? new Set([fallbackGroupId]) : new Set<string>()
+      const clip = buildSubgraphClipboard(cur.nodes, cur.edges, cur.groups ?? [], nodeIds, groupIds)
+      if (!clip) {
+        message.info('请先选中要复制的节点或分组')
+        return
+      }
+      setClipboard(clip)
+      pasteOffsetStepRef.current = 0
+      message.success(
+        `已复制 ${clip.nodes.length} 个节点${clip.edges.length > 0 ? `（含 ${clip.edges.length} 条连线）` : ''}`,
+      )
+    },
+    [controller, selectedNodeIds, message],
+  )
+
+  const handlePasteAt = useCallback(
+    (anchorPos?: { x: number; y: number }) => {
+      if (!canEditNow() || !clipboard) return
+      const cur = controller.getSnapshot().localCanvas
+      pasteOffsetStepRef.current += 1
+      const center = graphHandleRef.current?.getViewportCenter() ?? { x: 160, y: 120 }
+      const targetPos = anchorPos ?? {
+        x: center.x - 120 + pasteOffsetStepRef.current * 28,
+        y: center.y - 80 + pasteOffsetStepRef.current * 28,
+      }
+      const res = buildPasteClipboardOps(clipboard, targetPos, cur.nodes.length, (cur.groups ?? []).length)
+      if (res.ops.length === 0) {
+        message.warning(`画布节点数已达上限（${MAX_NODES_PER_CANVAS} 个）`)
+        return
+      }
+      controller.enqueue(res.ops, { label: '粘贴节点' })
+      graphHandleRef.current?.selectNodeIds(res.createdNodeIds)
+      if (res.truncatedNodes > 0) {
+        message.warning(`已粘贴 ${res.createdNodeIds.length} 个节点（因达到上限略过 ${res.truncatedNodes} 个）`)
+      } else {
+        message.success(`已粘贴 ${res.createdNodeIds.length} 个节点`)
+      }
+    },
+    [canEditNow, clipboard, controller, message],
+  )
+
+  // 工作流模板保存与插入
+  const handleSaveSelectionAsWorkflow = useCallback(
+    (nodeIds: string[], groupIds: string[] = []) => {
+      if (!canEditNow()) return
+      const cur = controller.getSnapshot().localCanvas
+      const extracted = extractWorkflowGraph(
+        cur.nodes,
+        cur.edges,
+        cur.groups ?? [],
+        new Set(nodeIds),
+        new Set(groupIds),
+      )
+      if (!extracted) {
+        message.info('请先选中至少一个节点或非空分组')
+        return
+      }
+      const groupTitle =
+        groupIds.length === 1 ? (cur.groups ?? []).find((g) => g.id === groupIds[0])?.title : undefined
+      setSaveWfDraft({
+        graph: extracted.graph,
+        convertedRefCount: extracted.convertedRefCount,
+        defaultName: groupTitle || `${canvasName} 工作流`,
+      })
+    },
+    [canEditNow, controller, canvasName, message],
+  )
+
+  const handleSaveWorkflowSubmit = useCallback(
+    async (values: { name: string; description: string }) => {
+      if (!saveWfDraft || !canEditNow() || saveWfBusy) return
+      setSaveWfBusy(true)
+      try {
+        await canvasApi.createWorkflow({
+          name: values.name,
+          description: values.description,
+          graph: saveWfDraft.graph,
+        })
+        setSaveWfDraft(null)
+        workflowsLoader.reload()
+        setSidebarOpen(true)
+        setSidebarTab('workflows')
+        message.success(`已保存工作流模板「${values.name}」，可跨剧随时调用`)
+      } catch (err) {
+        message.error(errorMessage(err))
+      } finally {
+        setSaveWfBusy(false)
+      }
+    },
+    [saveWfDraft, canEditNow, saveWfBusy, workflowsLoader, message],
+  )
+
+  const handleInsertWorkflow = useCallback(
+    (graph: CanvasWorkflowGraph, name: string, anchorPos?: { x: number; y: number }) => {
+      if (!canEditNow()) return
+      const cur = controller.getSnapshot().localCanvas
+      const center = graphHandleRef.current?.getViewportCenter() ?? { x: 140, y: 120 }
+      const targetPos = anchorPos ?? { x: Math.round(center.x - 180), y: Math.round(center.y - 120) }
+      const res = buildWorkflowInsertOps(graph, targetPos, cur.nodes.length, (cur.groups ?? []).length)
+      if (res.ops.length === 0) {
+        message.warning(`画布节点数已达上限（${MAX_NODES_PER_CANVAS} 个）`)
+        return
+      }
+      controller.enqueue(res.ops, { label: `插入工作流「${name}」` })
+      graphHandleRef.current?.selectNodeIds(res.createdNodeIds)
+      message.success(`已插入工作流「${name}」（${res.createdNodeIds.length} 节点）`)
+    },
+    [canEditNow, controller, message],
+  )
+
+  const handleDropWorkflow = useCallback(
+    (payload: DragWorkflowPayload, pos: { x: number; y: number }) => {
+      if (payload.kind === 'preset') {
+        const preset = BUILTIN_WORKFLOW_PRESETS.find((p) => p.id === payload.id)
+        if (preset) handleInsertWorkflow(preset.graph, preset.name, pos)
+        return
+      }
+      const custom = (workflowsLoader.data ?? []).find((w) => w.id === payload.id)
+      if (custom) handleInsertWorkflow(custom.graph, custom.name, pos)
+    },
+    [workflowsLoader.data, handleInsertWorkflow],
+  )
+
+  const handleRenameWorkflow = useCallback(
+    async (workflowId: number, name: string, description: string) => {
+      try {
+        await canvasApi.updateWorkflow(workflowId, { name, description })
+        workflowsLoader.reload()
+        message.success('已更新工作流模板')
+      } catch (err) {
+        message.error(errorMessage(err))
+        throw err
+      }
+    },
+    [workflowsLoader, message],
+  )
+
+  const handleDeleteWorkflow = useCallback(
+    async (workflowId: number) => {
+      try {
+        await canvasApi.deleteWorkflow(workflowId)
+        workflowsLoader.reload()
+        message.success('已删除工作流模板')
+      } catch (err) {
+        message.error(errorMessage(err))
+      }
+    },
+    [workflowsLoader, message],
   )
 
   const ensureSavedBeforeNodeAction = useCallback(async (): Promise<boolean> => {
     const snap = controller.getSnapshot()
     if (snap.conflict) {
-      setFeedback({ type: 'warning', text: '请先处理顶部画布冲突后再执行节点操作。' })
+      message.warning('请先处理顶部画布冲突后再执行节点操作。')
       return false
     }
     if (snap.pendingOps.length > 0) {
       const ok = await controller.flush()
       if (!ok) {
-        setFeedback({ type: 'error', text: '保存画布改动失败，无法执行操作，请重试。' })
+        message.error('保存画布改动失败，无法执行操作，请重试。')
         return false
       }
     }
     return true
-  }, [controller])
+  }, [controller, message])
 
-  const handleRunNode = useCallback(
-    async (nodeId: string) => {
-      if (!canEditNow() || !canUseAINow()) return
+  const executeNodeRun = useCallback(
+    async (nodeId: string, waitForCompletion = false) => {
+      if (!canEditNow() || !canUseAINow()) return 'detached' as const
       const ready = await ensureSavedBeforeNodeAction()
-      if (!ready) return
+      if (!ready) return 'failed' as const
       const latestNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nodeId)
-      if (!latestNode || latestNode.ref_type != null) return
+      if (!latestNode || latestNode.ref_type != null) return 'detached' as const
       const chosenId = latestNode.settings.ai_config_id ?? null
       const seen = aiConfigs.find(
         (cfg) =>
           (chosenId != null && cfg.id === chosenId) ||
           (chosenId == null && cfg.model_type === latestNode.type && cfg.is_default),
       )
-      await startNodeRun(nodeId, () =>
-        canvasApi.runNode(
-          cid,
-          nodeId,
-          {
-            ai_config_id: chosenId ?? undefined,
-            expected_config_instance_key: seen?.instance_key ?? undefined,
-          },
-          canEditNow,
-        ),
+      return startNodeRun(
+        nodeId,
+        () =>
+          canvasApi.runNode(
+            cid,
+            nodeId,
+            {
+              ai_config_id: chosenId ?? undefined,
+              expected_config_instance_key: seen?.instance_key ?? undefined,
+            },
+            canEditNow,
+          ),
+        waitForCompletion,
       )
     },
     [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, aiConfigs, startNodeRun, cid, controller],
   )
 
+  const handleRunNode = useCallback(
+    async (nodeId: string) => {
+      await executeNodeRun(nodeId, false)
+    },
+    [executeNodeRun],
+  )
+
   const handleCancelNode = useCallback(
     (nodeId: string) => {
-      const state = byNode[nodeId]
+      const state = byNodeRef.current[nodeId]
       if (state) void cancelTask(state.task)
     },
-    [byNode, cancelTask],
+    [cancelTask],
   )
+
+  // 整组 / 多选拓扑分层运行
+  const runNodesTopologically = useCallback(
+    async (runKey: string, targetIds: ReadonlySet<string>, label: string) => {
+      if (!canEditNow() || !canUseAINow()) return
+      if (groupRunsRef.current[runKey]) {
+        message.info(`${label}正在运行中`)
+        return
+      }
+      const ready = await ensureSavedBeforeNodeAction()
+      if (!ready) return
+      const cur = controller.getSnapshot().localCanvas
+      const levels = computeTopologicalLevels(targetIds, cur.nodes, cur.edges)
+      if (levels.length === 0) {
+        message.info('没有可运行的普通节点（引用节点无需生成）')
+        return
+      }
+
+      const runState = { aborted: false, activeNodeIds: new Set<string>() }
+      groupRunsRef.current[runKey] = runState
+      const failedIds = new Set<string>()
+      let succeededCount = 0
+      let skippedCount = 0
+
+      // 计算下游可达传播表，用于在某节点失败时仅跳过其依赖下游
+      const edges = cur.edges
+      const hasFailedAncestor = (nid: string) => {
+        const visited = new Set<string>()
+        const queue = [nid]
+        while (queue.length > 0) {
+          const id = queue.shift()!
+          for (const e of edges) {
+            if (e.target_id !== id) continue
+            if (failedIds.has(e.source_id)) return true
+            if (!visited.has(e.source_id)) {
+              visited.add(e.source_id)
+              queue.push(e.source_id)
+            }
+          }
+        }
+        return false
+      }
+
+      message.info(`开始运行${label}（共 ${levels.length} 层）`)
+      try {
+        for (let idx = 0; idx < levels.length; idx += 1) {
+          if (runState.aborted) break
+          setGroupRunProgress((prev) => ({ ...prev, [runKey]: `第 ${idx + 1}/${levels.length} 层` }))
+          const wave = levels[idx]
+          const runnable: string[] = []
+          for (const nid of wave) {
+            if (hasFailedAncestor(nid)) {
+              failedIds.add(nid)
+              skippedCount += 1
+            } else {
+              runnable.push(nid)
+            }
+          }
+          if (runnable.length === 0) continue
+          for (const nid of runnable) runState.activeNodeIds.add(nid)
+          const results = await Promise.all(
+            runnable.map(async (nid) => {
+              const status = await executeNodeRun(nid, true)
+              runState.activeNodeIds.delete(nid)
+              return { nid, status }
+            }),
+          )
+          for (const item of results) {
+            if (item.status === 'done') succeededCount += 1
+            else failedIds.add(item.nid)
+          }
+          await refreshFromServerAsync()
+        }
+      } finally {
+        delete groupRunsRef.current[runKey]
+        setGroupRunProgress((prev) => {
+          const next = { ...prev }
+          delete next[runKey]
+          return next
+        })
+      }
+
+      if (runState.aborted) {
+        message.info(`已停止${label}（已完成 ${succeededCount} 个节点）`)
+      } else if (failedIds.size > 0) {
+        message.warning(
+          `${label}结束：成功 ${succeededCount} 个，失败或跳过 ${failedIds.size} 个（含跳过下游 ${skippedCount} 个）`,
+        )
+      } else {
+        message.success(`${label}全部完成（共 ${succeededCount} 个节点）`)
+      }
+    },
+    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, controller, executeNodeRun, refreshFromServerAsync, message],
+  )
+
+  const handleRunGroup = useCallback(
+    (groupId: string) => {
+      const cur = controller.getSnapshot().localCanvas
+      const group = (cur.groups ?? []).find((g) => g.id === groupId)
+      const members = new Set(cur.nodes.filter((n) => n.group_id === groupId).map((n) => n.id))
+      void runNodesTopologically(groupId, members, `分组「${group?.title ?? '未命名'}」`)
+    },
+    [controller, runNodesTopologically],
+  )
+
+  const handleStopGroupRun = useCallback(
+    (groupId: string) => {
+      const runState = groupRunsRef.current[groupId]
+      if (!runState) return
+      runState.aborted = true
+      for (const nid of runState.activeNodeIds) {
+        const taskState = byNodeRef.current[nid]
+        if (taskState) void cancelTask(taskState.task)
+      }
+      message.info('正在停止整组运行…')
+    },
+    [cancelTask, message],
+  )
+
+  const handleBatchRunSelected = useCallback(() => {
+    void runNodesTopologically('__selection__', selectedNodeIds, '所选节点')
+  }, [runNodesTopologically, selectedNodeIds])
 
   const handleTriggerUpload = useCallback(
     (nodeId: string) => {
@@ -380,12 +1034,62 @@ function CanvasWorkspace({
     if (!ready) return
     try {
       await canvasApi.uploadMedia(cid, nodeId, file, canEditNow)
-      setFeedback({ type: 'success', text: '文件已上传并设为当前展示结果' })
+      message.success('文件已上传并设为当前展示结果')
       refreshFromServer()
     } catch (e) {
-      setFeedback({ type: 'error', text: errorMessage(e) })
+      message.error(errorMessage(e))
     }
   }
+
+  // 本地图片/视频直接拖入画布创建节点并上传
+  const handleDropLocalFiles = useCallback(
+    async (files: File[], position: { x: number; y: number }) => {
+      if (!canEditNow() || files.length === 0) return
+      const cur = controller.getSnapshot().localCanvas
+      const capacity = Math.max(0, MAX_NODES_PER_CANVAS - cur.nodes.length)
+      if (capacity === 0) {
+        message.warning(`画布节点数已达上限（${MAX_NODES_PER_CANVAS} 个）`)
+        return
+      }
+      const picked = files.slice(0, capacity)
+      const created: Array<{ id: string; file: File }> = []
+      const ops: CanvasOp[] = []
+      picked.forEach((file, idx) => {
+        const type: NodeType = file.type.startsWith('video/') ? 'video' : 'image'
+        const id = createNodeId()
+        created.push({ id, file })
+        ops.push({
+          op: 'add_node',
+          id,
+          type,
+          x: Math.round(position.x + idx * 44),
+          y: Math.round(position.y + idx * 36),
+          text: '',
+          settings: {},
+        })
+      })
+      controller.enqueue(ops, { label: '拖入本地媒体', immediate: true })
+      const saved = await controller.flush()
+      if (!saved) {
+        message.error('保存新节点失败，无法上传本地文件')
+        return
+      }
+      let okCount = 0
+      for (const item of created) {
+        try {
+          await canvasApi.uploadMedia(cid, item.id, item.file, canEditNow)
+          okCount += 1
+        } catch (err) {
+          message.error(`${item.file.name} 上传失败：${errorMessage(err)}`)
+        }
+      }
+      if (okCount > 0) {
+        message.success(`已上传 ${okCount} 个本地媒体文件到画布`)
+        refreshFromServer()
+      }
+    },
+    [canEditNow, controller, cid, refreshFromServer, message],
+  )
 
   const handleDuplicateNode = useCallback(
     async (nodeId: string) => {
@@ -394,18 +1098,18 @@ function CanvasWorkspace({
       if (!ready) return
       try {
         const updated = await canvasApi.duplicateNode(cid, nodeId, {}, canEditNow)
-        controller.acceptServerCanvas(updated)
-        setFeedback({ type: 'success', text: '已复制节点' })
+        controller.acceptServerCanvas({ ...updated, groups: updated.groups ?? [] })
+        message.success('已创建节点副本（含独立媒体）')
       } catch (e) {
-        setFeedback({ type: 'error', text: errorMessage(e) })
+        message.error(errorMessage(e))
       }
     },
-    [canEditNow, ensureSavedBeforeNodeAction, cid, controller],
+    [canEditNow, ensureSavedBeforeNodeAction, cid, controller, message],
   )
 
   const handleDeleteSingleNode = useCallback(
     (nodeId: string) => {
-      handleDeleteElements([nodeId], [])
+      handleDeleteElements([nodeId], [], [])
     },
     [handleDeleteElements],
   )
@@ -415,7 +1119,7 @@ function CanvasWorkspace({
       if (!canEditNow()) return
       controller.enqueue(
         { op: 'set_current_result', node_id: nodeId, result_id: resultId },
-        { immediate: true },
+        { immediate: true, label: '切换展示结果' },
       )
     },
     [canEditNow, controller],
@@ -428,10 +1132,10 @@ function CanvasWorkspace({
         await canvasApi.deleteResult(resultId)
         refreshFromServer()
       } catch (e) {
-        setFeedback({ type: 'error', text: errorMessage(e) })
+        message.error(errorMessage(e))
       }
     },
-    [canEditNow, refreshFromServer],
+    [canEditNow, refreshFromServer, message],
   )
 
   const handleRenameSubmit = async () => {
@@ -445,11 +1149,150 @@ function CanvasWorkspace({
       setCanvasName(updated.name)
       setRenameOpen(false)
     } catch (e) {
-      setFeedback({ type: 'error', text: errorMessage(e) })
+      message.error(errorMessage(e))
     } finally {
       setRenameBusy(false)
     }
   }
+
+  // 全套对标 LibTV 的快捷键监听
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isEditableElement(event.target)) return
+      if (renameOpen || shortcutsOpen || Boolean(saveWfDraft) || Boolean(promoteTarget) || Boolean(previewTarget)) {
+        return
+      }
+      const mod = event.metaKey || event.ctrlKey
+      const key = event.key.toLowerCase()
+
+      if (mod && key === 'z') {
+        if (!capabilities.canEdit) return
+        event.preventDefault()
+        if (event.shiftKey) handleRedo()
+        else handleUndo()
+        return
+      }
+      if (mod && key === 'y') {
+        if (!capabilities.canEdit) return
+        event.preventDefault()
+        handleRedo()
+        return
+      }
+      if (mod && key === 'c') {
+        if (!capabilities.canEdit) return
+        if (selectedNodeIds.size > 0) {
+          event.preventDefault()
+          handleCopySelected()
+        }
+        return
+      }
+      if (mod && key === 'v') {
+        if (!capabilities.canEdit || !clipboard) return
+        event.preventDefault()
+        handlePasteAt()
+        return
+      }
+      if (mod && key === 'd') {
+        if (!capabilities.canEdit || selectedNodeIds.size === 0) return
+        event.preventDefault()
+        const cur = controller.getSnapshot().localCanvas
+        const clip = buildSubgraphClipboard(cur.nodes, cur.edges, cur.groups ?? [], selectedNodeIds)
+        if (clip) {
+          const picked = cur.nodes.filter((n) => selectedNodeIds.has(n.id))
+          const minX = Math.min(...picked.map((n) => n.x))
+          const minY = Math.min(...picked.map((n) => n.y))
+          const res = buildPasteClipboardOps(
+            clip,
+            { x: Math.round(minX + 48), y: Math.round(minY + 48) },
+            cur.nodes.length,
+            (cur.groups ?? []).length,
+          )
+          if (res.ops.length > 0) {
+            controller.enqueue(res.ops, { label: '快速复制节点' })
+            graphHandleRef.current?.selectNodeIds(res.createdNodeIds)
+          }
+        }
+        return
+      }
+      if (mod && key === 'a') {
+        event.preventDefault()
+        const allIds = controller.getSnapshot().localCanvas.nodes.map((n) => n.id)
+        graphHandleRef.current?.selectNodeIds(allIds)
+        return
+      }
+      if (mod && key === 'g') {
+        if (!capabilities.canEdit) return
+        event.preventDefault()
+        if (event.shiftKey) {
+          // Ctrl/Cmd+Shift+G 解组选中节点所属分组
+          const cur = controller.getSnapshot().localCanvas
+          const targetGroups = new Set<string>()
+          for (const id of selectedNodeIds) {
+            const gid = cur.nodes.find((n) => n.id === id)?.group_id
+            if (gid) targetGroups.add(gid)
+          }
+          if (targetGroups.size > 0) {
+            controller.enqueue(
+              [...targetGroups].map((id) => ({ op: 'delete_group' as const, id })),
+              { label: '解除分组' },
+            )
+            message.info('已解除分组')
+          }
+        } else if (selectedNodeIds.size > 0) {
+          handleGroupSelected([...selectedNodeIds])
+        }
+        return
+      }
+      if (mod) return
+
+      if (key === 'v' && capabilities.canEdit) {
+        setSelectionMode(true)
+      } else if (key === 'h' && capabilities.canEdit) {
+        setSelectionMode(false)
+      } else if (key === 'f') {
+        graphHandleRef.current?.fitView()
+      } else if (key === '0') {
+        graphHandleRef.current?.zoomTo(1)
+      } else if (key === '+' || key === '=') {
+        graphHandleRef.current?.zoomIn()
+      } else if (key === '-') {
+        graphHandleRef.current?.zoomOut()
+      } else if (event.key === '?') {
+        setShortcutsOpen(true)
+      } else if (key === 'escape') {
+        graphHandleRef.current?.clearSelection()
+        setInspectorOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    capabilities.canEdit,
+    renameOpen,
+    shortcutsOpen,
+    saveWfDraft,
+    promoteTarget,
+    previewTarget,
+    selectedNodeIds,
+    clipboard,
+    controller,
+    handleUndo,
+    handleRedo,
+    handleCopySelected,
+    handlePasteAt,
+    handleGroupSelected,
+    message,
+  ])
+
+  const canConnectFrom = useCallback(
+    (fromNodeId: string, candidateNodeId: string, fromHandleType: 'source' | 'target') => {
+      const cur = controller.getSnapshot().localCanvas
+      const sourceId = fromHandleType === 'source' ? fromNodeId : candidateNodeId
+      const targetId = fromHandleType === 'source' ? candidateNodeId : fromNodeId
+      return validateConnection(cur.nodes, cur.edges, sourceId, targetId).ok
+    },
+    [controller],
+  )
 
   const nodeActions = useMemo<CanvasNodeActions>(
     () => ({
@@ -457,7 +1300,7 @@ function CanvasWorkspace({
       onTextChange: handleTextChange,
       onRunNode: (nid) => void handleRunNode(nid),
       onCancelNode: handleCancelNode,
-      onOpenHistory: (nid) => setSelectedNodeId(nid),
+      onOpenInspector: handleOpenInspector,
       onOpenPromote: (nid) => {
         const cur = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nid)
         setPromoteTarget({ nodeId: nid, resultId: cur?.current_result_id ?? null })
@@ -465,6 +1308,18 @@ function CanvasWorkspace({
       onTriggerUpload: handleTriggerUpload,
       onDuplicateNode: (nid) => void handleDuplicateNode(nid),
       onDeleteNode: handleDeleteSingleNode,
+      onPreviewImage: (objectId, title) => setPreviewTarget({ objectId, title }),
+      onResizeNode: handleResizeNode,
+      onQuickAddFromPort: (nodeId, handleType, clientX, clientY) => {
+        graphHandleRef.current?.openPortQuickCreate(nodeId, handleType, clientX, clientY)
+      },
+      canConnectFrom,
+      onUpdateGroup: handleUpdateGroup,
+      onRunGroup: handleRunGroup,
+      onStopGroupRun: handleStopGroupRun,
+      onSaveGroupAsWorkflow: (gid) => handleSaveSelectionAsWorkflow([], [gid]),
+      onUngroup: handleUngroup,
+      onDeleteGroupWithMembers: handleDeleteGroupWithMembers,
     }),
     [
       capabilities,
@@ -472,15 +1327,25 @@ function CanvasWorkspace({
       handleTextChange,
       handleRunNode,
       handleCancelNode,
+      handleOpenInspector,
       handleTriggerUpload,
       handleDuplicateNode,
       handleDeleteSingleNode,
+      handleResizeNode,
+      canConnectFrom,
+      handleUpdateGroup,
+      handleRunGroup,
+      handleStopGroupRun,
+      handleSaveSelectionAsWorkflow,
+      handleUngroup,
+      handleDeleteGroupWithMembers,
     ],
   )
 
   const saveMeta = SAVE_STATUS_META[snapshot.saveStatus]
   const promoteNode = promoteTarget ? canvas.nodes.find((n) => n.id === promoteTarget.nodeId) ?? null : null
   const conflict = snapshot.conflict
+  const showInspector = inspectorOpen && Boolean(selectedNode)
 
   return (
     <div className="drama-canvas-page">
@@ -521,6 +1386,7 @@ function CanvasWorkspace({
           </Tag>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {canvas.nodes.length}/{MAX_NODES_PER_CANVAS} 节点
+            {(canvas.groups ?? []).length > 0 ? ` · ${(canvas.groups ?? []).length} 分组` : ''}
           </Typography.Text>
         </div>
 
@@ -536,24 +1402,33 @@ function CanvasWorkspace({
               <Button size="small" icon={<VideoCameraOutlined />} onClick={() => addNodeAt('video')}>
                 + 视频
               </Button>
-              <Tooltip title="撤销未提交操作（Ctrl/Cmd+Z）">
+              <Tooltip title={snapshot.undoLabel ? `撤销：${snapshot.undoLabel}（Ctrl/Cmd+Z）` : '撤销（Ctrl/Cmd+Z）'}>
                 <Button
                   size="small"
                   icon={<UndoOutlined />}
                   disabled={!snapshot.canUndo}
-                  onClick={() => controller.undo()}
+                  onClick={handleUndo}
                 >
                   撤销
                 </Button>
               </Tooltip>
-              <Tooltip title={selectionMode ? '当前：框选模式（点击切回平移）' : '切换到框选多选模式'}>
+              <Tooltip title={snapshot.redoLabel ? `重做：${snapshot.redoLabel}（Ctrl/Cmd+Shift+Z）` : '重做（Ctrl/Cmd+Shift+Z）'}>
                 <Button
                   size="small"
-                  type={selectionMode ? 'primary' : 'default'}
-                  icon={<BorderOutlined />}
-                  onClick={() => setSelectionMode((v) => !v)}
+                  icon={<RedoOutlined />}
+                  disabled={!snapshot.canRedo}
+                  aria-label="重做"
+                  onClick={handleRedo}
+                />
+              </Tooltip>
+              <Tooltip title="按上下游连线从左到右自动整理画布">
+                <Button
+                  size="small"
+                  icon={<PartitionOutlined />}
+                  disabled={canvas.nodes.length === 0}
+                  onClick={handleAutoLayout}
                 >
-                  {selectionMode ? '框选中' : '框选'}
+                  自动排版
                 </Button>
               </Tooltip>
               {(snapshot.saveStatus === 'dirty' || snapshot.saveStatus === 'error') && (
@@ -575,18 +1450,13 @@ function CanvasWorkspace({
             icon={<AppstoreOutlined />}
             onClick={() => setSidebarOpen((open) => !open)}
           >
-            素材侧栏
+            素材与模板
           </Button>
         </div>
       </div>
 
-      {/* 状态/错误/冲突/未映射任务提示区 */}
-      {(conflict ||
-        snapshot.error ||
-        snapshot.notice ||
-        tasks.taskError ||
-        feedback ||
-        tasks.unmappedTasks.length > 0) && (
+      {/* 仅保留持久关键横幅：版本冲突 / 保存错误 / 未映射后台任务，普通反馈改用轻提示不抖动画布 */}
+      {(conflict || snapshot.error || snapshot.notice || tasks.taskError || tasks.unmappedTasks.length > 0) && (
         <div className="drama-canvas-banners">
           {conflict && (
             <Alert
@@ -629,17 +1499,10 @@ function CanvasWorkspace({
                         重放可合并改动（{conflict.replay.validOps.length} 项）
                       </Button>
                     )}
-                    <Button
-                      size="small"
-                      onClick={() => controller.resolveReloadServer()}
-                    >
+                    <Button size="small" onClick={() => controller.resolveReloadServer()}>
                       重新载入服务端版本
                     </Button>
-                    <Button
-                      size="small"
-                      danger
-                      onClick={() => void controller.resolveOverwriteWithLocal()}
-                    >
+                    <Button size="small" danger onClick={() => void controller.resolveOverwriteWithLocal()}>
                       保留我的版本并覆盖
                     </Button>
                   </Space>
@@ -671,15 +1534,6 @@ function CanvasWorkspace({
           {tasks.taskError && (
             <Alert type="error" showIcon closable message={tasks.taskError} onClose={tasks.clearError} />
           )}
-          {feedback && (
-            <Alert
-              type={feedback.type}
-              showIcon
-              closable
-              message={feedback.text}
-              onClose={() => setFeedback(null)}
-            />
-          )}
           {tasks.unmappedTasks.map((item) => (
             <Alert
               key={item.key}
@@ -698,17 +1552,26 @@ function CanvasWorkspace({
         </div>
       )}
 
-      {/* 主工作区：左侧素材侧栏 + 中央 React Flow + 右侧节点详情 */}
+      {/* 主工作区：左侧素材/模板侧栏 + 中央 React Flow + 按需展开的右侧节点详情 */}
       <div className="drama-canvas-workspace">
         {!isCompact && sidebarOpen && (
           <aside className="drama-canvas-sidebar">
             <CanvasSourcesPanel
+              activeTab={sidebarTab}
+              onTabChange={setSidebarTab}
               sources={sourcesLoader.data ?? null}
               loading={sourcesLoader.loading}
               error={sourcesLoader.error ?? ''}
+              workflows={workflowsLoader.data ?? []}
+              workflowsLoading={workflowsLoader.loading}
+              workflowsError={workflowsLoader.error ?? ''}
               canEdit={capabilities.canEdit}
               onReload={sourcesLoader.reload}
+              onReloadWorkflows={workflowsLoader.reload}
               onAddRef={(payload) => addNodeAt(payload.type, undefined, { ref_type: payload.ref_type, ref_id: payload.ref_id })}
+              onInsertWorkflow={(graph, name) => handleInsertWorkflow(graph, name)}
+              onRenameWorkflow={handleRenameWorkflow}
+              onDeleteWorkflow={handleDeleteWorkflow}
             />
           </aside>
         )}
@@ -716,22 +1579,52 @@ function CanvasWorkspace({
         <CanvasGraph
           canvas={canvas}
           selectedNodeId={selectedNodeId}
+          selectedNodeIds={selectedNodeIds}
           tasksByNode={byNode}
           submittingNodes={tasks.submittingNodes}
+          groupRunProgress={groupRunProgress}
           actions={nodeActions}
           selectionMode={selectionMode}
-          onSelectNode={setSelectedNodeId}
+          hasClipboard={Boolean(clipboard)}
+          canUndo={snapshot.canUndo}
+          canRedo={snapshot.canRedo}
+          graphHandleRef={graphHandleRef}
+          onSelectionChange={handleSelectionChange}
+          onToggleSelectionMode={setSelectionMode}
           onCommitPositions={handleCommitPositions}
           onConnectEdge={handleConnectEdge}
-          onInvalidConnect={(reason) => setFeedback({ type: 'warning', text: reason })}
+          onReconnectEdge={handleReconnectEdge}
+          onInvalidConnect={(reason) => message.warning(reason)}
           onDeleteElements={handleDeleteElements}
+          onDeleteEdge={handleDeleteEdge}
+          onDisconnectNodeEdges={handleDisconnectNodeEdges}
           onViewportCommit={handleViewportCommit}
           onDropRef={(payload, position) =>
             addNodeAt(payload.type, position, { ref_type: payload.ref_type, ref_id: payload.ref_id })
           }
+          onDropWorkflow={handleDropWorkflow}
+          onDropLocalFiles={(files, pos) => void handleDropLocalFiles(files, pos)}
+          onCreateNodeAt={(type, pos, connectFrom) => addNodeAt(type, pos, undefined, connectFrom)}
+          onCreateEmptyGroupAt={handleCreateEmptyGroupAt}
+          onDeriveFromNode={handleDeriveFromNode}
+          onPasteAt={(pos) => handlePasteAt(pos)}
+          onCopySelected={handleCopySelected}
+          onAutoLayout={handleAutoLayout}
+          onAlignSelected={handleAlignSelected}
+          onGroupSelected={handleGroupSelected}
+          onAssignNodeGroup={handleAssignNodeGroup}
+          onSaveSelectionAsWorkflow={handleSaveSelectionAsWorkflow}
+          onBatchRunSelected={handleBatchRunSelected}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenWorkflowSidebar={() => {
+            setSidebarOpen(true)
+            setSidebarTab('workflows')
+          }}
         />
 
-        {!isCompact && selectedNode && (
+        {!isCompact && showInspector && selectedNode && (
           <aside className="drama-canvas-inspector">
             <NodeDetailsPanel
               key={selectedNode.id}
@@ -745,8 +1638,11 @@ function CanvasWorkspace({
               capabilities={capabilities}
               taskState={byNode[selectedNode.id] ?? null}
               submitting={tasks.submittingNodes.has(selectedNode.id)}
-              onClose={() => setSelectedNodeId(null)}
-              onSelectNode={setSelectedNodeId}
+              onClose={() => setInspectorOpen(false)}
+              onSelectNode={(nid) => {
+                graphHandleRef.current?.focusNode(nid)
+                setInspectorOpen(true)
+              }}
               onTextChange={handleTextChange}
               onSettingsChange={handleSettingsChange}
               onRunNode={(nid) => void handleRunNode(nid)}
@@ -762,36 +1658,48 @@ function CanvasWorkspace({
         )}
       </div>
 
-      {/* 小屏抽屉：素材侧栏与节点详情不挤压画布 */}
+      {/* 小屏抽屉 */}
       {isCompact && (
         <Drawer
           open={sidebarOpen}
           placement="left"
-          title="剧内素材"
+          title="素材与工作流"
           width={300}
           styles={{ body: { padding: 0 } }}
           onClose={() => setSidebarOpen(false)}
         >
           <CanvasSourcesPanel
+            activeTab={sidebarTab}
+            onTabChange={setSidebarTab}
             sources={sourcesLoader.data ?? null}
             loading={sourcesLoader.loading}
             error={sourcesLoader.error ?? ''}
+            workflows={workflowsLoader.data ?? []}
+            workflowsLoading={workflowsLoader.loading}
+            workflowsError={workflowsLoader.error ?? ''}
             canEdit={capabilities.canEdit}
             onReload={sourcesLoader.reload}
+            onReloadWorkflows={workflowsLoader.reload}
             onAddRef={(payload) => {
               addNodeAt(payload.type, undefined, { ref_type: payload.ref_type, ref_id: payload.ref_id })
               setSidebarOpen(false)
             }}
+            onInsertWorkflow={(graph, name) => {
+              handleInsertWorkflow(graph, name)
+              setSidebarOpen(false)
+            }}
+            onRenameWorkflow={handleRenameWorkflow}
+            onDeleteWorkflow={handleDeleteWorkflow}
           />
         </Drawer>
       )}
-      {isCompact && selectedNode && (
+      {isCompact && showInspector && selectedNode && (
         <Drawer
           open
           placement="right"
-          title="节点详情"
+          title="节点详情与历史"
           width={340}
-          onClose={() => setSelectedNodeId(null)}
+          onClose={() => setInspectorOpen(false)}
         >
           <NodeDetailsPanel
             key={selectedNode.id}
@@ -805,8 +1713,11 @@ function CanvasWorkspace({
             capabilities={capabilities}
             taskState={byNode[selectedNode.id] ?? null}
             submitting={tasks.submittingNodes.has(selectedNode.id)}
-            onClose={() => setSelectedNodeId(null)}
-            onSelectNode={setSelectedNodeId}
+            onClose={() => setInspectorOpen(false)}
+            onSelectNode={(nid) => {
+              graphHandleRef.current?.focusNode(nid)
+              setInspectorOpen(true)
+            }}
             onTextChange={handleTextChange}
             onSettingsChange={handleSettingsChange}
             onRunNode={(nid) => void handleRunNode(nid)}
@@ -855,9 +1766,24 @@ function CanvasWorkspace({
           resultId={promoteTarget?.resultId ?? null}
           sources={sourcesLoader.data ?? null}
           onClose={() => setPromoteTarget(null)}
-          onPromoted={(msg) => setFeedback({ type: 'success', text: msg })}
+          onPromoted={(msg) => message.success(msg)}
         />
       )}
+
+      {/* 图片高清灯箱 */}
+      <ImageLightboxModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
+
+      {/* 快捷键指南 */}
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      {/* 保存个人工作流模板弹窗 */}
+      <SaveWorkflowModal
+        open={Boolean(saveWfDraft)}
+        draft={saveWfDraft}
+        saving={saveWfBusy}
+        onClose={() => setSaveWfDraft(null)}
+        onSubmit={handleSaveWorkflowSubmit}
+      />
     </div>
   )
 }

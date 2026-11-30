@@ -9,6 +9,8 @@ import type {
   CanvasResult,
   CanvasSources,
   CanvasSummary,
+  CanvasWorkflow,
+  CanvasWorkflowGraph,
   RefType,
 } from './types'
 
@@ -105,5 +107,24 @@ export const canvasApi = {
       method: 'POST',
       body: body ?? {},
       isCurrent,
+    }),
+
+  listWorkflows: () => api.get<CanvasWorkflow[]>(`${BASE}/canvas-workflows`),
+
+  createWorkflow: (body: { name: string; description?: string; graph: CanvasWorkflowGraph }) =>
+    dramaWrite<CanvasWorkflow>(`${BASE}/canvas-workflows`, {
+      method: 'POST',
+      body,
+    }),
+
+  updateWorkflow: (workflowId: number, body: { name?: string; description?: string }) =>
+    dramaWrite<CanvasWorkflow>(`${BASE}/canvas-workflows/${workflowId}`, {
+      method: 'PATCH',
+      body,
+    }),
+
+  deleteWorkflow: (workflowId: number) =>
+    dramaWrite<void>(`${BASE}/canvas-workflows/${workflowId}`, {
+      method: 'DELETE',
     }),
 }

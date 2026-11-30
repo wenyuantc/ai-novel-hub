@@ -117,143 +117,153 @@ export function useCanvasTasks({
     }
   }, [resetAll])
 
-  const followTask = useCallback(async (initial: Task, mappedNodeId: string | null) => {
-    if (!hasTaskIdentity(initial)) return
-    const key = taskInstanceKey(initial)
-    if (controllersRef.current.has(key)) return
+  const followTask = useCallback(
+    async (
+      initial: Task,
+      mappedNodeId: string | null,
+    ): Promise<'done' | 'failed' | 'cancelled' | 'interrupted' | 'detached'> => {
+      if (!hasTaskIdentity(initial)) return 'detached'
+      const key = taskInstanceKey(initial)
+      if (controllersRef.current.has(key)) return 'detached'
 
-    const gen = generationRef.current
-    const identity = { id: initial.id, task_key: initial.task_key }
-    const controller = new AbortController()
-    const projectId = initial.project_id
-    const projectFailure =
-      typeof projectId === 'number' && Number.isSafeInteger(projectId) && projectId > 0
-        ? captureProjectFailureForRequest(`/projects/${projectId}/tasks`)
-        : null
-    controllersRef.current.set(key, { nodeId: mappedNodeId, controller, projectScope: projectFailure })
+      const gen = generationRef.current
+      const identity = { id: initial.id, task_key: initial.task_key }
+      const controller = new AbortController()
+      const projectId = initial.project_id
+      const projectFailure =
+        typeof projectId === 'number' && Number.isSafeInteger(projectId) && projectId > 0
+          ? captureProjectFailureForRequest(`/projects/${projectId}/tasks`)
+          : null
+      controllersRef.current.set(key, { nodeId: mappedNodeId, controller, projectScope: projectFailure })
 
-    const isCurrent = () =>
-      gen === generationRef.current &&
-      controllersRef.current.get(key)?.controller === controller &&
-      (!projectFailure || projectFailure.isCurrent())
+      const isCurrent = () =>
+        gen === generationRef.current &&
+        controllersRef.current.get(key)?.controller === controller &&
+        (!projectFailure || projectFailure.isCurrent())
 
-    if (mappedNodeId) {
-      setByNode((prev) => ({
-        ...prev,
-        [mappedNodeId]: applyTaskEventToNodeState(prev[mappedNodeId], mappedNodeId, {
-          type: 'start',
-          task: initial,
-        })!,
-      }))
-    } else {
-      setUnmappedTasks((prev) => [
-        ...prev.filter((item) => item.key !== key),
-        { key, task: initial, reconnecting: false },
-      ])
-    }
-
-    const updateNode = (
-      event: Parameters<typeof applyTaskEventToNodeState>[2],
-    ) => {
-      const currentNodeId = controllersRef.current.get(key)?.nodeId
-      if (!currentNodeId) return
-      setByNode((prev) => {
-        const updated = applyTaskEventToNodeState(prev[currentNodeId], currentNodeId, event)
-        if (!updated) return prev
-        return { ...prev, [currentNodeId]: updated }
-      })
-    }
-
-    const updateUnmapped = (updater: (item: UnmappedCanvasTask) => UnmappedCanvasTask) => {
-      setUnmappedTasks((prev) => prev.map((item) => (item.key === key ? updater(item) : item)))
-    }
-
-    try {
-      const end = await subscribeTask(
-        identity,
-        {
-          onSnapshot: (task, text) => {
-            if (!isCurrent()) return
-            if (controllersRef.current.get(key)?.nodeId) {
-              updateNode({ type: 'snapshot', task, text })
-            } else {
-              updateUnmapped((item) => ({ ...item, reconnecting: false, task: task ?? item.task }))
-            }
-          },
-          onDelta: (delta) => {
-            if (!isCurrent()) return
-            updateNode({ type: 'delta', text: delta })
-          },
-          onReset: () => {
-            if (!isCurrent()) return
-            updateNode({ type: 'reset' })
-          },
-          onStage: (stage) => {
-            if (!isCurrent()) return
-            if (controllersRef.current.get(key)?.nodeId) {
-              updateNode({ type: 'stage', stage })
-            } else {
-              updateUnmapped((item) => ({ ...item, task: { ...item.task, stage } }))
-            }
-          },
-          onProgress: (progress) => {
-            if (!isCurrent()) return
-            if (controllersRef.current.get(key)?.nodeId) {
-              updateNode({ type: 'progress', progress })
-            } else {
-              updateUnmapped((item) => ({
-                ...item,
-                task: { ...item.task, status: progress.status, progress: progress.progress, stage: progress.stage },
-              }))
-              if (progress.status === 'running') refreshRef.current()
-            }
-          },
-          onReconnect: () => {
-            if (!isCurrent()) return
-            if (controllersRef.current.get(key)?.nodeId) updateNode({ type: 'reconnect' })
-            else updateUnmapped((item) => ({ ...item, reconnecting: true }))
-          },
-          onProjectAccessDenied: () => {
-            if (!isCurrent()) return
-            const nid = controllersRef.current.get(key)?.nodeId
-            if (nid) {
-              setByNode((prev) => {
-                const next = { ...prev }
-                delete next[nid]
-                return next
-              })
-            }
-            setUnmappedTasks((prev) => prev.filter((item) => item.key !== key))
-          },
-        },
-        controller.signal,
-        { projectFailure },
-      )
-      if (!isCurrent()) return
-      if ((end.status === 'failed' || end.status === 'interrupted') && end.detail) {
-        setTaskError(end.detail)
+      if (mappedNodeId) {
+        setByNode((prev) => ({
+          ...prev,
+          [mappedNodeId]: applyTaskEventToNodeState(prev[mappedNodeId], mappedNodeId, {
+            type: 'start',
+            task: initial,
+          })!,
+        }))
+      } else {
+        setUnmappedTasks((prev) => [
+          ...prev.filter((item) => item.key !== key),
+          { key, task: initial, reconnecting: false },
+        ])
       }
-      refreshRef.current()
-    } catch (err) {
-      if (isAbortError(err) || controller.signal.aborted || !isCurrent()) return
-      setTaskError(errorMessage(err))
-      refreshRef.current()
-    } finally {
-      if (gen === generationRef.current && controllersRef.current.get(key)?.controller === controller) {
-        const nid = controllersRef.current.get(key)?.nodeId
-        controllersRef.current.delete(key)
-        if (nid) {
-          setByNode((prev) => {
-            if (prev[nid]?.task.id !== initial.id) return prev
-            const next = { ...prev }
-            delete next[nid]
-            return next
-          })
+
+      const updateNode = (event: Parameters<typeof applyTaskEventToNodeState>[2]) => {
+        const currentNodeId = controllersRef.current.get(key)?.nodeId
+        if (!currentNodeId) return
+        setByNode((prev) => {
+          const updated = applyTaskEventToNodeState(prev[currentNodeId], currentNodeId, event)
+          if (!updated) return prev
+          return { ...prev, [currentNodeId]: updated }
+        })
+      }
+
+      const updateUnmapped = (updater: (item: UnmappedCanvasTask) => UnmappedCanvasTask) => {
+        setUnmappedTasks((prev) => prev.map((item) => (item.key === key ? updater(item) : item)))
+      }
+
+      try {
+        const end = await subscribeTask(
+          identity,
+          {
+            onSnapshot: (task, text) => {
+              if (!isCurrent()) return
+              if (controllersRef.current.get(key)?.nodeId) {
+                updateNode({ type: 'snapshot', task, text })
+              } else {
+                updateUnmapped((item) => ({ ...item, reconnecting: false, task: task ?? item.task }))
+              }
+            },
+            onDelta: (delta) => {
+              if (!isCurrent()) return
+              updateNode({ type: 'delta', text: delta })
+            },
+            onReset: () => {
+              if (!isCurrent()) return
+              updateNode({ type: 'reset' })
+            },
+            onStage: (stage) => {
+              if (!isCurrent()) return
+              if (controllersRef.current.get(key)?.nodeId) {
+                updateNode({ type: 'stage', stage })
+              } else {
+                updateUnmapped((item) => ({ ...item, task: { ...item.task, stage } }))
+              }
+            },
+            onProgress: (progress) => {
+              if (!isCurrent()) return
+              if (controllersRef.current.get(key)?.nodeId) {
+                updateNode({ type: 'progress', progress })
+              } else {
+                updateUnmapped((item) => ({
+                  ...item,
+                  task: { ...item.task, status: progress.status, progress: progress.progress, stage: progress.stage },
+                }))
+                if (progress.status === 'running') refreshRef.current()
+              }
+            },
+            onReconnect: () => {
+              if (!isCurrent()) return
+              if (controllersRef.current.get(key)?.nodeId) updateNode({ type: 'reconnect' })
+              else updateUnmapped((item) => ({ ...item, reconnecting: true }))
+            },
+            onProjectAccessDenied: () => {
+              if (!isCurrent()) return
+              const nid = controllersRef.current.get(key)?.nodeId
+              if (nid) {
+                setByNode((prev) => {
+                  const next = { ...prev }
+                  delete next[nid]
+                  return next
+                })
+              }
+              setUnmappedTasks((prev) => prev.filter((item) => item.key !== key))
+            },
+          },
+          controller.signal,
+          { projectFailure },
+        )
+        if (!isCurrent()) return 'detached'
+        if ((end.status === 'failed' || end.status === 'interrupted') && end.detail) {
+          setTaskError(end.detail)
         }
-        setUnmappedTasks((prev) => prev.filter((item) => item.key !== key))
+        refreshRef.current()
+        if (end.status === 'succeeded') return 'done'
+        if (end.status === 'failed' || end.status === 'cancelled' || end.status === 'interrupted') {
+          return end.status
+        }
+        return 'detached'
+      } catch (err) {
+        if (isAbortError(err) || controller.signal.aborted || !isCurrent()) return 'detached'
+        setTaskError(errorMessage(err))
+        refreshRef.current()
+        return 'failed'
+      } finally {
+        if (gen === generationRef.current && controllersRef.current.get(key)?.controller === controller) {
+          const nid = controllersRef.current.get(key)?.nodeId
+          controllersRef.current.delete(key)
+          if (nid) {
+            setByNode((prev) => {
+              if (prev[nid]?.task.id !== initial.id) return prev
+              const next = { ...prev }
+              delete next[nid]
+              return next
+            })
+          }
+          setUnmappedTasks((prev) => prev.filter((item) => item.key !== key))
+        }
       }
-    }
-  }, [])
+    },
+    [],
+  )
 
   /** 首次加载画布后自动接续该画布下仍在排队或运行中的任务。 */
   const syncActiveTasks = useCallback(
@@ -292,25 +302,31 @@ export function useCanvasTasks({
   )
 
   const startNodeRun = useCallback(
-    async (nodeId: string, submit: () => Promise<Task>) => {
-      if (!canEditRef.current() || !canUseAIRef.current()) return
-      if (submittingRef.current.has(nodeId)) return
+    async (
+      nodeId: string,
+      submit: () => Promise<Task>,
+      waitForCompletion = false,
+    ): Promise<'done' | 'failed' | 'cancelled' | 'interrupted' | 'detached'> => {
+      if (!canEditRef.current() || !canUseAIRef.current()) return 'detached'
+      if (submittingRef.current.has(nodeId)) return 'detached'
       const gen = generationRef.current
       const nextSub = new Set(submittingRef.current)
       nextSub.add(nodeId)
       submittingRef.current = nextSub
       setSubmittingNodes(nextSub)
       setTaskError('')
+      let followPromise: Promise<'done' | 'failed' | 'cancelled' | 'interrupted' | 'detached'>
       try {
         const task = await submit()
-        if (gen !== generationRef.current || !canEditRef.current()) return
+        if (gen !== generationRef.current || !canEditRef.current()) return 'detached'
         useTasksStore.getState().track(task)
-        void followTask(task, nodeId)
+        followPromise = followTask(task, nodeId)
         refreshRef.current()
       } catch (err) {
         if (gen === generationRef.current && canEditRef.current()) {
           setTaskError(errorMessage(err))
         }
+        return 'failed'
       } finally {
         if (gen === generationRef.current) {
           const cleared = new Set(submittingRef.current)
@@ -319,6 +335,7 @@ export function useCanvasTasks({
           setSubmittingNodes(cleared)
         }
       }
+      return waitForCompletion ? followPromise : 'done'
     },
     [followTask],
   )

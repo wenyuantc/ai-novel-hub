@@ -2,6 +2,7 @@
 
 export type NodeType = 'text' | 'image' | 'video'
 export type RefType = 'look' | 'scene' | 'prop' | 'shot'
+export type GroupColor = 'default' | 'blue' | 'green' | 'amber' | 'purple' | 'rose'
 export type ResultStatus = 'pending' | 'generating' | 'ready' | 'failed' | 'cancelled'
 export type ResultSource = 'generated' | 'uploaded'
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4'
@@ -62,9 +63,23 @@ export interface CanvasRef {
   episode_id: number | null
 }
 
+export interface CanvasGroup {
+  id: string
+  canvas_id: number
+  title: string
+  color: GroupColor
+  x: number
+  y: number
+  width: number
+  height: number
+  created_at: string
+  updated_at: string
+}
+
 export interface CanvasNode {
   id: string
   canvas_id: number
+  group_id: string | null
   type: NodeType
   x: number
   y: number
@@ -95,6 +110,7 @@ export interface CanvasDetail {
   name: string
   viewport: CanvasViewport
   revision: number
+  groups: CanvasGroup[]
   nodes: CanvasNode[]
   edges: CanvasEdge[]
   created_at: string
@@ -103,6 +119,27 @@ export interface CanvasDetail {
 
 export type CanvasOp =
   | {
+      op: 'add_group'
+      id: string
+      title?: string
+      color?: GroupColor
+      x: number
+      y: number
+      width: number
+      height: number
+    }
+  | {
+      op: 'update_group'
+      id: string
+      title?: string
+      color?: GroupColor
+      x?: number
+      y?: number
+      width?: number
+      height?: number
+    }
+  | { op: 'delete_group'; id: string }
+  | {
       op: 'add_node'
       id: string
       type: NodeType
@@ -110,6 +147,7 @@ export type CanvasOp =
       y: number
       width?: number | null
       height?: number | null
+      group_id?: string | null
       ref_type?: RefType | null
       ref_id?: number | null
       text?: string
@@ -122,6 +160,7 @@ export type CanvasOp =
       y?: number
       width?: number | null
       height?: number | null
+      group_id?: string | null
       text?: string
       settings?: CanvasNodeSettings
     }
@@ -231,4 +270,56 @@ export interface CanvasConflictState {
   localCanvas: CanvasDetail
   pendingOps: CanvasOp[]
   replay: CanvasReplayResult
+}
+
+export interface CanvasWorkflowGroupItem {
+  key: string
+  title: string
+  color: GroupColor
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface CanvasWorkflowNodeItem {
+  key: string
+  type: NodeType
+  x: number
+  y: number
+  width?: number | null
+  height?: number | null
+  text: string
+  settings: CanvasNodeSettings
+  group_key: string | null
+}
+
+export interface CanvasWorkflowEdgeItem {
+  source_key: string
+  target_key: string
+}
+
+export interface CanvasWorkflowGraph {
+  nodes: CanvasWorkflowNodeItem[]
+  edges: CanvasWorkflowEdgeItem[]
+  groups: CanvasWorkflowGroupItem[]
+}
+
+export interface CanvasWorkflow {
+  id: number
+  name: string
+  description: string
+  graph: CanvasWorkflowGraph
+  node_count: number
+  edge_count: number
+  group_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface CanvasWorkflowPreset {
+  id: string
+  name: string
+  description: string
+  graph: CanvasWorkflowGraph
 }

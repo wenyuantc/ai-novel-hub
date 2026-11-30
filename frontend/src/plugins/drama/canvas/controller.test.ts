@@ -8,6 +8,7 @@ function makeNode(id: string, text = '', x = 0, y = 0): CanvasNode {
   return {
     id,
     canvas_id: 1,
+    group_id: null,
     type: 'text',
     x,
     y,
@@ -35,6 +36,7 @@ function makeCanvas(nodes: CanvasNode[], revision = 1): CanvasDetail {
     name: '队列测试画布',
     viewport: { x: 0, y: 0, zoom: 1 },
     revision,
+    groups: [],
     nodes,
     edges: [],
     created_at: '2026-11-29T00:00:00Z',
@@ -47,34 +49,45 @@ afterEach(() => {
 })
 
 describe('CanvasSyncController 队列、防抖与 409 恢复', () => {
-  it('防抖合并批量提交，且未提交操作支持撤销', async () => {
+  it('防抖合并批量提交，且跨越自动保存后仍支持会话级撤销与重做', async () => {
     vi.useFakeTimers()
-    const initial = makeCanvas([makeNode('n1', '初始')], 1)
+    let server = makeCanvas([makeNode('n1', '初始')], 1)
     const calls: Array<{ revision: number; ops: CanvasOp[] }> = []
     const ctrl = new CanvasSyncController({
-      initial,
+      initial: server,
       debounceMs: 200,
       submitOps: async (revision, ops) => {
         calls.push({ revision, ops })
-        return { ...applyOpsLocally(initial, ops), revision: revision + 1 }
+        server = { ...applyOpsLocally(server, ops), revision: revision + 1 }
+        return server
       },
     })
 
-    ctrl.enqueue({ op: 'update_node', id: 'n1', x: 50, y: 60 })
-    ctrl.enqueue({ op: 'update_node', id: 'n1', x: 120, y: 80 })
+    ctrl.enqueue({ op: 'update_node', id: 'n1', x: 50, y: 60 }, { label: '移动节点' })
+    ctrl.enqueue({ op: 'update_node', id: 'n1', x: 120, y: 80 }, { label: '移动节点' })
     expect(ctrl.getSnapshot().canUndo).toBe(true)
     expect(ctrl.getSnapshot().localCanvas.nodes[0].x).toBe(120)
 
     // 撤销最后一次移动，回到 (50, 60)
-    expect(ctrl.undo()).toBe(true)
+    expect(ctrl.undo().ok).toBe(true)
     expect(ctrl.getSnapshot().localCanvas.nodes[0].x).toBe(50)
+    expect(ctrl.getSnapshot().canRedo).toBe(true)
 
     await vi.advanceTimersByTimeAsync(250)
     expect(calls).toHaveLength(1)
     expect(calls[0]).toEqual({ revision: 1, ops: [{ op: 'update_node', id: 'n1', x: 50, y: 60 }] })
     expect(ctrl.getSnapshot().saveStatus).toBe('saved')
-    // 提交完成后本地撤销栈清空
-    expect(ctrl.getSnapshot().canUndo).toBe(false)
+
+    // 跨自动保存后，会话级撤销与重做仍有效
+    expect(ctrl.getSnapshot().canUndo).toBe(true)
+    expect(ctrl.undo().ok).toBe(true)
+    expect(ctrl.getSnapshot().localCanvas.nodes[0].x).toBe(0)
+    await vi.advanceTimersByTimeAsync(250)
+    expect(calls).toHaveLength(2)
+    expect(ctrl.getSnapshot().serverCanvas.nodes[0].x).toBe(0)
+
+    expect(ctrl.redo().ok).toBe(true)
+    expect(ctrl.getSnapshot().localCanvas.nodes[0].x).toBe(50)
     ctrl.dispose()
   })
 

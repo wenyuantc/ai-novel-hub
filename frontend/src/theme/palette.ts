@@ -62,6 +62,36 @@ export function studioPalette(resolved: ResolvedTheme) {
   return resolved === 'dark' ? STUDIO_DARK : STUDIO_LIGHT
 }
 
+export interface CanvasGroupTone {
+  border: string
+  bg: string
+  headerBg: string
+  dot: string
+}
+
+export type CanvasGroupColorKey = 'default' | 'blue' | 'green' | 'amber' | 'purple' | 'rose'
+
+export interface CanvasMiniMapNodeTone {
+  fill: string
+  header: string
+  body: string
+  stroke: string
+}
+
+export interface CanvasMiniMapPalette {
+  mask: string
+  maskStroke: string
+  selectedStroke: string
+  selectedHalo: string
+  runningDot: string
+  nodes: {
+    text: CanvasMiniMapNodeTone
+    image: CanvasMiniMapNodeTone
+    ref: CanvasMiniMapNodeTone
+    video: CanvasMiniMapNodeTone
+  }
+}
+
 export interface ChartPalette {
   primary: string
   success: string
@@ -82,6 +112,10 @@ export interface ChartPalette {
   roles: { protagonist: string; villain: string; important: string; supporting: string; other: string }
   /** 评分走势四条线 */
   series: { overall: string; pacing: string; engagement: string; coherence: string }
+  /** 短剧画布导航小地图配色（贴合知页暖纸与黛青主题） */
+  minimap: CanvasMiniMapPalette
+  /** 短剧画布分组框 6 语义色 */
+  canvasGroups: Record<CanvasGroupColorKey, CanvasGroupTone>
 }
 
 const LIGHT: ChartPalette = {
@@ -98,6 +132,27 @@ const LIGHT: ChartPalette = {
   nodeBgMuted: '#f5f5f5',
   roles: { protagonist: '#faad14', villain: '#f5222d', important: '#1677ff', supporting: '#13c2c2', other: '#8c8c8c' },
   series: { overall: '#1677ff', pacing: '#13c2c2', engagement: '#fa8c16', coherence: '#722ed1' },
+  minimap: {
+    mask: 'rgba(40, 59, 51, 0.08)',
+    maskStroke: 'rgba(40, 85, 72, 0.58)',
+    selectedStroke: '#285548',
+    selectedHalo: 'rgba(40, 85, 72, 0.16)',
+    runningDot: '#c98b2c',
+    nodes: {
+      text: { fill: '#fbfbf7', header: '#768a80', body: '#e4eae6', stroke: '#c4cfc8' },
+      image: { fill: '#f7fbf9', header: '#3b7865', body: '#daeae3', stroke: '#b1cdc1' },
+      ref: { fill: '#f6f9fc', header: '#537da4', body: '#dce7f2', stroke: '#b7cce0' },
+      video: { fill: '#fcf9f2', header: '#b5803d', body: '#efe3cf', stroke: '#d8c4a4' },
+    },
+  },
+  canvasGroups: {
+    default: { border: '#aeb8ae', bg: 'rgba(238, 238, 229, 0.42)', headerBg: 'rgba(228, 231, 221, 0.85)', dot: '#647067' },
+    blue: { border: '#4e89d8', bg: 'rgba(22, 119, 255, 0.06)', headerBg: 'rgba(22, 119, 255, 0.14)', dot: '#1677ff' },
+    green: { border: '#3e8e67', bg: 'rgba(56, 158, 13, 0.06)', headerBg: 'rgba(56, 158, 13, 0.14)', dot: '#346653' },
+    amber: { border: '#c98b2c', bg: 'rgba(250, 173, 20, 0.08)', headerBg: 'rgba(250, 173, 20, 0.18)', dot: '#b37417' },
+    purple: { border: '#8757c7', bg: 'rgba(114, 46, 209, 0.06)', headerBg: 'rgba(114, 46, 209, 0.14)', dot: '#722ed1' },
+    rose: { border: '#c95c63', bg: 'rgba(207, 19, 34, 0.06)', headerBg: 'rgba(207, 19, 34, 0.14)', dot: '#ac493e' },
+  },
 }
 
 const DARK: ChartPalette = {
@@ -114,6 +169,27 @@ const DARK: ChartPalette = {
   nodeBgMuted: '#141414',
   roles: { protagonist: '#d89614', villain: '#e84749', important: '#3c89e8', supporting: '#33bcb7', other: '#8c8c8c' },
   series: { overall: '#3c89e8', pacing: '#33bcb7', engagement: '#e89a3c', coherence: '#854eca' },
+  minimap: {
+    mask: 'rgba(11, 15, 13, 0.48)',
+    maskStroke: 'rgba(169, 198, 175, 0.65)',
+    selectedStroke: '#a9c6af',
+    selectedHalo: 'rgba(169, 198, 175, 0.22)',
+    runningDot: '#e6be73',
+    nodes: {
+      text: { fill: '#2c352f', header: '#8aa092', body: '#3a463e', stroke: '#526256' },
+      image: { fill: '#263630', header: '#5da086', body: '#344c42', stroke: '#4c7263' },
+      ref: { fill: '#26323d', header: '#6f9ac4', body: '#344656', stroke: '#4c6780' },
+      video: { fill: '#363026', header: '#c99a5b', body: '#4a4132', stroke: '#6e5e44' },
+    },
+  },
+  canvasGroups: {
+    default: { border: '#667567', bg: 'rgba(48, 59, 51, 0.42)', headerBg: 'rgba(62, 76, 64, 0.82)', dot: '#b2bdb0' },
+    blue: { border: '#4f8ee0', bg: 'rgba(60, 137, 232, 0.10)', headerBg: 'rgba(60, 137, 232, 0.22)', dot: '#69a7f2' },
+    green: { border: '#65a87a', bg: 'rgba(106, 190, 57, 0.10)', headerBg: 'rgba(106, 190, 57, 0.22)', dot: '#8cd499' },
+    amber: { border: '#cfa04c', bg: 'rgba(216, 150, 20, 0.10)', headerBg: 'rgba(216, 150, 20, 0.22)', dot: '#e6be73' },
+    purple: { border: '#9c73d6', bg: 'rgba(133, 78, 202, 0.12)', headerBg: 'rgba(133, 78, 202, 0.24)', dot: '#b996eb' },
+    rose: { border: '#d9777d', bg: 'rgba(232, 71, 73, 0.10)', headerBg: 'rgba(232, 71, 73, 0.22)', dot: '#ed9da2' },
+  },
 }
 
 export function chartPalette(resolved: ResolvedTheme): ChartPalette {

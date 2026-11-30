@@ -2,135 +2,452 @@
 
 import {
   Background,
-  Controls,
+  ConnectionLineType,
   MarkerType,
-  MiniMap,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
   type Connection,
-  type Edge,
+  type EdgeChange,
   type IsValidConnection,
   type NodeChange,
+  type OnConnectStartParams,
   type Viewport,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
-import { usePalette } from '../../../theme/usePalette'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type MouseEvent as ReactMouseEvent,
+  type MutableRefObject,
+} from 'react'
 import { useResolvedTheme } from '../../../theme/themeStore'
-import { ImageCanvasNode, TextCanvasNode, VideoCanvasNode } from './CanvasNodes'
-import { parseDragRefPayload, type DragRefPayload } from './dragRef'
-import { edgeKey, validateConnection } from './model'
-import { CanvasNodeActionContext, type CanvasFlowNode, type CanvasNodeActions } from './nodeContext'
+import { usePalette } from '../../../theme/usePalette'
+import CanvasContextMenu, { type CanvasMenuState } from './CanvasContextMenu'
+import { DramaCanvasEdge } from './CanvasEdge'
+import { CanvasMiniMap } from './CanvasMiniMap'
+import { GroupCanvasNode, ImageCanvasNode, TextCanvasNode, VideoCanvasNode } from './CanvasNodes'
+import { CanvasBottomControls, CanvasMultiSelectBar } from './CanvasToolbarOverlays'
+import {
+  parseDragRefPayload,
+  parseDragWorkflowPayload,
+  type DragRefPayload,
+  type DragWorkflowPayload,
+} from './dragRef'
+import {
+  DEFAULT_NODE_WIDTH,
+  estimateNodeSize,
+  type AlignMode,
+  type MeasuredSizeMap,
+} from './layout'
+import { edgeKey, outputKind, validateConnection } from './model'
+import {
+  CanvasNodeActionContext,
+  type CanvasFlowEdge,
+  type CanvasFlowNode,
+  type CanvasNodeActions,
+} from './nodeContext'
 import type { NodeTaskState } from './taskState'
-import type { CanvasDetail, CanvasViewport } from './types'
+import type { CanvasDetail, CanvasViewport, NodeType } from './types'
 
 const CANVAS_NODE_TYPES = {
   text: TextCanvasNode,
   image: ImageCanvasNode,
   video: VideoCanvasNode,
+  group: GroupCanvasNode,
+}
+
+const CANVAS_EDGE_TYPES = {
+  drama: DramaCanvasEdge,
+}
+
+export interface CanvasGraphHandle {
+  zoomIn: () => void
+  zoomOut: () => void
+  zoomTo: (zoom: number) => void
+  fitView: () => void
+  focusNode: (nodeId: string) => void
+  getViewportCenter: () => { x: number; y: number }
+  getMeasuredSizes: () => MeasuredSizeMap
+  openPortQuickCreate: (nodeId: string, handleType: 'source' | 'target', clientX: number, clientY: number) => void
+  clearSelection: () => void
+  selectNodeIds: (ids: string[]) => void
 }
 
 export interface CanvasGraphProps {
   canvas: CanvasDetail
   selectedNodeId: string | null
+  selectedNodeIds: ReadonlySet<string>
   tasksByNode: Record<string, NodeTaskState>
   submittingNodes: ReadonlySet<string>
+  groupRunProgress: Readonly<Record<string, string>>
   actions: CanvasNodeActions
   selectionMode: boolean
-  onSelectNode: (nodeId: string | null) => void
-  onCommitPositions: (moves: Array<{ id: string; x: number; y: number }>) => void
+  hasClipboard: boolean
+  canUndo: boolean
+  canRedo: boolean
+  graphHandleRef: MutableRefObject<CanvasGraphHandle | null>
+  onSelectionChange: (nodeIds: ReadonlySet<string>, primaryNodeId: string | null) => void
+  onToggleSelectionMode: (next: boolean) => void
+  onCommitPositions: (
+    nodeMoves: Array<{ id: string; x: number; y: number }>,
+    groupMoves: Array<{ id: string; x: number; y: number }>,
+  ) => void
   onConnectEdge: (sourceId: string, targetId: string) => void
+  onReconnectEdge: (oldSourceId: string, oldTargetId: string, newSourceId: string, newTargetId: string) => void
   onInvalidConnect: (reason: string) => void
-  onDeleteElements: (nodeIds: string[], edges: Array<{ source_id: string; target_id: string }>) => void
+  onDeleteElements: (
+    nodeIds: string[],
+    edges: Array<{ source_id: string; target_id: string }>,
+    groupIds: string[],
+  ) => void
+  onDeleteEdge: (sourceId: string, targetId: string) => void
+  onDisconnectNodeEdges: (nodeId: string, direction: 'in' | 'out' | 'all') => void
   onViewportCommit: (viewport: CanvasViewport) => void
   onDropRef: (payload: DragRefPayload, position: { x: number; y: number }) => void
+  onDropWorkflow: (payload: DragWorkflowPayload, position: { x: number; y: number }) => void
+  onDropLocalFiles: (files: File[], position: { x: number; y: number }) => void
+  onCreateNodeAt: (
+    type: NodeType,
+    pos: { x: number; y: number },
+    connectFrom?: { nodeId: string; handleType: 'source' | 'target' },
+  ) => void
+  onCreateEmptyGroupAt: (pos: { x: number; y: number }) => void
+  onDeriveFromNode: (nodeId: string, type: NodeType) => void
+  onPasteAt: (pos: { x: number; y: number }) => void
+  onCopySelected: (fallbackNodeId?: string, fallbackGroupId?: string) => void
+  onAutoLayout: () => void
+  onAlignSelected: (mode: AlignMode) => void
+  onGroupSelected: (nodeIds: string[]) => void
+  onAssignNodeGroup: (nodeId: string, groupId: string | null) => void
+  onSaveSelectionAsWorkflow: (nodeIds: string[], groupIds?: string[]) => void
+  onBatchRunSelected: () => void
+  onUndo: () => void
+  onRedo: () => void
+  onOpenShortcuts: () => void
+  onOpenWorkflowSidebar: () => void
 }
 
-function CanvasGraphInner({
-  canvas,
-  selectedNodeId,
-  tasksByNode,
-  submittingNodes,
-  actions,
-  selectionMode,
-  onSelectNode,
-  onCommitPositions,
-  onConnectEdge,
-  onInvalidConnect,
-  onDeleteElements,
-  onViewportCommit,
-  onDropRef,
-}: CanvasGraphProps) {
+function pointerCoords(event: MouseEvent | TouchEvent): { clientX: number; clientY: number } | null {
+  if ('clientX' in event) {
+    return { clientX: event.clientX, clientY: event.clientY }
+  }
+  const touch = event.changedTouches?.[0] ?? event.touches?.[0]
+  return touch ? { clientX: touch.clientX, clientY: touch.clientY } : null
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+function CanvasGraphInner(props: CanvasGraphProps) {
+  const {
+    canvas,
+    selectedNodeIds,
+    tasksByNode,
+    submittingNodes,
+    groupRunProgress,
+    actions,
+    selectionMode,
+    graphHandleRef,
+    onSelectionChange,
+    onCommitPositions,
+    onConnectEdge,
+    onReconnectEdge,
+    onInvalidConnect,
+    onDeleteElements,
+    onDeleteEdge,
+    onViewportCommit,
+    onDropRef,
+    onDropWorkflow,
+    onDropLocalFiles,
+  } = props
+
   const resolved = useResolvedTheme()
   const palette = usePalette()
   const rf = useReactFlow()
-  const { canEdit } = actions.capabilities
+  const { canEdit, canGenerate } = actions.capabilities
 
-  // 仅保存拖动过程中的临时坐标与框选多选集合；松手后入队并清掉临时坐标，避免 100 节点拖动引发全图重算
+  const stageRef = useRef<HTMLDivElement | null>(null)
   const [dragPositions, setDragPositions] = useState<Record<string, { x: number; y: number }>>({})
-  const [selectionState, setSelectionState] = useState<{
-    ids: ReadonlySet<string>
-    anchorProp: string | null
-  }>({ ids: new Set(), anchorProp: null })
+  const [measuredSizes, setMeasuredSizes] = useState<Record<string, { width: number; height: number }>>({})
+  const [selectedGroupIds, setSelectedGroupIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [selectedEdgeIds, setSelectedEdgeIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [menu, setMenu] = useState<CanvasMenuState | null>(null)
+  const [snapToGrid, setSnapToGrid] = useState(false)
+  const [minimapVisible, setMinimapVisible] = useState(true)
+  const [spacePanning, setSpacePanning] = useState(false)
+  const [localFileDragOver, setLocalFileDragOver] = useState(false)
 
   const lastViewportRef = useRef<CanvasViewport>(canvas.viewport)
   const canvasRef = useRef(canvas)
+  const measuredSizesRef = useRef(measuredSizes)
+  const selectedNodeIdsRef = useRef(selectedNodeIds)
+  const selectedGroupIdsRef = useRef(selectedGroupIds)
+  const dragPositionsRef = useRef(dragPositions)
+
+  useEffect(() => { canvasRef.current = canvas }, [canvas])
+  useEffect(() => { measuredSizesRef.current = measuredSizes }, [measuredSizes])
+  useEffect(() => { selectedNodeIdsRef.current = selectedNodeIds }, [selectedNodeIds])
+  useEffect(() => { selectedGroupIdsRef.current = selectedGroupIds }, [selectedGroupIds])
+  useEffect(() => { dragPositionsRef.current = dragPositions }, [dragPositions])
+
+  // 连线拖放新建 & 端点改接状态引用
+  const connectStartRef = useRef<{ nodeId: string; handleType: 'source' | 'target' } | null>(null)
+  const connectSucceededRef = useRef(false)
+  const reconnectSucceededRef = useRef(false)
+
+  // Space 按住临时切换平移模式
   useEffect(() => {
-    canvasRef.current = canvas
-  }, [canvas])
-
-  const activeSelectedIds = useMemo(() => {
-    if (selectionState.anchorProp === selectedNodeId && selectionState.ids.size > 0) {
-      return selectionState.ids
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space' || event.repeat || isEditableTarget(event.target)) return
+      event.preventDefault()
+      setSpacePanning(true)
     }
-    return selectedNodeId ? new Set([selectedNodeId]) : new Set<string>()
-  }, [selectionState, selectedNodeId])
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.code === 'Space') setSpacePanning(false)
+    }
+    const onBlur = () => setSpacePanning(false)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
 
-  const rfNodes = useMemo<CanvasFlowNode[]>(
-    () =>
-      canvas.nodes.map((node) => ({
+  // 暴露给 CanvasPage 的视图与选择控制句柄
+  useEffect(() => {
+    graphHandleRef.current = {
+      zoomIn: () => void rf.zoomIn({ duration: 150 }),
+      zoomOut: () => void rf.zoomOut({ duration: 150 }),
+      zoomTo: (zoom: number) => void rf.zoomTo(zoom, { duration: 150 }),
+      fitView: () => void rf.fitView({ padding: 0.16, duration: 220 }),
+      focusNode: (nodeId: string) => {
+        const node = canvasRef.current.nodes.find((n) => n.id === nodeId)
+        if (!node) return
+        const sz = estimateNodeSize(node, measuredSizesRef.current)
+        void rf.setCenter(node.x + sz.width / 2, node.y + sz.height / 2, {
+          zoom: Math.max(rf.getZoom(), 0.9),
+          duration: 240,
+        })
+        onSelectionChange(new Set([nodeId]), nodeId)
+      },
+      getViewportCenter: () => {
+        const rect = stageRef.current?.getBoundingClientRect()
+        if (rect) {
+          const pos = rf.screenToFlowPosition({
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          })
+          return { x: Math.round(pos.x), y: Math.round(pos.y) }
+        }
+        const vp = rf.getViewport()
+        return { x: Math.round(-vp.x / vp.zoom + 240), y: Math.round(-vp.y / vp.zoom + 160) }
+      },
+      getMeasuredSizes: () => measuredSizesRef.current,
+      openPortQuickCreate: (nodeId, handleType, clientX, clientY) => {
+        const pos = rf.screenToFlowPosition({ x: clientX, y: clientY })
+        setMenu({
+          kind: 'quick-create',
+          clientX,
+          clientY,
+          flowX: Math.round(pos.x),
+          flowY: Math.round(pos.y),
+          connectFrom: { nodeId, handleType },
+        })
+      },
+      clearSelection: () => {
+        setSelectedGroupIds(new Set())
+        setSelectedEdgeIds(new Set())
+        setMenu(null)
+        onSelectionChange(new Set(), null)
+      },
+      selectNodeIds: (ids: string[]) => {
+        setSelectedEdgeIds(new Set())
+        setSelectedGroupIds(new Set())
+        onSelectionChange(new Set(ids), ids[0] ?? null)
+      },
+    }
+    return () => {
+      graphHandleRef.current = null
+    }
+  }, [graphHandleRef, rf, onSelectionChange])
+
+  // 预计算每个节点的入参统计（按输出类型区分文本/参考图）与出边数
+  const portStats = useMemo(() => {
+    const nodeById = new Map(canvas.nodes.map((n) => [n.id, n]))
+    const stats = new Map<string, { inText: number; inImage: number; out: number }>()
+    for (const n of canvas.nodes) stats.set(n.id, { inText: 0, inImage: 0, out: 0 })
+    for (const e of canvas.edges) {
+      const src = nodeById.get(e.source_id)
+      const dstStat = stats.get(e.target_id)
+      const srcStat = stats.get(e.source_id)
+      if (srcStat) srcStat.out += 1
+      if (src && dstStat) {
+        const kind = outputKind(src)
+        if (kind === 'text') dstStat.inText += 1
+        else if (kind === 'image') dstStat.inImage += 1
+      }
+    }
+    return stats
+  }, [canvas.nodes, canvas.edges])
+
+  const rfNodes = useMemo<CanvasFlowNode[]>(() => {
+    const groupMemberCount = new Map<string, { total: number; runnable: number }>()
+    for (const g of canvas.groups ?? []) groupMemberCount.set(g.id, { total: 0, runnable: 0 })
+    for (const n of canvas.nodes) {
+      if (n.group_id && groupMemberCount.has(n.group_id)) {
+        const stat = groupMemberCount.get(n.group_id)!
+        stat.total += 1
+        if (n.ref_type == null) stat.runnable += 1
+      }
+    }
+
+    const groupNodes: CanvasFlowNode[] = (canvas.groups ?? []).map((group) => {
+      const stat = groupMemberCount.get(group.id) ?? { total: 0, runnable: 0 }
+      const progressText = groupRunProgress[group.id] ?? ''
+      return {
+        id: group.id,
+        type: 'group',
+        position: dragPositions[group.id] ?? { x: group.x, y: group.y },
+        width: group.width,
+        height: group.height,
+        initialWidth: group.width,
+        initialHeight: group.height,
+        zIndex: -1,
+        selected: selectedGroupIds.has(group.id),
+        draggable: canEdit,
+        connectable: false,
+        data: {
+          group,
+          memberCount: stat.total,
+          runnableCount: stat.runnable,
+          running: Boolean(progressText),
+          runProgressText: progressText,
+        },
+      }
+    })
+
+    const businessNodes: CanvasFlowNode[] = canvas.nodes.map((node) => {
+      const stat = portStats.get(node.id)
+      const measured = measuredSizes[node.id]
+      const fallbackH = node.type === 'text' ? 196 : node.type === 'image' ? 250 : 260
+      return {
         id: node.id,
         type: node.type,
         position: dragPositions[node.id] ?? { x: node.x, y: node.y },
-        selected: activeSelectedIds.has(node.id),
+        ...(node.width != null ? { width: node.width } : {}),
+        ...(node.height != null ? { height: node.height } : {}),
+        initialWidth: node.width ?? measured?.width ?? DEFAULT_NODE_WIDTH,
+        initialHeight: node.height ?? measured?.height ?? fallbackH,
+        zIndex: 1,
+        selected: selectedNodeIds.has(node.id),
         draggable: canEdit,
         data: {
           node,
           taskState: tasksByNode[node.id] ?? null,
           submitting: submittingNodes.has(node.id),
+          incomingTextCount: stat?.inText ?? 0,
+          incomingImageCount: stat?.inImage ?? 0,
+          outgoingCount: stat?.out ?? 0,
         },
-      })),
-    [canvas.nodes, dragPositions, activeSelectedIds, canEdit, tasksByNode, submittingNodes],
-  )
+      }
+    })
 
-  const rfEdges = useMemo<Edge[]>(
-    () =>
-      canvas.edges.map((edge) => ({
-        id: edgeKey(edge.source_id, edge.target_id),
+    return [...groupNodes, ...businessNodes]
+  }, [
+    canvas.groups,
+    canvas.nodes,
+    dragPositions,
+    measuredSizes,
+    selectedGroupIds,
+    selectedNodeIds,
+    canEdit,
+    tasksByNode,
+    submittingNodes,
+    groupRunProgress,
+    portStats,
+  ])
+
+  const rfEdges = useMemo<CanvasFlowEdge[]>(() => {
+    const runningTargetIds = new Set<string>(Object.keys(tasksByNode))
+    for (const n of canvas.nodes) {
+      if (n.latest_result?.status === 'pending' || n.latest_result?.status === 'generating') {
+        runningTargetIds.add(n.id)
+      }
+    }
+    return canvas.edges.map((edge) => {
+      const id = edgeKey(edge.source_id, edge.target_id)
+      const isSelected = selectedEdgeIds.has(id)
+      const stroke = isSelected ? palette.danger : palette.primary
+      return {
+        id,
+        type: 'drama',
         source: edge.source_id,
         target: edge.target_id,
-        style: { stroke: palette.primary, strokeWidth: 2 },
-        markerEnd: { type: MarkerType.ArrowClosed, color: palette.primary },
-      })),
-    [canvas.edges, palette.primary],
-  )
+        selected: isSelected,
+        reconnectable: canEdit,
+        style: { stroke },
+        markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 16, height: 16 },
+        data: {
+          canEdit,
+          targetRunning: runningTargetIds.has(edge.target_id),
+          onDeleteEdge,
+        },
+      }
+    })
+  }, [canvas.edges, canvas.nodes, tasksByNode, selectedEdgeIds, palette, canEdit, onDeleteEdge])
 
   const onNodesChange = useCallback(
     (changes: NodeChange<CanvasFlowNode>[]) => {
       const posUpdates: Array<{ id: string; pos: { x: number; y: number } | null }> = []
-      const selUpdates: Array<{ id: string; selected: boolean }> = []
+      const dimUpdates: Array<{ id: string; width: number; height: number }> = []
+      const nodeSelUpdates: Array<{ id: string; selected: boolean }> = []
+      const groupSelUpdates: Array<{ id: string; selected: boolean }> = []
+
+      const groupsById = new Map((canvasRef.current.groups ?? []).map((g) => [g.id, g]))
+
       for (const change of changes) {
         if (change.type === 'position') {
           if (change.dragging && change.position) {
             posUpdates.push({ id: change.id, pos: change.position })
+            // 拖动分组框时，成员节点实时按相同位移跟随平移
+            const group = groupsById.get(change.id)
+            if (group) {
+              const dx = change.position.x - group.x
+              const dy = change.position.y - group.y
+              for (const n of canvasRef.current.nodes) {
+                if (n.group_id === group.id) {
+                  posUpdates.push({ id: n.id, pos: { x: n.x + dx, y: n.y + dy } })
+                }
+              }
+            }
           } else if (change.dragging === false) {
             posUpdates.push({ id: change.id, pos: null })
           }
+        } else if (change.type === 'dimensions' && change.dimensions) {
+          const { width, height } = change.dimensions
+          if (width > 0 && height > 0) {
+            dimUpdates.push({ id: change.id, width: Math.round(width), height: Math.round(height) })
+          }
         } else if (change.type === 'select') {
-          selUpdates.push({ id: change.id, selected: change.selected })
+          if (groupsById.has(change.id)) {
+            groupSelUpdates.push({ id: change.id, selected: change.selected })
+          } else {
+            nodeSelUpdates.push({ id: change.id, selected: change.selected })
+          }
         }
       }
+
       if (posUpdates.length > 0) {
         setDragPositions((prev) => {
           const next = { ...prev }
@@ -147,43 +464,106 @@ function CanvasGraphInner({
           return mutated ? next : prev
         })
       }
-      if (selUpdates.length > 0) {
-        setSelectionState((prev) => {
-          const base =
-            prev.anchorProp === selectedNodeId
-              ? new Set(prev.ids)
-              : selectedNodeId
-                ? new Set([selectedNodeId])
-                : new Set<string>()
-          for (const item of selUpdates) {
-            if (item.selected) base.add(item.id)
-            else base.delete(item.id)
+
+      if (dimUpdates.length > 0) {
+        setMeasuredSizes((prev) => {
+          let mutated = false
+          const next = { ...prev }
+          for (const item of dimUpdates) {
+            const old = prev[item.id]
+            if (!old || Math.abs(old.width - item.width) > 1 || Math.abs(old.height - item.height) > 1) {
+              next[item.id] = { width: item.width, height: item.height }
+              mutated = true
+            }
           }
-          return { ids: base, anchorProp: selectedNodeId }
+          return mutated ? next : prev
         })
       }
+
+      if (groupSelUpdates.length > 0) {
+        setSelectedGroupIds((prev) => {
+          const next = new Set(prev)
+          for (const item of groupSelUpdates) {
+            if (item.selected) next.add(item.id)
+            else next.delete(item.id)
+          }
+          return next
+        })
+      }
+
+      if (nodeSelUpdates.length > 0) {
+        const next = new Set(selectedNodeIdsRef.current)
+        let lastSelected: string | null = null
+        for (const item of nodeSelUpdates) {
+          if (item.selected) {
+            next.add(item.id)
+            lastSelected = item.id
+          } else {
+            next.delete(item.id)
+          }
+        }
+        const primary = lastSelected ?? (next.size === 1 ? [...next][0] : null)
+        onSelectionChange(next, primary)
+      }
     },
-    [selectedNodeId],
+    [onSelectionChange],
   )
 
-  const onEdgesChange = useCallback(() => {}, [])
+  const onEdgesChange = useCallback((changes: EdgeChange<CanvasFlowEdge>[]) => {
+    const selUpdates = changes.filter((c) => c.type === 'select')
+    if (selUpdates.length === 0) return
+    setSelectedEdgeIds((prev) => {
+      const next = new Set(prev)
+      for (const item of selUpdates) {
+        if (item.type === 'select') {
+          if (item.selected) next.add(item.id)
+          else next.delete(item.id)
+        }
+      }
+      return next
+    })
+  }, [])
 
   const onNodeDragStop = useCallback(
     (_event: unknown, _node: CanvasFlowNode, draggedNodes: CanvasFlowNode[]) => {
       if (!canEdit) return
-      const moves: Array<{ id: string; x: number; y: number }> = []
-      const doneIds: string[] = []
+      const curNodes = new Map(canvasRef.current.nodes.map((n) => [n.id, n]))
+      const curGroups = new Map((canvasRef.current.groups ?? []).map((g) => [g.id, g]))
+      const nodeMovesMap = new Map<string, { id: string; x: number; y: number }>()
+      const groupMoves: Array<{ id: string; x: number; y: number }> = []
+      const doneIds = new Set<string>()
+
       for (const item of draggedNodes) {
-        doneIds.push(item.id)
-        const cur = canvasRef.current.nodes.find((n) => n.id === item.id)
+        doneIds.add(item.id)
+        const group = curGroups.get(item.id)
+        if (group) {
+          const gx = Math.round(item.position.x * 100) / 100
+          const gy = Math.round(item.position.y * 100) / 100
+          const dx = gx - group.x
+          const dy = gy - group.y
+          if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) {
+            groupMoves.push({ id: group.id, x: gx, y: gy })
+            for (const member of canvasRef.current.nodes) {
+              if (member.group_id === group.id) {
+                doneIds.add(member.id)
+                const nx = Math.round((member.x + dx) * 100) / 100
+                const ny = Math.round((member.y + dy) * 100) / 100
+                nodeMovesMap.set(member.id, { id: member.id, x: nx, y: ny })
+              }
+            }
+          }
+          continue
+        }
+        const cur = curNodes.get(item.id)
         if (!cur) continue
         const nx = Math.round(item.position.x * 100) / 100
         const ny = Math.round(item.position.y * 100) / 100
         if (Math.abs(nx - cur.x) > 0.01 || Math.abs(ny - cur.y) > 0.01) {
-          moves.push({ id: item.id, x: nx, y: ny })
+          nodeMovesMap.set(item.id, { id: item.id, x: nx, y: ny })
         }
       }
-      if (doneIds.length > 0) {
+
+      if (doneIds.size > 0 || Object.keys(dragPositionsRef.current).length > 0) {
         setDragPositions((prev) => {
           const next = { ...prev }
           let mutated = false
@@ -196,7 +576,11 @@ function CanvasGraphInner({
           return mutated ? next : prev
         })
       }
-      if (moves.length > 0) onCommitPositions(moves)
+
+      const nodeMoves = [...nodeMovesMap.values()]
+      if (nodeMoves.length > 0 || groupMoves.length > 0) {
+        onCommitPositions(nodeMoves, groupMoves)
+      }
     },
     [canEdit, onCommitPositions],
   )
@@ -207,9 +591,19 @@ function CanvasGraphInner({
     return validateConnection(cur.nodes, cur.edges, conn.source, conn.target).ok
   }, [])
 
+  const onConnectStart = useCallback((_event: MouseEvent | TouchEvent, params: OnConnectStartParams) => {
+    if (!params.nodeId || !params.handleType) {
+      connectStartRef.current = null
+      return
+    }
+    connectStartRef.current = { nodeId: params.nodeId, handleType: params.handleType }
+    connectSucceededRef.current = false
+  }, [])
+
   const onConnect = useCallback(
     (conn: Connection) => {
       if (!canEdit || !conn.source || !conn.target) return
+      connectSucceededRef.current = true
       const cur = canvasRef.current
       const result = validateConnection(cur.nodes, cur.edges, conn.source, conn.target)
       if (!result.ok) {
@@ -221,13 +615,81 @@ function CanvasGraphInner({
     [canEdit, onConnectEdge, onInvalidConnect],
   )
 
-  const onDelete = useCallback(
-    ({ nodes: delNodes, edges: delEdges }: { nodes: CanvasFlowNode[]; edges: Edge[] }) => {
+  const onConnectEnd = useCallback(
+    (event: MouseEvent | TouchEvent) => {
+      const started = connectStartRef.current
+      connectStartRef.current = null
+      if (!canEdit || !started || connectSucceededRef.current) return
+      const target = event.target as HTMLElement | null
+      // 松手落在画布空白区或分组底板上时，呼出快捷新建并自动连接菜单（Drop-to-Create）
+      const droppedOnBlank =
+        Boolean(target?.classList.contains('react-flow__pane')) ||
+        Boolean(target?.closest('.drama-canvas-group') && !target?.closest('.drama-canvas-node'))
+      if (!droppedOnBlank) return
+      const coords = pointerCoords(event)
+      if (!coords) return
+      const flowPos = rf.screenToFlowPosition({ x: coords.clientX, y: coords.clientY })
+      setMenu({
+        kind: 'quick-create',
+        clientX: coords.clientX,
+        clientY: coords.clientY,
+        flowX: Math.round(flowPos.x),
+        flowY: Math.round(flowPos.y),
+        connectFrom: started,
+      })
+    },
+    [canEdit, rf],
+  )
+
+  const onReconnectStart = useCallback(() => {
+    reconnectSucceededRef.current = false
+  }, [])
+
+  const onReconnect = useCallback(
+    (oldEdge: CanvasFlowEdge, newConnection: Connection) => {
+      if (!canEdit || !newConnection.source || !newConnection.target) return
+      reconnectSucceededRef.current = true
+      if (oldEdge.source === newConnection.source && oldEdge.target === newConnection.target) return
+      const cur = canvasRef.current
+      const withoutOld = cur.edges.filter(
+        (e) => !(e.source_id === oldEdge.source && e.target_id === oldEdge.target),
+      )
+      const check = validateConnection(cur.nodes, withoutOld, newConnection.source, newConnection.target)
+      if (!check.ok) {
+        onInvalidConnect(check.reason)
+        return
+      }
+      onReconnectEdge(oldEdge.source, oldEdge.target, newConnection.source, newConnection.target)
+    },
+    [canEdit, onInvalidConnect, onReconnectEdge],
+  )
+
+  const onReconnectEnd = useCallback(
+    (_event: MouseEvent | TouchEvent, edge: CanvasFlowEdge) => {
       if (!canEdit) return
-      const nodeIds = delNodes.map((n) => n.id)
+      if (!reconnectSucceededRef.current) {
+        // 将已有连线的端点拖到空白处松手 → 直接断开连线
+        onDeleteEdge(edge.source, edge.target)
+      }
+      reconnectSucceededRef.current = false
+    },
+    [canEdit, onDeleteEdge],
+  )
+
+  const onDelete = useCallback(
+    ({ nodes: delNodes, edges: delEdges }: { nodes: CanvasFlowNode[]; edges: CanvasFlowEdge[] }) => {
+      if (!canEdit) return
+      const groupIds: string[] = []
+      const nodeIds: string[] = []
+      for (const n of delNodes) {
+        if (n.type === 'group') groupIds.push(n.id)
+        else nodeIds.push(n.id)
+      }
       const edges = delEdges.map((e) => ({ source_id: e.source, target_id: e.target }))
-      if (nodeIds.length > 0 || edges.length > 0) {
-        onDeleteElements(nodeIds, edges)
+      if (nodeIds.length > 0 || edges.length > 0 || groupIds.length > 0) {
+        onDeleteElements(nodeIds, edges, groupIds)
+        setSelectedEdgeIds(new Set())
+        setSelectedGroupIds(new Set())
       }
     },
     [canEdit, onDeleteElements],
@@ -260,66 +722,323 @@ function CanvasGraphInner({
       if (!canEdit) return
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
+      if (Array.from(event.dataTransfer.types).includes('Files')) {
+        setLocalFileDragOver(true)
+      }
     },
     [canEdit],
   )
 
+  const onDragLeave = useCallback((event: DragEvent<HTMLDivElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      setLocalFileDragOver(false)
+    }
+  }, [])
+
   const onDrop = useCallback(
     (event: DragEvent<HTMLDivElement>) => {
+      setLocalFileDragOver(false)
       if (!canEdit) return
       event.preventDefault()
-      const payload = parseDragRefPayload(event.dataTransfer)
-      if (!payload) return
-      const pos = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY })
-      onDropRef(payload, { x: Math.round(pos.x), y: Math.round(pos.y) })
+      const flowPos = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+      const rounded = { x: Math.round(flowPos.x), y: Math.round(flowPos.y) }
+
+      const refPayload = parseDragRefPayload(event.dataTransfer)
+      if (refPayload) {
+        onDropRef(refPayload, rounded)
+        return
+      }
+      const wfPayload = parseDragWorkflowPayload(event.dataTransfer)
+      if (wfPayload) {
+        onDropWorkflow(wfPayload, rounded)
+        return
+      }
+      if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+        const mediaFiles = Array.from(event.dataTransfer.files).filter(
+          (f) => f.type.startsWith('image/') || f.type.startsWith('video/'),
+        )
+        if (mediaFiles.length > 0) {
+          onDropLocalFiles(mediaFiles, rounded)
+        } else {
+          onInvalidConnect('仅支持拖入图片或视频文件')
+        }
+      }
     },
-    [canEdit, rf, onDropRef],
+    [canEdit, rf, onDropRef, onDropWorkflow, onDropLocalFiles, onInvalidConnect],
   )
+
+  const onPaneContextMenu = useCallback(
+    (event: MouseEvent | ReactMouseEvent) => {
+      event.preventDefault()
+      const flowPos = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+      setMenu({
+        kind: 'pane',
+        clientX: event.clientX,
+        clientY: event.clientY,
+        flowX: Math.round(flowPos.x),
+        flowY: Math.round(flowPos.y),
+      })
+    },
+    [rf],
+  )
+
+  const onNodeContextMenu = useCallback(
+    (event: ReactMouseEvent, node: CanvasFlowNode) => {
+      event.preventDefault()
+      if (node.type === 'group') {
+        setSelectedGroupIds(new Set([node.id]))
+        setSelectedEdgeIds(new Set())
+        setMenu({ kind: 'group', clientX: event.clientX, clientY: event.clientY, groupId: node.id })
+        return
+      }
+      if (!selectedNodeIdsRef.current.has(node.id)) {
+        onSelectionChange(new Set([node.id]), node.id)
+      }
+      setSelectedEdgeIds(new Set())
+      setMenu({ kind: 'node', clientX: event.clientX, clientY: event.clientY, nodeId: node.id })
+    },
+    [onSelectionChange],
+  )
+
+  const onEdgeContextMenu = useCallback(
+    (event: ReactMouseEvent, edge: CanvasFlowEdge) => {
+      event.preventDefault()
+      setSelectedEdgeIds(new Set([edge.id]))
+      onSelectionChange(new Set(), null)
+      setMenu({
+        kind: 'edge',
+        clientX: event.clientX,
+        clientY: event.clientY,
+        sourceId: edge.source,
+        targetId: edge.target,
+      })
+    },
+    [onSelectionChange],
+  )
+
+  const onStageDoubleClick = useCallback(
+    (event: ReactMouseEvent<HTMLDivElement>) => {
+      if (!canEdit) return
+      const target = event.target as HTMLElement | null
+      if (!target?.classList.contains('react-flow__pane')) return
+      const flowPos = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+      setMenu({
+        kind: 'quick-create',
+        clientX: event.clientX,
+        clientY: event.clientY,
+        flowX: Math.round(flowPos.x),
+        flowY: Math.round(flowPos.y),
+      })
+    },
+    [canEdit, rf],
+  )
+
+  const runningNodeIds = useMemo(() => {
+    const ids = new Set<string>(Object.keys(tasksByNode))
+    for (const n of canvas.nodes) {
+      if (n.latest_result?.status === 'pending' || n.latest_result?.status === 'generating') {
+        ids.add(n.id)
+      }
+    }
+    return ids
+  }, [tasksByNode, canvas.nodes])
+
+  const runningGroupIds = useMemo(
+    () => new Set(Object.keys(groupRunProgress).filter((gid) => Boolean(groupRunProgress[gid]))),
+    [groupRunProgress],
+  )
+
+  const selectedRunnableCount = useMemo(
+    () => canvas.nodes.filter((n) => selectedNodeIds.has(n.id) && n.ref_type == null && !runningNodeIds.has(n.id)).length,
+    [canvas.nodes, selectedNodeIds, runningNodeIds],
+  )
+
+  const handleMiniMapFocus = useCallback(
+    (id: string, isGroup: boolean) => {
+      if (isGroup) {
+        const group = (canvasRef.current.groups ?? []).find((g) => g.id === id)
+        if (!group) return
+        void rf.setCenter(group.x + group.width / 2, group.y + group.height / 2, {
+          zoom: Math.max(rf.getZoom(), 0.65),
+          duration: 240,
+        })
+        setSelectedGroupIds(new Set([group.id]))
+        setSelectedEdgeIds(new Set())
+        onSelectionChange(new Set(), null)
+        return
+      }
+      graphHandleRef.current?.focusNode(id)
+    },
+    [rf, onSelectionChange, graphHandleRef],
+  )
+
+  const effectiveSelectionMode = canEdit && selectionMode && !spacePanning
 
   return (
     <CanvasNodeActionContext.Provider value={actions}>
-      <div className="drama-canvas-stage" onDragOver={onDragOver} onDrop={onDrop}>
+      <div
+        ref={stageRef}
+        className={`drama-canvas-stage${spacePanning ? ' is-space-panning' : ''}${localFileDragOver ? ' is-file-drop' : ''}`}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
+        onDoubleClick={onStageDoubleClick}
+      >
         <ReactFlow
           nodes={rfNodes}
           edges={rfEdges}
           nodeTypes={CANVAS_NODE_TYPES}
+          edgeTypes={CANVAS_EDGE_TYPES}
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onNodeDragStop={onNodeDragStop}
+          onConnectStart={onConnectStart}
           onConnect={onConnect}
+          onConnectEnd={onConnectEnd}
+          onReconnectStart={onReconnectStart}
+          onReconnect={onReconnect}
+          onReconnectEnd={onReconnectEnd}
           isValidConnection={isValidConnection}
           onDelete={onDelete}
           onMoveEnd={onMoveEnd}
-          onNodeClick={(_, node) => onSelectNode(node.id)}
-          onPaneClick={() => {
-            setSelectionState({ ids: new Set(), anchorProp: null })
-            onSelectNode(null)
+          onNodeClick={(_, node) => {
+            setMenu(null)
+            setSelectedEdgeIds(new Set())
+            if (node.type === 'group') {
+              setSelectedGroupIds(new Set([node.id]))
+              onSelectionChange(new Set(), null)
+              return
+            }
+            setSelectedGroupIds(new Set())
+            onSelectionChange(new Set([node.id]), node.id)
           }}
+          onEdgeClick={(_, edge) => {
+            setMenu(null)
+            setSelectedGroupIds(new Set())
+            setSelectedEdgeIds(new Set([edge.id]))
+            onSelectionChange(new Set(), null)
+          }}
+          onPaneClick={() => {
+            setMenu(null)
+            setSelectedGroupIds(new Set())
+            setSelectedEdgeIds(new Set())
+            onSelectionChange(new Set(), null)
+          }}
+          onPaneContextMenu={onPaneContextMenu}
+          onNodeContextMenu={onNodeContextMenu}
+          onEdgeContextMenu={onEdgeContextMenu}
           defaultViewport={canvas.viewport}
           colorMode={resolved}
           onlyRenderVisibleElements
           nodesDraggable={canEdit}
           nodesConnectable={canEdit}
+          edgesReconnectable={canEdit}
           elementsSelectable
-          selectionOnDrag={canEdit && selectionMode}
-          panOnDrag={selectionMode ? [1, 2] : true}
+          selectionOnDrag={effectiveSelectionMode}
+          panOnDrag={effectiveSelectionMode ? [1, 2] : true}
+          zoomOnDoubleClick={!canEdit}
+          snapToGrid={snapToGrid}
+          snapGrid={[20, 20]}
+          connectionRadius={32}
+          connectionLineType={ConnectionLineType.Bezier}
+          connectionLineStyle={{ stroke: palette.primary, strokeWidth: 2.2, strokeDasharray: '6 4' }}
           deleteKeyCode={canEdit ? ['Backspace', 'Delete'] : null}
           minZoom={0.1}
           maxZoom={2.5}
           proOptions={{ hideAttribution: true }}
         >
           <Background gap={20} />
-          <Controls showInteractive={false} />
-          <MiniMap
-            pannable
-            zoomable
-            nodeColor={(node) => {
-              if (node.type === 'text') return palette.primary
-              if (node.type === 'image') return palette.success
-              return palette.warning
-            }}
+
+          <CanvasBottomControls
+            canEdit={canEdit}
+            selectionMode={selectionMode}
+            spacePanning={spacePanning}
+            snapToGrid={snapToGrid}
+            minimapVisible={minimapVisible}
+            hasNodes={canvas.nodes.length > 0}
+            onToggleSelectionMode={props.onToggleSelectionMode}
+            onZoomIn={() => void rf.zoomIn({ duration: 150 })}
+            onZoomOut={() => void rf.zoomOut({ duration: 150 })}
+            onZoomTo={(zoom) => void rf.zoomTo(zoom, { duration: 150 })}
+            onFitView={() => void rf.fitView({ padding: 0.16, duration: 220 })}
+            onToggleSnap={() => setSnapToGrid((v) => !v)}
+            onAutoLayout={props.onAutoLayout}
+            onToggleMinimap={() => setMinimapVisible((v) => !v)}
+            onOpenShortcuts={props.onOpenShortcuts}
           />
+
+          {canEdit && (
+            <CanvasMultiSelectBar
+              selectedCount={selectedNodeIds.size}
+              runnableCount={selectedRunnableCount}
+              canGenerate={canGenerate}
+              onGroup={() => props.onGroupSelected([...selectedNodeIds])}
+              onSaveWorkflow={() => props.onSaveSelectionAsWorkflow([...selectedNodeIds])}
+              onAlign={props.onAlignSelected}
+              onBatchRun={props.onBatchRunSelected}
+              onCopy={() => props.onCopySelected()}
+              onDelete={() => props.onDeleteElements([...selectedNodeIds], [], [...selectedGroupIdsRef.current])}
+            />
+          )}
+
+          {minimapVisible && (
+            <CanvasMiniMap
+              nodes={canvas.nodes}
+              groups={canvas.groups ?? []}
+              runningNodeIds={runningNodeIds}
+              onFitView={() => void rf.fitView({ padding: 0.16, duration: 220 })}
+              onFocusItem={handleMiniMapFocus}
+              onClose={() => setMinimapVisible(false)}
+            />
+          )}
         </ReactFlow>
+
+        {localFileDragOver && (
+          <div className="drama-canvas-drop-hint">松开鼠标即可在落点新建图片/视频节点并上传</div>
+        )}
+
+        <CanvasContextMenu
+          menu={menu}
+          capabilities={actions.capabilities}
+          nodes={canvas.nodes}
+          edges={canvas.edges}
+          groups={canvas.groups ?? []}
+          selectedNodeIds={selectedNodeIds}
+          runningNodeIds={runningNodeIds}
+          runningGroupIds={runningGroupIds}
+          hasClipboard={props.hasClipboard}
+          canUndo={props.canUndo}
+          canRedo={props.canRedo}
+          onClose={() => setMenu(null)}
+          onCreateNode={props.onCreateNodeAt}
+          onCreateEmptyGroup={props.onCreateEmptyGroupAt}
+          onPasteAt={props.onPasteAt}
+          onAutoLayout={props.onAutoLayout}
+          onFitView={() => void rf.fitView({ padding: 0.16, duration: 220 })}
+          onResetZoom={() => void rf.zoomTo(1, { duration: 150 })}
+          onUndo={props.onUndo}
+          onRedo={props.onRedo}
+          onOpenInspector={actions.onOpenInspector}
+          onRunNode={actions.onRunNode}
+          onCancelNode={actions.onCancelNode}
+          onPreviewImage={actions.onPreviewImage}
+          onCopySelected={props.onCopySelected}
+          onDuplicateNode={actions.onDuplicateNode}
+          onDeleteNodes={(ids) => props.onDeleteElements(ids, [], [])}
+          onDeleteEdge={onDeleteEdge}
+          onDisconnectNodeEdges={props.onDisconnectNodeEdges}
+          onFocusNode={(nid) => graphHandleRef.current?.focusNode(nid)}
+          onGroupSelected={props.onGroupSelected}
+          onAssignNodeGroup={props.onAssignNodeGroup}
+          onSaveSelectionAsWorkflow={props.onSaveSelectionAsWorkflow}
+          onUpdateGroup={(gid, patch) => actions.onUpdateGroup(gid, patch)}
+          onRunGroup={actions.onRunGroup}
+          onStopGroupRun={actions.onStopGroupRun}
+          onUngroup={actions.onUngroup}
+          onDeleteGroupWithMembers={actions.onDeleteGroupWithMembers}
+          onOpenWorkflowSidebar={props.onOpenWorkflowSidebar}
+          onDeriveFromNode={props.onDeriveFromNode}
+        />
       </div>
     </CanvasNodeActionContext.Provider>
   )

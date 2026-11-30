@@ -19,6 +19,7 @@ function makeNode(
   return {
     id,
     canvas_id: 1,
+    group_id: null,
     type,
     x: 0,
     y: 0,
@@ -47,6 +48,7 @@ function makeCanvas(nodes: CanvasNode[], edges: Array<{ source_id: string; targe
     name: '测试画布',
     viewport: { x: 0, y: 0, zoom: 1 },
     revision,
+    groups: [],
     nodes,
     edges,
     created_at: '2026-11-29T00:00:00Z',

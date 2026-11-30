@@ -3,6 +3,7 @@
 import type {
   CanvasDetail,
   CanvasEdge,
+  CanvasGroup,
   CanvasNode,
   CanvasNodeSettings,
   CanvasOp,
@@ -16,6 +17,7 @@ import type {
 
 export const MAX_CANVASES_PER_SERIES = 10
 export const MAX_NODES_PER_CANVAS = 300
+export const MAX_GROUPS_PER_CANVAS = 50
 export const MAX_RESULTS_PER_NODE = 10
 
 export type MinimalNode = Pick<CanvasNode, 'id' | 'type' | 'ref_type'>
@@ -110,12 +112,19 @@ export function opSummary(op: CanvasOp, nodeMap?: ReadonlyMap<string, CanvasNode
     return node ? nodeDisplayTitle(node) : `节点 #${id.slice(0, 6)}`
   }
   switch (op.op) {
+    case 'add_group':
+      return `新增分组「${op.title || '新建分组'}」`
+    case 'update_group':
+      return `更新分组 #${op.id.slice(0, 6)}`
+    case 'delete_group':
+      return `删除分组 #${op.id.slice(0, 6)}`
     case 'add_node':
       return `新增${op.ref_type ? `${refTypeLabel(op.ref_type)}引用` : nodeTypeLabel(op.type)}节点`
     case 'update_node': {
       const parts: string[] = []
       if (op.x !== undefined || op.y !== undefined) parts.push('移动位置')
       if (op.width !== undefined || op.height !== undefined) parts.push('调整尺寸')
+      if (op.group_id !== undefined) parts.push(op.group_id ? '加入分组' : '移出分组')
       if (op.text !== undefined) parts.push('修改文本')
       if (op.settings !== undefined) parts.push('修改参数')
       return `${nameOf(op.id)}：${parts.join('、') || '更新'}`
@@ -203,6 +212,7 @@ export function cloneCanvas(canvas: CanvasDetail): CanvasDetail {
   return {
     ...canvas,
     viewport: { ...canvas.viewport },
+    groups: (canvas.groups ?? []).map((group) => ({ ...group })),
     nodes: canvas.nodes.map((node) => ({
       ...node,
       settings: { ...node.settings },
@@ -231,7 +241,47 @@ export function applyOpLocally(
   sources: CanvasSources | null = null,
 ): CanvasDetail {
   const now = new Date().toISOString()
+  const existingGroups = canvas.groups ?? []
   switch (op.op) {
+    case 'add_group': {
+      if (existingGroups.some((g) => g.id === op.id)) return canvas
+      const group: CanvasGroup = {
+        id: op.id,
+        canvas_id: canvas.id,
+        title: op.title?.trim() || '新建分组',
+        color: op.color ?? 'default',
+        x: op.x,
+        y: op.y,
+        width: op.width,
+        height: op.height,
+        created_at: now,
+        updated_at: now,
+      }
+      return { ...canvas, groups: [...existingGroups, group] }
+    }
+    case 'update_group': {
+      let changed = false
+      const groups = existingGroups.map((group) => {
+        if (group.id !== op.id) return group
+        changed = true
+        return {
+          ...group,
+          title: op.title !== undefined ? op.title : group.title,
+          color: op.color !== undefined ? op.color : group.color,
+          x: op.x !== undefined ? op.x : group.x,
+          y: op.y !== undefined ? op.y : group.y,
+          width: op.width !== undefined ? op.width : group.width,
+          height: op.height !== undefined ? op.height : group.height,
+          updated_at: now,
+        }
+      })
+      return changed ? { ...canvas, groups } : canvas
+    }
+    case 'delete_group': {
+      const groups = existingGroups.filter((g) => g.id !== op.id)
+      const nodes = canvas.nodes.map((node) => (node.group_id === op.id ? { ...node, group_id: null } : node))
+      return { ...canvas, groups, nodes }
+    }
     case 'add_node': {
       if (canvas.nodes.some((n) => n.id === op.id)) return canvas
       const refType = op.ref_type ?? null
@@ -239,6 +289,7 @@ export function applyOpLocally(
       const node: CanvasNode = {
         id: op.id,
         canvas_id: canvas.id,
+        group_id: op.group_id ?? null,
         type: op.type,
         x: op.x,
         y: op.y,
@@ -269,6 +320,7 @@ export function applyOpLocally(
           y: op.y !== undefined ? op.y : node.y,
           width: op.width !== undefined ? op.width : node.width,
           height: op.height !== undefined ? op.height : node.height,
+          group_id: op.group_id !== undefined ? op.group_id : node.group_id,
           text: op.text !== undefined && node.ref_type == null ? op.text : node.text,
           settings: op.settings !== undefined && node.ref_type == null ? { ...op.settings } : node.settings,
           updated_at: now,
@@ -346,6 +398,60 @@ export function coalesceOps(existing: readonly CanvasOp[], incoming: CanvasOp): 
     return filtered
   }
 
+  if (incoming.op === 'update_group') {
+    const addIdx = next.findIndex((item) => item.op === 'add_group' && item.id === incoming.id)
+    if (addIdx >= 0) {
+      const target = next[addIdx] as Extract<CanvasOp, { op: 'add_group' }>
+      next[addIdx] = {
+        ...target,
+        ...(incoming.title !== undefined ? { title: incoming.title } : {}),
+        ...(incoming.color !== undefined ? { color: incoming.color } : {}),
+        x: incoming.x !== undefined ? incoming.x : target.x,
+        y: incoming.y !== undefined ? incoming.y : target.y,
+        width: incoming.width !== undefined ? incoming.width : target.width,
+        height: incoming.height !== undefined ? incoming.height : target.height,
+      }
+      return next
+    }
+    const updIdx = next.findIndex((item) => item.op === 'update_group' && item.id === incoming.id)
+    if (updIdx >= 0) {
+      const prev = next[updIdx] as Extract<CanvasOp, { op: 'update_group' }>
+      next[updIdx] = {
+        ...prev,
+        ...(incoming.title !== undefined ? { title: incoming.title } : {}),
+        ...(incoming.color !== undefined ? { color: incoming.color } : {}),
+        ...(incoming.x !== undefined ? { x: incoming.x } : {}),
+        ...(incoming.y !== undefined ? { y: incoming.y } : {}),
+        ...(incoming.width !== undefined ? { width: incoming.width } : {}),
+        ...(incoming.height !== undefined ? { height: incoming.height } : {}),
+      }
+      return next
+    }
+    next.push({ ...incoming })
+    return next
+  }
+
+  if (incoming.op === 'delete_group') {
+    const addedLocally = next.some((item) => item.op === 'add_group' && item.id === incoming.id)
+    const stripped: CanvasOp[] = []
+    for (const item of next) {
+      if ((item.op === 'add_group' || item.op === 'update_group') && item.id === incoming.id) continue
+      if (item.op === 'add_node' && item.group_id === incoming.id) {
+        stripped.push({ ...item, group_id: null })
+        continue
+      }
+      if (item.op === 'update_node' && item.group_id === incoming.id) {
+        const rest = { ...item }
+        delete rest.group_id
+        if (Object.keys(rest).length > 2) stripped.push(rest)
+        continue
+      }
+      stripped.push(item)
+    }
+    if (!addedLocally) stripped.push({ ...incoming })
+    return stripped
+  }
+
   if (incoming.op === 'update_node') {
     const addIdx = next.findIndex((item) => item.op === 'add_node' && item.id === incoming.id)
     if (addIdx >= 0) {
@@ -356,6 +462,7 @@ export function coalesceOps(existing: readonly CanvasOp[], incoming: CanvasOp): 
         y: incoming.y !== undefined ? incoming.y : target.y,
         width: incoming.width !== undefined ? incoming.width : target.width,
         height: incoming.height !== undefined ? incoming.height : target.height,
+        ...(incoming.group_id !== undefined ? { group_id: incoming.group_id } : {}),
         ...(target.ref_type == null && incoming.text !== undefined ? { text: incoming.text } : {}),
         ...(target.ref_type == null && incoming.settings !== undefined
           ? { settings: { ...incoming.settings } }
@@ -372,6 +479,7 @@ export function coalesceOps(existing: readonly CanvasOp[], incoming: CanvasOp): 
         ...(incoming.y !== undefined ? { y: incoming.y } : {}),
         ...(incoming.width !== undefined ? { width: incoming.width } : {}),
         ...(incoming.height !== undefined ? { height: incoming.height } : {}),
+        ...(incoming.group_id !== undefined ? { group_id: incoming.group_id } : {}),
         ...(incoming.text !== undefined ? { text: incoming.text } : {}),
         ...(incoming.settings !== undefined ? { settings: { ...incoming.settings } } : {}),
       }
@@ -476,6 +584,38 @@ export function replayOpsOnServer(
 
   for (const op of pendingOps) {
     switch (op.op) {
+      case 'add_group': {
+        if ((working.groups ?? []).some((g) => g.id === op.id)) {
+          droppedOps.push({ op, reason: '画布上已存在同 ID 分组', kind: 'dropped' })
+          continue
+        }
+        if ((working.groups ?? []).length >= MAX_GROUPS_PER_CANVAS) {
+          droppedOps.push({ op, reason: `画布分组数已达上限（${MAX_GROUPS_PER_CANVAS}）`, kind: 'dropped' })
+          continue
+        }
+        working = applyOpLocally(working, op, sources)
+        validOps.push(op)
+        break
+      }
+      case 'update_group': {
+        const cur = (working.groups ?? []).find((g) => g.id === op.id)
+        if (!cur) {
+          droppedOps.push({ op, reason: '目标分组已在最新画布中被删除', kind: 'dropped' })
+          continue
+        }
+        working = applyOpLocally(working, op, sources)
+        validOps.push(op)
+        break
+      }
+      case 'delete_group': {
+        if (!(working.groups ?? []).some((g) => g.id === op.id)) {
+          redundantCount += 1
+          continue
+        }
+        working = applyOpLocally(working, op, sources)
+        validOps.push(op)
+        break
+      }
       case 'add_node': {
         if (working.nodes.some((n) => n.id === op.id)) {
           droppedOps.push({ op, reason: '画布上已存在同 ID 节点', kind: 'dropped' })
@@ -485,8 +625,12 @@ export function replayOpsOnServer(
           droppedOps.push({ op, reason: `画布节点数已达上限（${MAX_NODES_PER_CANVAS}）`, kind: 'dropped' })
           continue
         }
-        working = applyOpLocally(working, op, sources)
-        validOps.push(op)
+        const safeOp: CanvasOp =
+          op.group_id && !(working.groups ?? []).some((g) => g.id === op.group_id)
+            ? { ...op, group_id: null }
+            : op
+        working = applyOpLocally(working, safeOp, sources)
+        validOps.push(safeOp)
         break
       }
       case 'update_node': {
@@ -497,6 +641,10 @@ export function replayOpsOnServer(
         }
         if (cur.ref_type != null && (op.text !== undefined || op.settings !== undefined)) {
           droppedOps.push({ op, reason: '引用节点只读，无法修改文本或参数', kind: 'dropped' })
+          continue
+        }
+        if (op.group_id && !(working.groups ?? []).some((g) => g.id === op.group_id)) {
+          droppedOps.push({ op, reason: '目标分组已在最新画布中被删除', kind: 'dropped' })
           continue
         }
         const base = baseNodes.get(op.id)
@@ -599,6 +747,8 @@ export function replayOpsOnServer(
 /** 计算把 serverCanvas 强制覆盖为 localCanvas 所需的合法操作批次（用于冲突兜底「保留我的版本并覆盖」）。 */
 export function buildForceOverwriteOps(serverCanvas: CanvasDetail, localCanvas: CanvasDetail): CanvasOp[] {
   const ops: CanvasOp[] = []
+  const serverGroups = new Map((serverCanvas.groups ?? []).map((g) => [g.id, g]))
+  const localGroups = new Map((localCanvas.groups ?? []).map((g) => [g.id, g]))
   const serverNodes = new Map(serverCanvas.nodes.map((n) => [n.id, n]))
   const localNodes = new Map(localCanvas.nodes.map((n) => [n.id, n]))
 
@@ -618,12 +768,44 @@ export function buildForceOverwriteOps(serverCanvas: CanvasDetail, localCanvas: 
     }
   }
 
-  // 2. 删除本地不存在的服务端节点
+  // 2. 删除本地不存在的服务端节点与分组
   for (const id of deletedNodeIds) {
     ops.push({ op: 'delete_node', id })
   }
+  for (const sGroup of serverCanvas.groups ?? []) {
+    if (!localGroups.has(sGroup.id)) {
+      ops.push({ op: 'delete_group', id: sGroup.id })
+    }
+  }
 
-  // 3. 新增本地存在但服务端没有的节点
+  // 3. 新增与更新分组（先于节点创建，确保节点 group_id 有效）
+  for (const lGroup of localCanvas.groups ?? []) {
+    const sGroup = serverGroups.get(lGroup.id)
+    if (!sGroup) {
+      ops.push({
+        op: 'add_group',
+        id: lGroup.id,
+        title: lGroup.title,
+        color: lGroup.color,
+        x: lGroup.x,
+        y: lGroup.y,
+        width: lGroup.width,
+        height: lGroup.height,
+      })
+      continue
+    }
+    const patch: Extract<CanvasOp, { op: 'update_group' }> = { op: 'update_group', id: lGroup.id }
+    let dirty = false
+    if (lGroup.title !== sGroup.title) { patch.title = lGroup.title; dirty = true }
+    if (lGroup.color !== sGroup.color) { patch.color = lGroup.color; dirty = true }
+    if (lGroup.x !== sGroup.x) { patch.x = lGroup.x; dirty = true }
+    if (lGroup.y !== sGroup.y) { patch.y = lGroup.y; dirty = true }
+    if (lGroup.width !== sGroup.width) { patch.width = lGroup.width; dirty = true }
+    if (lGroup.height !== sGroup.height) { patch.height = lGroup.height; dirty = true }
+    if (dirty) ops.push(patch)
+  }
+
+  // 4. 新增本地存在但服务端没有的节点
   for (const lNode of localCanvas.nodes) {
     if (serverNodes.has(lNode.id)) continue
     ops.push({
@@ -634,13 +816,14 @@ export function buildForceOverwriteOps(serverCanvas: CanvasDetail, localCanvas: 
       y: lNode.y,
       ...(lNode.width != null ? { width: lNode.width } : {}),
       ...(lNode.height != null ? { height: lNode.height } : {}),
+      ...(lNode.group_id != null ? { group_id: lNode.group_id } : {}),
       ...(lNode.ref_type != null && lNode.ref_id != null
         ? { ref_type: lNode.ref_type, ref_id: lNode.ref_id }
         : { text: lNode.text, settings: { ...lNode.settings } }),
     })
   }
 
-  // 4. 更新两边都存在的节点差异
+  // 5. 更新两边都存在的节点差异
   for (const lNode of localCanvas.nodes) {
     const sNode = serverNodes.get(lNode.id)
     if (!sNode) continue
@@ -660,6 +843,10 @@ export function buildForceOverwriteOps(serverCanvas: CanvasDetail, localCanvas: 
     }
     if (lNode.height !== sNode.height) {
       patch.height = lNode.height
+      dirty = true
+    }
+    if ((lNode.group_id ?? null) !== (sNode.group_id ?? null)) {
+      patch.group_id = lNode.group_id ?? null
       dirty = true
     }
     if (lNode.ref_type == null && sNode.ref_type == null) {

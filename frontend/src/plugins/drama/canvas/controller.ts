@@ -9,6 +9,7 @@
 import { errorMessage } from '../../../api/client'
 import { isAbortError } from '../../../api/sse'
 import { isStaleRevisionError } from './api'
+import { CanvasUndoRedoHistory, filterExecutableHistoryOps } from './history'
 import {
   applyOpsLocally,
   buildForceOverwriteOps,
@@ -26,6 +27,9 @@ export interface CanvasControllerSnapshot {
   pendingOps: CanvasOp[]
   inFlightOps: CanvasOp[]
   canUndo: boolean
+  canRedo: boolean
+  undoLabel: string
+  redoLabel: string
   saveStatus: SaveStatus
   error: string
   notice: string
@@ -45,8 +49,8 @@ export class CanvasSyncController {
   private localCanvas: CanvasDetail
   private pendingOps: CanvasOp[] = []
   private inFlightOps: CanvasOp[] = []
-  /** 仅记录尚未提交的本地历史（每条记录压入前待提交队列的快照，用于 Ctrl+Z）。 */
-  private undoStack: CanvasOp[][] = []
+  /** 会话级撤销/重做历史栈（跨越防抖提交，通过逆向 CanvasOp 撤回/重做）。 */
+  private readonly history = new CanvasUndoRedoHistory()
   private saveStatus: SaveStatus = 'idle'
   private error = ''
   private notice = ''
@@ -81,7 +85,10 @@ export class CanvasSyncController {
       localCanvas: this.localCanvas,
       pendingOps: this.pendingOps,
       inFlightOps: this.inFlightOps,
-      canUndo: this.undoStack.length > 0 && this.conflict === null,
+      canUndo: this.history.canUndo && this.conflict === null,
+      canRedo: this.history.canRedo && this.conflict === null,
+      undoLabel: this.history.undoLabel,
+      redoLabel: this.history.redoLabel,
       saveStatus: this.saveStatus,
       error: this.error,
       notice: this.notice,
@@ -117,7 +124,15 @@ export class CanvasSyncController {
   }
 
   /** 入队一组本地操作并立即更新乐观视图。 */
-  enqueue(ops: CanvasOp | readonly CanvasOp[], { recordUndo = true, immediate = false } = {}): void {
+  enqueue(
+    ops: CanvasOp | readonly CanvasOp[],
+    {
+      recordUndo = true,
+      immediate = false,
+      label,
+      mergeKey,
+    }: { recordUndo?: boolean; immediate?: boolean; label?: string; mergeKey?: string } = {},
+  ): void {
     const list = Array.isArray(ops) ? ops : [ops]
     if (list.length === 0) return
     if (this.conflict !== null) {
@@ -131,9 +146,9 @@ export class CanvasSyncController {
       this.emit()
       return
     }
+    const beforeCanvas = this.localCanvas
     if (recordUndo) {
-      this.undoStack.push(this.pendingOps.map((item) => ({ ...item })))
-      if (this.undoStack.length > 50) this.undoStack.shift()
+      this.history.record(beforeCanvas, list, { label, mergeKey, sources: this.sources })
     }
     for (const op of list) {
       this.pendingOps = coalesceOps(this.pendingOps, op)
@@ -148,25 +163,49 @@ export class CanvasSyncController {
     if (immediate) {
       this.clearTimer()
       void this.flush()
-    } else {
+    } else if (this.pendingOps.length > 0) {
       this.scheduleFlush()
+    } else {
+      this.clearTimer()
     }
   }
 
-  /** 撤销最近一次尚未提交的本地操作。 */
-  undo(): boolean {
-    if (this.conflict !== null || this.undoStack.length === 0) return false
-    const previous = this.undoStack.pop()!
-    this.pendingOps = previous
-    this.recomputeLocal()
-    this.error = ''
-    if (this.inFlightOps.length === 0) {
-      this.saveStatus = this.pendingOps.length > 0 ? 'dirty' : 'idle'
+  /** 撤销最近一次会话级编辑（即使已自动提交至服务端，也会生成逆向操作回退并同步）。 */
+  undo(busyNodeIds?: ReadonlySet<string>): { ok: boolean; label: string; blockedRunning: boolean } {
+    if (this.conflict !== null) return { ok: false, label: '', blockedRunning: false }
+    const entry = this.history.popUndo()
+    if (!entry) return { ok: false, label: '', blockedRunning: false }
+    const { ops, blockedRunning } = filterExecutableHistoryOps(
+      this.localCanvas,
+      entry.undoOps,
+      busyNodeIds,
+      this.sources,
+    )
+    if (ops.length === 0) {
+      this.emit()
+      return { ok: false, label: entry.label, blockedRunning }
     }
-    this.emit()
-    if (this.pendingOps.length > 0) this.scheduleFlush()
-    else this.clearTimer()
-    return true
+    this.enqueue(ops, { recordUndo: false })
+    return { ok: true, label: entry.label, blockedRunning }
+  }
+
+  /** 重做最近一次撤销的编辑。 */
+  redo(busyNodeIds?: ReadonlySet<string>): { ok: boolean; label: string; blockedRunning: boolean } {
+    if (this.conflict !== null) return { ok: false, label: '', blockedRunning: false }
+    const entry = this.history.popRedo()
+    if (!entry) return { ok: false, label: '', blockedRunning: false }
+    const { ops, blockedRunning } = filterExecutableHistoryOps(
+      this.localCanvas,
+      entry.redoOps,
+      busyNodeIds,
+      this.sources,
+    )
+    if (ops.length === 0) {
+      this.emit()
+      return { ok: false, label: entry.label, blockedRunning }
+    }
+    this.enqueue(ops, { recordUndo: false })
+    return { ok: true, label: entry.label, blockedRunning }
   }
 
   /** 立即提交当前队列；若已有请求在途则等在途结束后自动继续提交。 */
@@ -179,7 +218,6 @@ export class CanvasSyncController {
     const batch = this.pendingOps
     this.inFlightOps = batch
     this.pendingOps = []
-    this.undoStack = []
     this.saveStatus = 'saving'
     this.error = ''
     this.notice = ''
@@ -255,7 +293,7 @@ export class CanvasSyncController {
     this.conflict = null
     this.serverCanvas = serverCanvas
     this.pendingOps = replay.validOps
-    this.undoStack = []
+    this.history.clear()
     this.recomputeLocal()
     this.error = ''
     if (this.pendingOps.length === 0) {
@@ -280,7 +318,7 @@ export class CanvasSyncController {
     this.localCanvas = latest
     this.pendingOps = []
     this.inFlightOps = []
-    this.undoStack = []
+    this.history.clear()
     this.error = ''
     this.notice = '已重新载入服务端最新画布'
     this.saveStatus = 'idle'
@@ -295,7 +333,7 @@ export class CanvasSyncController {
     this.conflict = null
     this.serverCanvas = serverCanvas
     this.pendingOps = overwriteOps
-    this.undoStack = []
+    this.history.clear()
     this.recomputeLocal()
     this.error = ''
     if (overwriteOps.length === 0) {

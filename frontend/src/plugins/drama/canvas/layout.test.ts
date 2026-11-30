@@ -1,0 +1,246 @@
+import { describe, expect, it } from 'vitest'
+import {
+  allowedTypesForPort,
+  buildPasteClipboardOps,
+  buildSubgraphClipboard,
+  buildWorkflowInsertOps,
+  computeAlignment,
+  computeAutoLayout,
+  computeDerivedNodePosition,
+  computeGroupBounds,
+  computeTopologicalLevels,
+  extractWorkflowGraph,
+} from './layout'
+import { validateConnection } from './model'
+import { BUILTIN_WORKFLOW_PRESETS } from './workflowPresets'
+import type { CanvasGroup, CanvasNode } from './types'
+
+function makeNode(id: string, overrides: Partial<CanvasNode> = {}): CanvasNode {
+  return {
+    id,
+    canvas_id: 1,
+    group_id: null,
+    type: 'text',
+    x: 0,
+    y: 0,
+    width: null,
+    height: null,
+    ref_type: null,
+    ref_id: null,
+    text: '',
+    settings: {},
+    current_result_id: null,
+    current_result: null,
+    latest_result: null,
+    result_count: 0,
+    reference: null,
+    created_at: '2026-11-30T00:00:00Z',
+    updated_at: '2026-11-30T00:00:00Z',
+    ...overrides,
+  }
+}
+
+function makeGroup(id: string, overrides: Partial<CanvasGroup> = {}): CanvasGroup {
+  return {
+    id,
+    canvas_id: 1,
+    title: '分组',
+    color: 'blue',
+    x: 0,
+    y: 0,
+    width: 400,
+    height: 300,
+    created_at: '2026-11-30T00:00:00Z',
+    updated_at: '2026-11-30T00:00:00Z',
+    ...overrides,
+  }
+}
+
+describe('画布排版、端口规则、对齐与工作流抽取纯逻辑', () => {
+  it('allowedTypesForPort 与 DAG 连线规则严格一致', () => {
+    expect(allowedTypesForPort({ type: 'text', ref_type: null }, 'source')).toEqual(['image', 'video', 'text'])
+    expect(allowedTypesForPort({ type: 'image', ref_type: null }, 'source')).toEqual(['video', 'image'])
+    expect(allowedTypesForPort({ type: 'image', ref_type: 'look' }, 'source')).toEqual(['video', 'image'])
+    expect(allowedTypesForPort({ type: 'video', ref_type: null }, 'source')).toEqual([])
+    expect(allowedTypesForPort({ type: 'video', ref_type: 'shot' }, 'source')).toEqual(['image', 'video', 'text'])
+    expect(allowedTypesForPort({ type: 'text', ref_type: null }, 'target')).toEqual(['text'])
+    expect(allowedTypesForPort({ type: 'video', ref_type: null }, 'target')).toEqual(['text', 'image'])
+    expect(allowedTypesForPort({ type: 'image', ref_type: 'scene' }, 'target')).toEqual([])
+  })
+
+  it('computeDerivedNodePosition 自动避开已有重叠节点', () => {
+    const anchor = makeNode('a', { x: 0, y: 100 })
+    const occupied = makeNode('b', { x: 376, y: 100 })
+    const pos = computeDerivedNodePosition(anchor, 'downstream', [anchor, occupied])
+    expect(pos.x).toBe(376)
+    expect(pos.y).toBeGreaterThan(100)
+  })
+
+  it('computeAutoLayout 按拓扑从左到右分层排布并更新分组包围盒', () => {
+    const g1 = makeGroup('g1')
+    const nodes = [
+      makeNode('n1', { group_id: 'g1', x: 500, y: 300 }),
+      makeNode('n2', { type: 'image', group_id: 'g1', x: 100, y: 100 }),
+      makeNode('n3', { type: 'video', x: 50, y: 200 }),
+      makeNode('iso', { x: 900, y: 400 }),
+    ]
+    const edges = [
+      { source_id: 'n1', target_id: 'n2' },
+      { source_id: 'n2', target_id: 'n3' },
+    ]
+    const { nodeMoves, groupMoves } = computeAutoLayout(nodes, edges, [g1])
+    const pos = new Map(nodeMoves.map((m) => [m.id, m]))
+    expect(pos.get('n1')!.x).toBeLessThan(pos.get('n2')!.x)
+    expect(pos.get('n2')!.x).toBeLessThan(pos.get('n3')!.x)
+    expect(pos.get('iso')!.y).toBeGreaterThan(pos.get('n1')!.y)
+    expect(groupMoves).toHaveLength(1)
+    expect(groupMoves[0].width).toBeGreaterThan(500)
+  })
+
+  it('computeAlignment 支持左对齐与水平等距分布', () => {
+    const nodes = [
+      makeNode('a', { x: 100, y: 50 }),
+      makeNode('b', { x: 260, y: 80 }),
+      makeNode('c', { x: 900, y: 120 }),
+    ]
+    const leftMoves = computeAlignment(nodes, new Set(['a', 'b', 'c']), 'left')
+    expect(leftMoves).toEqual([
+      { id: 'b', x: 100, y: 80 },
+      { id: 'c', x: 100, y: 120 },
+    ])
+    const distMoves = computeAlignment(nodes, new Set(['a', 'b', 'c']), 'distribute-x')
+    expect(distMoves).toHaveLength(1)
+    expect(distMoves[0].id).toBe('b')
+    expect(distMoves[0].x).toBe(500)
+  })
+
+  it('子图复制粘贴保留内部连线、分组与引用关系并重生成 UUID', () => {
+    const g1 = makeGroup('g1', { x: 0, y: 0, width: 600, height: 300 })
+    const nodes = [
+      makeNode('n1', { group_id: 'g1', x: 20, y: 40, text: '上游' }),
+      makeNode('n2', { group_id: 'g1', type: 'image', ref_type: 'look', ref_id: 7, x: 20, y: 200 }),
+      makeNode('n3', { group_id: 'g1', type: 'video', x: 340, y: 100 }),
+      makeNode('ext', { x: 800, y: 100 }),
+    ]
+    const edges = [
+      { source_id: 'n1', target_id: 'n3' },
+      { source_id: 'n2', target_id: 'n3' },
+      { source_id: 'n1', target_id: 'ext' }, // 外部边应忽略
+    ]
+    const clip = buildSubgraphClipboard(nodes, edges, [g1], new Set(), new Set(['g1']))
+    expect(clip).not.toBeNull()
+    expect(clip!.nodes).toHaveLength(3)
+    expect(clip!.edges).toHaveLength(2)
+
+    let seq = 1
+    const pasted = buildPasteClipboardOps(clip!, { x: 500, y: 400 }, 4, 1, () => `uuid-${seq++}`)
+    expect(pasted.createdGroupIds).toEqual(['uuid-1'])
+    expect(pasted.createdNodeIds).toEqual(['uuid-2', 'uuid-3', 'uuid-4'])
+    const addEdges = pasted.ops.filter((op) => op.op === 'add_edge')
+    expect(addEdges).toHaveLength(2)
+  })
+
+  it('extractWorkflowGraph 自动剥离 ai_config_id 并将剧内引用节点转为通用占位节点', () => {
+    const g1 = makeGroup('g1')
+    const nodes = [
+      makeNode('look1', {
+        type: 'image',
+        ref_type: 'look',
+        ref_id: 5,
+        group_id: 'g1',
+        x: 10,
+        y: 20,
+        reference: {
+          ref_type: 'look',
+          ref_id: 5,
+          deleted: false,
+          title: '主角常服',
+          subtitle: '默认造型',
+          prompt: '玄色长袍',
+          media_object_id: 'm1',
+          poster_object_id: null,
+          duration_ms: null,
+          episode_id: null,
+        },
+      }),
+      makeNode('shot1', {
+        type: 'video',
+        ref_type: 'shot',
+        ref_id: 9,
+        group_id: 'g1',
+        x: 10,
+        y: 260,
+        reference: {
+          ref_type: 'shot',
+          ref_id: 9,
+          deleted: false,
+          title: '第1镜',
+          subtitle: '第1集',
+          prompt: '推进特写',
+          media_object_id: null,
+          poster_object_id: null,
+          duration_ms: null,
+          episode_id: 1,
+        },
+      }),
+      makeNode('vid1', {
+        type: 'video',
+        group_id: 'g1',
+        x: 340,
+        y: 120,
+        settings: { ai_config_id: 12, aspect_ratio: '16:9', duration_seconds: 5 },
+      }),
+    ]
+    const edges = [
+      { source_id: 'look1', target_id: 'vid1' },
+      { source_id: 'shot1', target_id: 'vid1' },
+    ]
+    const extracted = extractWorkflowGraph(nodes, edges, [g1], new Set(), new Set(['g1']))
+    expect(extracted).not.toBeNull()
+    expect(extracted!.convertedRefCount).toBe(2)
+    expect(extracted!.graph.nodes[0].type).toBe('image')
+    expect(extracted!.graph.nodes[0].text).toBe('玄色长袍')
+    expect(extracted!.graph.nodes[1].type).toBe('text') // shot 引用转为 text 节点
+    expect(extracted!.graph.nodes[1].text).toBe('推进特写')
+    expect(extracted!.graph.nodes[2].settings).toEqual({ aspect_ratio: '16:9', duration_seconds: 5 })
+
+    // 校验 3 套内置预设全部符合画布连线规则
+    for (const preset of BUILTIN_WORKFLOW_PRESETS) {
+      const miniNodes = preset.graph.nodes.map((n) => ({ id: n.key, type: n.type, ref_type: null }))
+      const builtEdges: Array<{ source_id: string; target_id: string }> = []
+      for (const edge of preset.graph.edges) {
+        const res = validateConnection(miniNodes, builtEdges, edge.source_key, edge.target_key)
+        expect(res.ok).toBe(true)
+        builtEdges.push({ source_id: edge.source_key, target_id: edge.target_key })
+      }
+      const inserted = buildWorkflowInsertOps(preset.graph, { x: 100, y: 100 }, 0, 0)
+      expect(inserted.createdNodeIds).toHaveLength(preset.graph.nodes.length)
+    }
+  })
+
+  it('computeTopologicalLevels 按上游到下游划分整组执行波次并排除引用节点', () => {
+    const nodes = [
+      makeNode('ref', { type: 'image', ref_type: 'look', ref_id: 1 }),
+      makeNode('t1', { type: 'text' }),
+      makeNode('t2', { type: 'text' }),
+      makeNode('img', { type: 'image' }),
+      makeNode('vid', { type: 'video' }),
+    ]
+    const edges = [
+      { source_id: 'ref', target_id: 'img' },
+      { source_id: 't1', target_id: 't2' },
+      { source_id: 't2', target_id: 'img' },
+      { source_id: 'img', target_id: 'vid' },
+    ]
+    const levels = computeTopologicalLevels(new Set(['ref', 't1', 't2', 'img', 'vid']), nodes, edges)
+    expect(levels).toEqual([['t1'], ['t2'], ['img'], ['vid']])
+  })
+
+  it('computeGroupBounds 生成包含边距与标题高度的外接框', () => {
+    const bounds = computeGroupBounds([makeNode('a', { x: 100, y: 200 })])
+    expect(bounds.x).toBe(72)
+    expect(bounds.y).toBe(146)
+    expect(bounds.width).toBeGreaterThanOrEqual(320)
+    expect(bounds.height).toBeGreaterThanOrEqual(220)
+  })
+})

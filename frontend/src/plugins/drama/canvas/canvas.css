@@ -62,7 +62,7 @@
 }
 
 .drama-canvas-sidebar {
-  width: 272px;
+  width: 280px;
   flex-shrink: 0;
   background: var(--color-surface-raised);
   border-right: 1px solid var(--color-border);
@@ -91,16 +91,55 @@
   position: relative;
 }
 
-/* 自定义节点卡片 */
+.drama-canvas-stage.is-space-panning .react-flow__pane {
+  cursor: grab !important;
+}
+
+.drama-canvas-stage.is-space-panning .react-flow__pane:active {
+  cursor: grabbing !important;
+}
+
+.drama-canvas-stage.is-file-drop::after {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border: 2px dashed var(--color-primary);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--color-primary) 6%, transparent);
+  pointer-events: none;
+  z-index: 20;
+}
+
+.drama-canvas-drop-hint {
+  position: absolute;
+  left: 50%;
+  top: 24px;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--color-surface-foreground) 14%, transparent);
+  pointer-events: none;
+  z-index: 25;
+}
+
+/* 自定义业务节点卡片 */
 .drama-canvas-node {
-  width: 268px;
+  position: relative;
+  min-width: 260px;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
   background: var(--color-surface-raised);
   color: var(--color-surface-foreground);
   border: 1.5px solid var(--color-border);
   border-radius: var(--radius-card);
-  overflow: hidden;
   box-shadow: 0 2px 10px color-mix(in srgb, var(--color-surface-foreground) 5%, transparent);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
 }
 
 .drama-canvas-node:hover {
@@ -109,7 +148,7 @@
 
 .drama-canvas-node.is-selected {
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 2px var(--color-active), 0 6px 20px color-mix(in srgb, var(--color-primary) 10%, transparent);
+  box-shadow: 0 0 0 2px var(--color-active), 0 6px 20px color-mix(in srgb, var(--color-primary) 12%, transparent);
 }
 
 .drama-canvas-node.is-ref {
@@ -120,6 +159,10 @@
   border-color: var(--color-danger);
 }
 
+.drama-canvas-node.is-dimmed-target {
+  opacity: 0.45;
+}
+
 .drama-canvas-node-header {
   display: flex;
   align-items: center;
@@ -128,6 +171,10 @@
   padding: 6px 10px;
   background: var(--color-panel);
   border-bottom: 1px solid var(--color-border);
+  border-top-left-radius: calc(var(--radius-card) - 1.5px);
+  border-top-right-radius: calc(var(--radius-card) - 1.5px);
+  cursor: grab;
+  flex-shrink: 0;
 }
 
 .drama-canvas-node-heading {
@@ -158,12 +205,15 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex: 1;
+  min-height: 0;
 }
 
 .drama-canvas-textarea {
   width: 100%;
   min-height: 76px;
-  max-height: 160px;
+  max-height: 220px;
+  flex: 1;
   resize: vertical;
   padding: 6px 8px;
   border-radius: var(--radius-control);
@@ -172,6 +222,12 @@
   color: var(--color-surface-foreground);
   font-size: 13px;
   line-height: 1.5;
+}
+
+.drama-canvas-textarea.drama-canvas-inline-prompt {
+  min-height: 58px;
+  max-height: 120px;
+  font-size: 12px;
 }
 
 .drama-canvas-textarea[readonly] {
@@ -205,10 +261,11 @@
   justify-content: center;
 }
 
+/* 使用 contain 防止角色三视图/竖版立绘被 16:9 强行裁切 */
 .drama-canvas-media-img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
 }
 
@@ -224,6 +281,36 @@
   text-align: center;
   font-size: 12px;
   color: var(--color-muted);
+}
+
+.drama-canvas-preview-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-surface-raised) 88%, transparent);
+  color: var(--color-surface-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, transform 0.15s ease, border-color 0.15s ease;
+}
+
+.drama-canvas-media-frame:hover .drama-canvas-preview-btn,
+.drama-canvas-node.is-selected .drama-canvas-preview-btn,
+.drama-canvas-preview-btn:focus-visible {
+  opacity: 1;
+}
+
+.drama-canvas-preview-btn:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  transform: scale(1.06);
 }
 
 .drama-canvas-play-overlay {
@@ -269,14 +356,604 @@
   word-break: break-word;
 }
 
-.drama-canvas-handle {
-  width: 11px !important;
-  height: 11px !important;
-  background: var(--color-primary) !important;
-  border: 2px solid var(--color-surface-raised) !important;
+.drama-canvas-node-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--color-border);
+  margin-top: auto;
 }
 
-/* 素材侧栏项 */
+.drama-canvas-node-footer-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.drama-canvas-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--color-panel);
+  color: var(--color-muted);
+}
+
+/* 大热区端口与悬浮 + 快捷衍生按钮 */
+.drama-canvas-handle {
+  width: 14px !important;
+  height: 14px !important;
+  background: var(--color-primary) !important;
+  border: 2.5px solid var(--color-surface-raised) !important;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-primary) 45%, transparent);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.drama-canvas-handle::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+}
+
+.drama-canvas-handle:hover {
+  transform: scale(1.25);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-primary) 22%, transparent);
+}
+
+.drama-canvas-handle.is-valid-drop {
+  transform: scale(1.35);
+  background: var(--color-success) !important;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-success) 28%, transparent);
+  animation: drama-canvas-port-pulse 1s ease-in-out infinite;
+}
+
+@keyframes drama-canvas-port-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-success) 32%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 9px color-mix(in srgb, var(--color-success) 10%, transparent);
+  }
+}
+
+.drama-canvas-port-plus {
+  position: absolute;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-primary);
+  background: var(--color-surface-raised);
+  color: var(--color-primary);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 6;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--color-surface-foreground) 12%, transparent);
+  transition: opacity 0.14s ease, transform 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.drama-canvas-port-plus.is-right {
+  right: -28px;
+  transform: translateY(-50%) scale(0.9);
+}
+
+.drama-canvas-port-plus.is-left {
+  left: -28px;
+  transform: translateY(-50%) scale(0.9);
+}
+
+.drama-canvas-node:hover .drama-canvas-port-plus,
+.drama-canvas-node.is-selected .drama-canvas-port-plus,
+.drama-canvas-port-plus:hover,
+.drama-canvas-port-plus:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.drama-canvas-port-plus:hover {
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+  transform: translateY(-50%) scale(1.08);
+}
+
+/* 自定义 NodeResizer */
+.drama-canvas-resizer-line {
+  border-color: var(--color-primary) !important;
+}
+
+.drama-canvas-resizer-handle {
+  width: 9px !important;
+  height: 9px !important;
+  border-radius: 3px !important;
+  border: 1.5px solid var(--color-primary) !important;
+  background: var(--color-surface-raised) !important;
+}
+
+/* 分组框节点（Group / Frame） */
+.drama-canvas-group {
+  width: 100%;
+  height: 100%;
+  border-width: 1.5px;
+  border-style: dashed;
+  border-radius: var(--radius-card);
+  display: flex;
+  flex-direction: column;
+  transition: box-shadow 0.15s ease;
+}
+
+.drama-canvas-group.is-selected {
+  border-style: solid;
+  box-shadow: 0 0 0 2px var(--color-active);
+}
+
+.drama-canvas-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid transparent;
+  border-top-left-radius: calc(var(--radius-card) - 1.5px);
+  border-top-right-radius: calc(var(--radius-card) - 1.5px);
+  cursor: grab;
+  min-height: 36px;
+}
+
+.drama-canvas-group-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.drama-canvas-group-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.drama-canvas-group-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-surface-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+}
+
+.drama-canvas-group-count {
+  font-size: 11px;
+  color: var(--color-muted);
+  flex-shrink: 0;
+}
+
+.drama-canvas-group-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+/* 自定义连线样式：选中高亮、生成中流动虚线、中点断开按钮 */
+.drama-canvas-edge-group.is-active .drama-canvas-edge-path {
+  filter: drop-shadow(0 0 3px color-mix(in srgb, var(--color-primary) 40%, transparent));
+}
+
+.drama-canvas-edge-group.is-selected .drama-canvas-edge-path {
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--color-danger) 45%, transparent));
+}
+
+.drama-canvas-edge-group.is-running .drama-canvas-edge-path {
+  stroke-dasharray: 7 5;
+  animation: drama-canvas-edge-flow 0.7s linear infinite;
+}
+
+@keyframes drama-canvas-edge-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.drama-canvas-edge-label {
+  position: absolute;
+  pointer-events: all;
+  z-index: 12;
+}
+
+.drama-canvas-edge-delete-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-danger);
+  background: var(--color-surface-raised);
+  color: var(--color-danger);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--color-surface-foreground) 14%, transparent);
+  transition: transform 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.drama-canvas-edge-delete-btn:hover {
+  background: var(--color-danger);
+  color: var(--color-primary-foreground);
+  transform: scale(1.12);
+}
+
+/* 四级右键菜单与快捷新建浮层 */
+.drama-canvas-context-menu {
+  position: fixed;
+  z-index: 1050;
+  min-width: 212px;
+  max-width: 268px;
+  padding: 6px;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+  color: var(--color-surface-foreground);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--color-surface-foreground) 14%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.drama-canvas-menu-section-title {
+  padding: 4px 8px 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+
+.drama-canvas-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-surface-foreground);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.drama-canvas-menu-item:hover:not(:disabled) {
+  background: var(--color-active);
+}
+
+.drama-canvas-menu-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.drama-canvas-menu-item.is-danger {
+  color: var(--color-danger);
+}
+
+.drama-canvas-menu-item.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 10%, transparent);
+}
+
+.drama-canvas-menu-item-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drama-canvas-menu-shortcut {
+  font-size: 11px;
+  color: var(--color-muted);
+  flex-shrink: 0;
+}
+
+.drama-canvas-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--color-border);
+}
+
+.drama-canvas-menu-empty {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.drama-canvas-menu-colors {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+}
+
+.drama-canvas-color-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.drama-canvas-color-dot:hover {
+  transform: scale(1.15);
+}
+
+.drama-canvas-color-dot.is-active {
+  border-color: var(--color-surface-raised);
+  box-shadow: 0 0 0 2px var(--color-primary);
+}
+
+/* 底部悬浮控制胶囊与顶部多选批量浮条 */
+.drama-canvas-floating-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-surface-raised) 94%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--color-surface-foreground) 10%, transparent);
+}
+
+.drama-canvas-pill-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--color-border);
+}
+
+.drama-canvas-zoom-btn {
+  min-width: 52px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 右下角磨砂悬浮导航小地图（与左下悬浮胶囊保持一致的知页 Studio 视觉语言） */
+.drama-canvas-minimap-card {
+  width: fit-content;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-surface-raised) 92%, transparent);
+  backdrop-filter: blur(10px);
+  box-shadow:
+    0 8px 24px color-mix(in srgb, var(--color-surface-foreground) 10%, transparent),
+    0 1px 3px color-mix(in srgb, var(--color-surface-foreground) 5%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.drama-canvas-minimap-card:hover {
+  border-color: color-mix(in srgb, var(--color-primary) 38%, var(--color-border));
+  box-shadow:
+    0 10px 28px color-mix(in srgb, var(--color-surface-foreground) 13%, transparent),
+    0 1px 3px color-mix(in srgb, var(--color-surface-foreground) 6%, transparent);
+}
+
+.drama-canvas-minimap-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px;
+}
+
+.drama-canvas-minimap-title-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.drama-canvas-minimap-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-surface-foreground);
+  letter-spacing: 0.02em;
+}
+
+.drama-canvas-minimap-count {
+  font-size: 10px;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.drama-canvas-minimap-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.drama-canvas-minimap-icon-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.drama-canvas-minimap-icon-btn:hover {
+  background: var(--color-active);
+  color: var(--color-surface-foreground);
+}
+
+.drama-canvas-minimap-stage {
+  position: relative;
+  box-sizing: content-box;
+  width: 196px;
+  height: 114px;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--color-border) 72%, transparent);
+  background-color: var(--color-surface);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--color-border) 85%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 8px 8px;
+  cursor: grab;
+}
+
+.drama-canvas-minimap-stage:active {
+  cursor: grabbing;
+}
+
+.drama-canvas-minimap-stage .react-flow__minimap {
+  position: static !important;
+  inset: auto !important;
+  margin: 0 !important;
+  z-index: auto !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+.drama-canvas-minimap-stage .react-flow__minimap-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.drama-canvas-minimap-stage .react-flow__minimap-mask {
+  stroke-linejoin: round;
+}
+
+.drama-canvas-minimap-node,
+.drama-canvas-minimap-group {
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.drama-canvas-minimap-node:hover {
+  opacity: 0.86;
+}
+
+.drama-canvas-minimap-running-dot {
+  animation: drama-canvas-minimap-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes drama-canvas-minimap-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.drama-canvas-minimap-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px 1px;
+}
+
+.drama-canvas-minimap-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--color-muted);
+  user-select: none;
+}
+
+.drama-canvas-minimap-legend-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+/* 高清原图灯箱与快捷键指南 */
+.drama-canvas-lightbox-stage {
+  max-height: 70vh;
+  min-height: 320px;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  border-radius: var(--radius-control);
+  background: var(--color-panel);
+  border: 1px solid var(--color-border);
+}
+
+.drama-canvas-lightbox-img {
+  max-width: 100%;
+  max-height: 66vh;
+  object-fit: contain;
+  transform-origin: center center;
+  transition: transform 0.15s ease;
+}
+
+.drama-canvas-shortcuts-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.drama-canvas-shortcuts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drama-canvas-shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 8px;
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+
+.drama-canvas-shortcut-desc {
+  font-size: 13px;
+  color: var(--color-surface-foreground);
+  text-align: right;
+}
+
+/* 素材与工作流模板侧栏项 */
 .drama-canvas-source-list {
   flex: 1;
   overflow-y: auto;
@@ -349,6 +1026,69 @@
   white-space: nowrap;
 }
 
+.drama-canvas-wf-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-muted);
+  padding: 2px 2px 0;
+}
+
+.drama-canvas-wf-card {
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: grab;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.drama-canvas-wf-card:hover {
+  border-color: color-mix(in srgb, var(--color-primary) 55%, var(--color-border));
+  background: var(--color-paper);
+}
+
+.drama-canvas-wf-card.is-readonly {
+  cursor: default;
+}
+
+.drama-canvas-wf-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.drama-canvas-wf-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-surface-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.drama-canvas-wf-card-desc {
+  font-size: 12px;
+  color: var(--color-muted);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.drama-canvas-wf-card-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 .drama-canvas-history-item {
   padding: 8px;
   border-radius: var(--radius-control);
@@ -373,5 +1113,16 @@
   }
   .drama-canvas-title {
     max-width: 150px;
+  }
+  .drama-canvas-floating-pill {
+    flex-wrap: wrap;
+    max-width: calc(100vw - 24px);
+    border-radius: var(--radius-card);
+  }
+}
+
+@media (max-width: 767.98px) {
+  .drama-canvas-minimap-panel {
+    display: none;
   }
 }
