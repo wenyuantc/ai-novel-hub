@@ -1,4 +1,5 @@
-import { Button, Empty, List, Spin, Tag } from 'antd'
+import { PlusOutlined, RightOutlined, VideoCameraOutlined } from '@ant-design/icons'
+import { Button, Spin } from 'antd'
 import { useCallback, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { StudioPage, StudioPanel } from '../../../components/StudioUI'
@@ -6,6 +7,12 @@ import { useLoader } from '../../../hooks/useLoader'
 import { dramaApi } from '../api'
 import PageScope, { LoadError, type Access } from '../components/PageScope'
 import SeriesForm from '../components/SeriesForm'
+
+function aspectGlyphClass(ratio: string) {
+  if (ratio === '9:16') return 'drama-aspect-glyph drama-aspect-glyph-tall'
+  if (ratio === '1:1') return 'drama-aspect-glyph drama-aspect-glyph-square'
+  return 'drama-aspect-glyph drama-aspect-glyph-wide'
+}
 
 function SeriesList({ pid, access }: { pid: number; access: Access }) {
   const { data, error, reload } = useLoader(
@@ -17,9 +24,10 @@ function SeriesList({ pid, access }: { pid: number; access: Access }) {
   return (
     <StudioPage
       title="短剧"
+      hint="基于当前作品改编短剧，统一管理剧集剧本、角色场景道具素材与无限创作画布。"
       action={
         access.canEdit && (
-          <Button type="primary" disabled={!data} onClick={() => setCreate(true)}>
+          <Button type="primary" icon={<PlusOutlined />} disabled={!data} onClick={() => setCreate(true)}>
             新建短剧
           </Button>
         )
@@ -28,20 +36,60 @@ function SeriesList({ pid, access }: { pid: number; access: Access }) {
       {error ? (
         <LoadError error={error} reload={reload} />
       ) : !data ? (
-        <Spin />
+        <div className="drama-loading-box">
+          <Spin />
+        </div>
       ) : (
         <StudioPanel>
-          <List
-            dataSource={data[0]}
-            locale={{ emptyText: <Empty description="还没有短剧" /> }}
-            renderItem={(row) => (
-              <List.Item key={row.id}>
-                <List.Item.Meta title={<Link to={path + row.id}>{row.title}</Link>} description={row.description} />
-                <Tag>{data[1].find((s) => s.key === row.style)?.label ?? row.style}</Tag>
-                <Tag>{row.aspect_ratio}</Tag>
-              </List.Item>
-            )}
-          />
+          <div className="drama-section-bar">
+            <div className="drama-section-bar-main">
+              <h2 className="drama-section-bar-title">
+                全部短剧
+                <span className="drama-count-badge">{data[0].length}</span>
+              </h2>
+            </div>
+          </div>
+          {data[0].length === 0 ? (
+            <div className="drama-empty-panel" role="status">
+              <VideoCameraOutlined aria-hidden="true" />
+              <h3>还没有短剧</h3>
+              <p>创建一部短剧来规划分集剧本、沉淀角色与场景素材，并拆解分镜制作视频。</p>
+              {access.canEdit && (
+                <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreate(true)}>
+                  新建短剧
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="drama-series-grid">
+              {data[0].map((row) => {
+                const styleLabel = data[1].find((s) => s.key === row.style)?.label ?? row.style
+                return (
+                  <article key={row.id} className="drama-series-card">
+                    <div className="drama-series-card-top">
+                      <span className="drama-meta-pill drama-meta-pill-primary">{styleLabel}</span>
+                      <span className="drama-meta-pill">
+                        <span className={aspectGlyphClass(row.aspect_ratio)} aria-hidden="true" />
+                        {row.aspect_ratio}
+                      </span>
+                    </div>
+                    <h3 className="drama-series-card-title">
+                      <Link className="drama-card-link" to={path + row.id}>
+                        {row.title}
+                      </Link>
+                    </h3>
+                    <p className="drama-series-card-desc">
+                      {row.description?.trim() || '暂无短剧简介，进入后可补充设定并新建剧集。'}
+                    </p>
+                    <footer className="drama-series-card-footer">
+                      <span>管理剧集与素材</span>
+                      <RightOutlined aria-hidden="true" />
+                    </footer>
+                  </article>
+                )
+              })}
+            </div>
+          )}
         </StudioPanel>
       )}
       {data && create && access.canEdit && (

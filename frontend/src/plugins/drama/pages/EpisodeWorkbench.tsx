@@ -1,3 +1,10 @@
+import {
+  ArrowLeftOutlined,
+  BookOutlined,
+  DeleteOutlined,
+  DownloadOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons'
 import { Alert, Button, Dropdown, Popconfirm, Space, Spin, Tabs, Tag } from 'antd'
 import { useCallback, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -16,6 +23,17 @@ import TaskPanel from '../components/TaskPanel'
 import VideoStep from '../components/VideoStep'
 import ExportStep from '../components/ExportStep'
 import './drama.css'
+
+function StepLabel({ num, text }: { num: string; text: string }) {
+  return (
+    <span className="drama-step-label">
+      <span className="drama-step-num" aria-hidden="true">
+        {num}
+      </span>
+      <span>{text}</span>
+    </span>
+  )
+}
 
 function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number; eid: number; access: Access }) {
   const { data, error, reload, setData } = useLoader(
@@ -38,7 +56,12 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
     setReloadKey((k) => k + 1)
   }
   if (error) return <LoadError error={error} reload={reload} />
-  if (!data) return <Spin />
+  if (!data)
+    return (
+      <div className="drama-loading-box">
+        <Spin />
+      </div>
+    )
   const { episode, series } = data
   const updated = (change: Episode) =>
     setData(
@@ -74,8 +97,11 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
       beforeHeading={showModels && <EpisodeModelSettings settings={models} />}
       title={'第 ' + episode.number + ' 集 · ' + episode.title}
       action={
-        <Space wrap>
-          <Link to={path}>{series.title}</Link>
+        <Space wrap size={8}>
+          <Link to={path} className="drama-back-link">
+            <ArrowLeftOutlined aria-hidden="true" />
+            {series.title}
+          </Link>
           {access.canExport && (
             <Dropdown
               trigger={['click']}
@@ -94,18 +120,20 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
                 })),
               }}
             >
-              <Button>导出文档</Button>
+              <Button icon={<DownloadOutlined />}>导出文档</Button>
             </Dropdown>
           )}
           {access.canEdit && (
             <Popconfirm title="删除本集及其全部分镜？" onConfirm={remove}>
-              <Button danger>删除本集</Button>
+              <Button danger icon={<DeleteOutlined />}>
+                删除本集
+              </Button>
             </Popconfirm>
           )}
         </Space>
       }
     >
-      {failure && <Alert type="error" message={failure} />}
+      {failure && <Alert type="error" showIcon message={failure} className="drama-alert-gap" />}
       <TaskPanel pid={pid} sid={sid} eid={eid} access={access} refresh={refresh} modelBinding={models.binding}>
         {(run, imageAction, mediaAction, textAction) => {
           const hasDirty = Object.values(dirty).some(Boolean)
@@ -113,13 +141,31 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
           const assetTextAction = hasDirty ? undefined : textAction
           return (
             <Tabs
+              className="drama-workbench-tabs"
               tabPosition={mobile ? 'top' : 'left'}
               items={[
                 {
                   key: 'source',
-                  label: '原始内容',
+                  label: <StepLabel num="01" text="原始内容" />,
                   children: (
-                    <>
+                    <section className="drama-step-surface">
+                      <div className="drama-section-bar">
+                        <div className="drama-section-bar-main">
+                          <h2 className="drama-section-bar-title">原始内容与集名</h2>
+                          <p className="drama-section-bar-hint">
+                            失焦自动保存，可随时补充或裁剪本集改编依据的原文素材。
+                          </p>
+                        </div>
+                      </div>
+                      {episode.sources?.length > 0 && (
+                        <div className="drama-sources-bar">
+                          <BookOutlined aria-hidden="true" />
+                          <span>取自</span>
+                          {episode.sources.map((source) => (
+                            <Tag key={source.sort}>{source.chapter_title}</Tag>
+                          ))}
+                        </div>
+                      )}
                       <EpisodeText
                         episode={episode}
                         field="title"
@@ -128,14 +174,6 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
                         updated={updated}
                         onDirty={mark('title')}
                       />
-                      {episode.sources?.length > 0 && (
-                        <p>
-                          取自{' '}
-                          {episode.sources.map((source) => (
-                            <Tag key={source.sort}>{source.chapter_title}</Tag>
-                          ))}
-                        </p>
-                      )}
                       <EpisodeText
                         episode={episode}
                         field="source_text"
@@ -144,23 +182,32 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
                         updated={updated}
                         onDirty={mark('source_text')}
                       />
-                    </>
+                    </section>
                   ),
                 },
                 {
                   key: 'script',
-                  label: '剧本',
+                  label: <StepLabel num="02" text="剧本" />,
                   children: (
-                    <>
-                      {onTask && (
-                        <Button
-                          type="primary"
-                          disabled={!episode.source_text.trim()}
-                          onClick={() => onTask('drama.rewrite')}
-                        >
-                          AI 改写剧本
-                        </Button>
-                      )}
+                    <section className="drama-step-surface">
+                      <div className="drama-section-bar">
+                        <div className="drama-section-bar-main">
+                          <h2 className="drama-section-bar-title">分集剧本</h2>
+                          <p className="drama-section-bar-hint">
+                            可基于原始内容一键 AI 改写为影视剧本，也可直接在下方手写或精修。
+                          </p>
+                        </div>
+                        {onTask && (
+                          <Button
+                            type="primary"
+                            icon={<ThunderboltOutlined />}
+                            disabled={!episode.source_text.trim()}
+                            onClick={() => onTask('drama.rewrite')}
+                          >
+                            AI 改写剧本
+                          </Button>
+                        )}
+                      </div>
                       <EpisodeText
                         episode={episode}
                         field="script"
@@ -170,12 +217,12 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
                         manual={episode.script_skipped || !episode.script}
                         onDirty={mark('script')}
                       />
-                    </>
+                    </section>
                   ),
                 },
                 {
                   key: 'assets',
-                  label: '资产',
+                  label: <StepLabel num="03" text="资产" />,
                   children: (
                     <AssetStep
                       pid={pid}
@@ -194,26 +241,53 @@ function EpisodeWorkbench({ pid, sid, eid, access }: { pid: number; sid: number;
                 },
                 {
                   key: 'shots',
-                  label: '分镜',
+                  label: <StepLabel num="04" text="分镜" />,
                   children: (
-                    <ShotStep
-                      pid={pid}
-                      sid={sid}
-                      eid={eid}
-                      canEdit={access.canEdit}
-                      canEditNow={access.canEditNow}
-                      onTask={onTask}
-                      episodeRevision={episode.revision}
-                      reloadKey={reloadKey}
-                      onChange={refresh}
-                    />
+                    <section className="drama-step-surface">
+                      <ShotStep
+                        pid={pid}
+                        sid={sid}
+                        eid={eid}
+                        canEdit={access.canEdit}
+                        canEditNow={access.canEditNow}
+                        onTask={onTask}
+                        episodeRevision={episode.revision}
+                        reloadKey={reloadKey}
+                        onChange={refresh}
+                      />
+                    </section>
                   ),
                 },
                 {
-                  key: 'videos', label: '视频制作', children: <VideoStep eid={eid} access={access} action={mediaAction} binding={models.binding} reloadKey={reloadKey} onDirty={mark('video-shot')} />,
+                  key: 'videos',
+                  label: <StepLabel num="05" text="视频制作" />,
+                  children: (
+                    <section className="drama-step-surface">
+                      <VideoStep
+                        eid={eid}
+                        access={access}
+                        action={mediaAction}
+                        binding={models.binding}
+                        reloadKey={reloadKey}
+                        onDirty={mark('video-shot')}
+                      />
+                    </section>
+                  ),
                 },
                 {
-                  key: 'exports', label: '成片导出', children: <ExportStep episode={episode} access={access} action={mediaAction} reloadKey={reloadKey} updated={updated} />,
+                  key: 'exports',
+                  label: <StepLabel num="06" text="成片导出" />,
+                  children: (
+                    <section className="drama-step-surface">
+                      <ExportStep
+                        episode={episode}
+                        access={access}
+                        action={mediaAction}
+                        reloadKey={reloadKey}
+                        updated={updated}
+                      />
+                    </section>
+                  ),
                 },
               ]}
             />

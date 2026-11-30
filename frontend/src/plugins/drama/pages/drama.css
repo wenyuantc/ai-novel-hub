@@ -1,72 +1,2124 @@
+/* ==========================================================================
+   短剧插件统一样式体系
+   遵循知页小说设计系统：全部使用全局主题变量与 color-mix，严禁写死颜色值。
+   ========================================================================== */
+
 .drama-page {
   min-width: 0;
+  container-type: inline-size;
+  font-family: var(--font-sans);
+  color: var(--color-surface-foreground);
 }
+
 .drama-page .ant-tabs-content-holder {
   min-width: 0;
 }
-.drama-field {
-  margin-block: 1em;
-}
-.drama-field label > span {
-  display: block;
-  margin-bottom: 0.45em;
-}
-.drama-output {
-  max-height: 22rem;
-  max-width: 100%;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
+
 .drama-page .ant-card {
   min-width: 0;
 }
-@media (max-width: 767px) {
-  .drama-page .studio-page-heading {
-    flex-wrap: wrap;
-    gap: 0.75rem;
+
+.drama-loading-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 220px;
+  padding: 40px 16px;
+  color: var(--color-muted);
+}
+
+/* ---------- 页头与导航返回 ---------- */
+
+.drama-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-raised);
+  color: var(--color-surface-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.drama-back-link:hover {
+  background: var(--color-panel);
+  border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-border));
+  color: var(--color-primary);
+}
+
+.drama-page .studio-page-heading:has(+ .drama-detail-meta) {
+  margin-bottom: 12px;
+}
+
+.drama-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-bottom: 20px;
+}
+
+.drama-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.drama-meta-pill-primary {
+  border-color: color-mix(in srgb, var(--color-primary) 28%, var(--color-border));
+  background: color-mix(in srgb, var(--color-primary) 8%, var(--color-paper));
+  color: var(--color-primary);
+}
+
+.drama-aspect-glyph {
+  display: inline-block;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.drama-aspect-glyph-wide {
+  width: 15px;
+  height: 9px;
+}
+
+.drama-aspect-glyph-tall {
+  width: 9px;
+  height: 14px;
+}
+
+.drama-aspect-glyph-square {
+  width: 11px;
+  height: 11px;
+}
+
+.drama-detail-desc {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.65;
+  max-width: 72ch;
+}
+
+.drama-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.drama-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--color-panel);
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ant-tabs-tab-active .drama-tab-count {
+  background: var(--color-active);
+  color: var(--color-primary);
+}
+
+.drama-detail-tabs .ant-tabs-nav {
+  margin-bottom: 20px;
+}
+
+.drama-detail-tabs .ant-tabs-nav::before {
+  border-bottom-color: var(--color-border);
+}
+
+.drama-detail-tabs .ant-tabs-tab {
+  padding: 10px 4px 12px;
+  font-size: 14px;
+}
+
+.drama-detail-tabs .ant-tabs-tab + .ant-tabs-tab {
+  margin-left: 28px;
+}
+
+.drama-alert-gap {
+  margin-bottom: 16px;
+}
+
+/* ---------- 纸面区块头 ---------- */
+
+.drama-section-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+}
+
+.drama-section-bar-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.drama-section-bar-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--color-surface-foreground);
+  line-height: 1.4;
+}
+
+.drama-section-bar-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-muted);
+  line-height: 1.6;
+}
+
+.drama-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--color-active);
+  color: var(--color-primary);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- 短剧列表卡片网格 (SeriesList) ---------- */
+
+.drama-series-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+}
+
+@container (min-width: 600px) {
+  .drama-series-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .drama-page .ant-list-item {
-    flex-wrap: wrap;
+}
+
+@container (min-width: 1020px) {
+  .drama-series-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+}
+
+.drama-series-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  transition: border-color 150ms ease, box-shadow 150ms ease, transform 150ms ease;
+}
+
+.drama-series-card:has(a.drama-card-link:hover) {
+  border-color: var(--color-primary);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--color-primary) 7%, transparent);
+  transform: translateY(-1px);
+}
+
+.drama-series-card:has(a.drama-card-link:focus-visible) {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.drama-card-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.drama-card-link:focus-visible {
+  outline: none;
+}
+
+.drama-series-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.drama-series-card-title {
+  margin: 0 0 8px;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 550;
+  line-height: 1.35;
+  color: var(--color-surface-foreground);
+}
+
+.drama-series-card-title a {
+  color: inherit;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.drama-series-card:has(a.drama-card-link:hover) .drama-series-card-title a {
+  color: var(--color-primary);
+}
+
+.drama-series-card-desc {
+  margin: 0;
+  flex: 1;
+  min-height: 44px;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.7;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.drama-series-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  font-size: 13px;
+  color: var(--color-primary);
+  font-weight: 500;
+}
+
+/* ---------- 剧集卡片网格 (SeriesDetail - 剧集 Tab) ---------- */
+
+.drama-episode-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+
+@container (min-width: 640px) {
+  .drama-episode-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 1080px) {
+  .drama-episode-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.drama-episode-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+}
+
+.drama-episode-card:has(a.drama-card-link:hover) {
+  border-color: var(--color-primary);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--color-primary) 7%, transparent);
+}
+
+.drama-episode-card:has(a.drama-card-link:focus-visible) {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.drama-episode-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drama-episode-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 9px;
+  border-radius: 6px;
+  background: var(--color-active);
+  color: var(--color-primary);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-episode-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.drama-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  background: var(--color-panel);
+  color: var(--color-muted);
+}
+
+.drama-status-pill-active {
+  background: color-mix(in srgb, var(--color-warning) 14%, var(--color-paper));
+  color: var(--color-warning);
+}
+
+.drama-status-pill-completed {
+  background: color-mix(in srgb, var(--color-success) 14%, var(--color-paper));
+  color: var(--color-success);
+}
+
+.drama-episode-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--color-surface-foreground);
+}
+
+.drama-episode-title a {
+  color: inherit;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.drama-episode-card:has(a.drama-card-link:hover) .drama-episode-title a {
+  color: var(--color-primary);
+}
+
+.drama-episode-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent);
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.drama-episode-card:has(a.drama-card-link:hover) .drama-episode-card-foot {
+  color: var(--color-primary);
+}
+
+/* ---------- 空状态容器 ---------- */
+
+.drama-empty-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 44px 20px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--color-panel) 45%, var(--color-paper));
+}
+
+.drama-empty-panel > .anticon {
+  font-size: 32px;
+  color: var(--color-muted);
+  margin-bottom: 12px;
+}
+
+.drama-empty-panel h3 {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--color-surface-foreground);
+}
+
+.drama-empty-panel p {
+  margin: 0 0 16px;
+  max-width: 42ch;
+  font-size: 13px;
+  color: var(--color-muted);
+  line-height: 1.65;
+}
+
+/* ---------- 画布列表卡片网格 (CanvasList) ---------- */
+
+.drama-canvas-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 20px;
+  margin-bottom: 20px;
+  padding: 16px 18px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--color-panel) 55%, var(--color-paper));
+}
+
+.drama-canvas-banner-info {
+  flex: 1 1 300px;
+  min-width: 0;
+}
+
+.drama-canvas-banner-desc {
+  margin: 0;
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.drama-canvas-quota {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-canvas-quota-bar {
+  width: 96px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--color-border);
+  overflow: hidden;
+}
+
+.drama-canvas-quota-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-primary);
+  transition: width 200ms ease;
+}
+
+.drama-canvas-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+@container (min-width: 600px) {
+  .drama-canvas-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 1040px) {
+  .drama-canvas-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.drama-canvas-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  overflow: hidden;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.drama-canvas-card:hover {
+  border-color: var(--color-primary);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--color-primary) 7%, transparent);
+}
+
+.drama-canvas-card-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+  background-color: color-mix(in srgb, var(--color-panel) 50%, var(--color-paper));
+  background-image: radial-gradient(color-mix(in srgb, var(--color-border) 85%, transparent) 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+
+.drama-canvas-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-paper);
+  color: var(--color-primary);
+  font-size: 16px;
+}
+
+.drama-canvas-card-body {
+  padding: 14px 16px;
+  flex: 1;
+}
+
+.drama-canvas-card-name {
+  margin: 0 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.drama-canvas-card-name a {
+  color: var(--color-surface-foreground);
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-card-name a:hover {
+  color: var(--color-primary);
+}
+
+.drama-canvas-card-time {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.drama-canvas-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
+  background: color-mix(in srgb, var(--color-panel) 30%, var(--color-paper));
+}
+
+.drama-canvas-open-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
+  background: var(--color-paper);
+  color: var(--color-primary);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.drama-canvas-open-btn:hover {
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+  border-color: var(--color-primary);
+}
+
+/* ---------- 素材库画廊体系 (AssetStep + AssetPictures) ---------- */
+
+.drama-assets-root {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.drama-asset-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-raised);
+}
+
+.drama-asset-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 320px;
+}
+
+.drama-filter-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--color-panel);
+}
+
+.drama-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.drama-filter-pill:hover {
+  color: var(--color-surface-foreground);
+}
+
+.drama-filter-pill[aria-pressed='true'] {
+  background: var(--color-paper);
+  color: var(--color-primary);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--color-surface-foreground) 8%, transparent);
+}
+
+.drama-filter-pill-num {
+  font-size: 11px;
+  opacity: 0.8;
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-asset-search {
+  width: 210px;
+  max-width: 100%;
+}
+
+.drama-asset-actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.drama-asset-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.drama-asset-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.drama-asset-section-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drama-asset-section-heading > .anticon {
+  color: var(--color-primary);
+  font-size: 16px;
+}
+
+.drama-asset-section-heading h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--color-surface-foreground);
+}
+
+/* 角色大卡网格：宽容器最多 2 列，保证角色信息 + 造型画廊舒展 */
+.drama-character-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+@container (min-width: 1120px) {
+  .drama-character-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* 场景/道具画廊网格：根据容器可用宽度自适应 */
+.drama-asset-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+@container (min-width: 580px) {
+  .drama-asset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 960px) {
+  .drama-asset-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 1360px) {
+  .drama-asset-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* 通用素材画廊卡片（场景 / 道具） */
+.drama-asset-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  overflow: hidden;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.drama-asset-card:hover,
+.drama-asset-card:focus-within {
+  border-color: color-mix(in srgb, var(--color-primary) 65%, var(--color-border));
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--color-primary) 6%, transparent);
+}
+
+/* 角色聚合卡片 */
+.drama-character-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 18px;
+  gap: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.drama-character-card:hover,
+.drama-character-card:focus-within {
+  border-color: color-mix(in srgb, var(--color-primary) 65%, var(--color-border));
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--color-primary) 6%, transparent);
+}
+
+.drama-character-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.drama-character-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.drama-character-monogram {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--color-active);
+  color: var(--color-primary);
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.drama-character-name-block {
+  min-width: 0;
+  flex: 1;
+}
+
+.drama-character-name {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--color-surface-foreground);
+  overflow-wrap: anywhere;
+}
+
+.drama-asset-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.drama-asset-tags .ant-tag {
+  margin: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drama-asset-meta-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drama-asset-field-block {
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--color-panel) 55%, var(--color-paper));
+}
+
+.drama-asset-field-label {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--color-primary);
+}
+
+.drama-asset-field-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--color-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 角色造型子区 */
+.drama-looks-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+}
+
+.drama-looks-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drama-looks-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-muted);
+  letter-spacing: 0.03em;
+}
+
+.drama-looks-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+@container (min-width: 640px) {
+  .drama-character-grid:not(:has(> :nth-child(2))) .drama-looks-grid:has(> :nth-child(2)) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.drama-look-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.drama-look-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  flex: 1;
+}
+
+.drama-look-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drama-look-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-surface-foreground);
+}
+
+/* 场景 & 道具卡片主体 */
+.drama-asset-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  flex: 1;
+}
+
+.drama-asset-card-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.drama-asset-card-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--color-surface-foreground);
+  overflow-wrap: anywhere;
+}
+
+.drama-asset-card-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--color-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.drama-asset-card-sub {
+  margin: 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-panel) 60%, var(--color-paper));
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.drama-asset-card-sub strong {
+  color: var(--color-primary);
+  font-weight: 600;
+  margin-right: 6px;
+}
+
+.drama-asset-card-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding: 10px 14px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
+  background: color-mix(in srgb, var(--color-panel) 32%, var(--color-paper));
+}
+
+.drama-asset-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 媒体画框 (AssetPictures) */
+.drama-asset-pictures {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+
+.drama-media-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 240px;
+  background: var(--color-panel);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.drama-look-card .drama-media-frame {
+  max-height: 260px;
+}
+
+.drama-media-frame-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 6px;
+}
+
+.drama-media-frame-link img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 4px;
+  transition: transform 180ms ease;
+}
+
+.drama-media-frame-link:hover img {
+  transform: scale(1.02);
+}
+
+.drama-media-frame-zoom {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-surface-foreground) 72%, transparent);
+  color: var(--color-primary-foreground);
+  font-size: 11px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease;
+}
+
+.drama-media-frame-link:hover .drama-media-frame-zoom,
+.drama-media-frame-link:focus-visible .drama-media-frame-zoom {
+  opacity: 1;
+}
+
+.drama-media-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.drama-media-placeholder > .anticon {
+  font-size: 24px;
+  opacity: 0.65;
+}
+
+.drama-media-pending-tag {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--color-paper);
+  border: 1px solid var(--color-border);
+  color: var(--color-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.drama-media-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 55%, transparent);
+  background: color-mix(in srgb, var(--color-panel) 26%, var(--color-paper));
+}
+
+.drama-media-notice {
+  margin-top: 8px;
+  padding: 0 14px;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+/* 原生折叠提示词面板 (遵循 accordion 与 content-first-noise-reduction 指南) */
+.drama-prompt-disclosure {
+  border: 1px solid color-mix(in srgb, var(--color-border) 85%, transparent);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--color-panel) 48%, var(--color-paper));
+  overflow: hidden;
+}
+
+.drama-prompt-disclosure > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-muted);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.drama-prompt-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.drama-prompt-disclosure > summary::before {
+  content: '';
+  inline-size: 9px;
+  block-size: 9px;
+  flex-shrink: 0;
+  background-color: currentColor;
+  clip-path: polygon(25% 12%, 82% 50%, 25% 88%, 14% 76%, 58% 50%, 14% 24%);
+  rotate: 0deg;
+}
+
+.drama-prompt-disclosure[open] > summary::before {
+  rotate: 90deg;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .drama-prompt-disclosure > summary::before {
+    transition: rotate 180ms ease;
+  }
+}
+
+.drama-prompt-disclosure > summary:hover {
+  background: color-mix(in srgb, var(--color-active) 70%, transparent);
+  color: var(--color-surface-foreground);
+}
+
+.drama-prompt-summary-label {
+  flex-shrink: 0;
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.drama-prompt-summary-preview {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-muted);
+  font-weight: 400;
+}
+
+.drama-prompt-disclosure[open] .drama-prompt-summary-preview {
+  display: none;
+}
+
+.drama-prompt-disclosure-body {
+  padding: 8px 10px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 65%, transparent);
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--color-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.drama-prompt-disclosure::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.drama-prompt-disclosure:not([open])::details-content {
+  block-size: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .drama-prompt-disclosure::details-content {
+    transition: block-size 220ms ease, content-visibility 220ms ease;
+    transition-behavior: allow-discrete;
+  }
+}
+
+/* 图片历史抽屉卡片 */
+.drama-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.drama-history-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+}
+
+.drama-history-card-selected {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-primary) 28%, transparent);
+}
+
+.drama-history-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drama-history-card-frame {
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  background: var(--color-panel);
+  aspect-ratio: 16 / 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.drama-history-card-frame img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+/* ---------- 分集工作台顶部模型条 (EpisodeModelSettings) ---------- */
+
+.drama-model-strip {
+  margin-bottom: 18px;
+  padding: 12px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--color-panel) 55%, var(--color-surface-raised));
+}
+
+.drama-model-strip-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.drama-model-strip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-muted);
+  letter-spacing: 0.03em;
+}
+
+.drama-model-strip-saving {
+  font-size: 12px;
+  color: var(--color-primary);
+  font-weight: 500;
 }
 
 .drama-model-bar {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: .75rem 1rem;
+  gap: 10px 14px;
   min-width: 0;
-  margin-bottom: 1rem;
 }
+
+.drama-model-bar > div {
+  min-width: 0;
+}
+
 .drama-model-bar label {
   display: block;
+  margin-bottom: 5px;
+  font-size: 12px;
   font-weight: 600;
-  margin-bottom: .35rem;
+  color: var(--color-ink);
 }
-.drama-model-bar > div { min-width: 0; }
 
-.drama-asset-pictures { margin-block: .5rem; }
-.drama-asset-pictures img { max-height: 14rem; object-fit: contain; }
-.drama-pre-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
-.drama-video-layout { display: grid; grid-template-columns: minmax(10rem, .7fr) minmax(16rem, 1.4fr) minmax(14rem, 1fr); gap: 1rem; }
-.drama-video-layout > div { min-width: 0; }
-.drama-shot-choice { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block: .75rem; }
-.drama-shot-choice .ant-btn { white-space: normal; height: auto; min-height: 2rem; text-align: start; overflow-wrap: anywhere; }
-.drama-reference-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr)); gap: .75rem; }
-.drama-reference-grid figure { margin: 0; min-width: 0; }
-.drama-reference-grid img { aspect-ratio: 1; object-fit: contain; }
-.drama-reference-grid figcaption { overflow-wrap: anywhere; }
-.drama-player { aspect-ratio: 16 / 9; display: grid; place-items: center; width: 100%; min-width: 0; margin-block: .75rem; }
-.drama-player video { width: 100%; height: 100%; object-fit: contain; }
-.drama-video-versions { display: grid; gap: 1rem; }
-.drama-video-versions article, .drama-export-grid article { min-width: 0; padding-block: .75rem; border-block-end: 1px solid var(--color-border); }
-.drama-export-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem; }
-.drama-export-shot { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; padding-block: .75rem; border-block-end: 1px solid var(--color-border); overflow-wrap: anywhere; }
-@media (max-width: 1200px) {
-  .drama-video-layout { grid-template-columns: 1fr; }
-  .drama-shot-picker { max-height: 22rem; overflow: auto; }
+/* ---------- 分集工作台步骤导航 (EpisodeWorkbench) ---------- */
+
+.drama-workbench-tabs.ant-tabs-left > .ant-tabs-nav {
+  min-width: 152px;
+  padding: 6px 10px 6px 0;
+  border-right: 1px solid var(--color-border);
 }
+
+.drama-workbench-tabs.ant-tabs-left > .ant-tabs-nav .ant-tabs-tab {
+  margin: 0 0 4px !important;
+  padding: 9px 12px !important;
+  border-radius: 8px;
+  text-align: left;
+  justify-content: flex-start;
+  color: var(--color-muted);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.drama-workbench-tabs.ant-tabs-left > .ant-tabs-nav .ant-tabs-tab:hover {
+  background: var(--color-panel);
+  color: var(--color-surface-foreground);
+}
+
+.drama-workbench-tabs.ant-tabs-left > .ant-tabs-nav .ant-tabs-tab-active {
+  background: var(--color-active);
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.drama-workbench-tabs.ant-tabs-left > .ant-tabs-content-holder {
+  border-left: 0;
+  padding-left: 20px;
+}
+
+.drama-workbench-tabs.ant-tabs-left > .ant-tabs-content-holder > .ant-tabs-content > .ant-tabs-tabpane {
+  padding-left: 0;
+}
+
+.drama-workbench-tabs.ant-tabs-top > .ant-tabs-nav {
+  margin-bottom: 16px;
+}
+
+.drama-workbench-tabs.ant-tabs-top > .ant-tabs-nav .ant-tabs-tab {
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.drama-workbench-tabs.ant-tabs-top > .ant-tabs-nav .ant-tabs-tab + .ant-tabs-tab {
+  margin-left: 8px;
+}
+
+.drama-step-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.drama-step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--color-panel);
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.ant-tabs-tab-active .drama-step-num {
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+}
+
+.drama-step-surface {
+  padding: 20px 22px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-raised);
+  min-width: 0;
+}
+
+.drama-sources-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--color-panel) 55%, var(--color-paper));
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.drama-sources-bar .ant-tag {
+  margin: 0;
+}
+
+/* ---------- 文本编辑字段 (EpisodeText) ---------- */
+
+.drama-field {
+  margin-block: 0 16px;
+}
+
+.drama-field:last-child {
+  margin-bottom: 0;
+}
+
+.drama-field label > span {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-surface-foreground);
+}
+
+.drama-field .ant-input,
+.drama-field .ant-input-textarea textarea {
+  background: var(--color-paper);
+  line-height: 1.75;
+}
+
+.drama-field .ant-alert {
+  margin-top: 10px;
+}
+
+/* ---------- 分镜步骤与检查器 (ShotStep + ShotInspector) ---------- */
+
+.drama-shot-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+}
+
+.drama-shot-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+}
+
+.drama-shot-list-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--color-surface-foreground);
+}
+
+.drama-shot-ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 58vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drama-shot-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px;
+  border-radius: var(--radius-control);
+  border: 1px solid transparent;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.drama-shot-row:hover {
+  background: var(--color-panel);
+}
+
+.drama-shot-row-active {
+  border-color: color-mix(in srgb, var(--color-primary) 40%, var(--color-border));
+  background: var(--color-active);
+}
+
+.drama-shot-row-over {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -1px;
+}
+
+.drama-shot-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 4px;
+  cursor: grab;
+  color: var(--color-muted);
+  flex-shrink: 0;
+}
+
+.drama-shot-drag-handle:hover {
+  color: var(--color-surface-foreground);
+}
+
+.drama-shot-btn-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.drama-shot-duration-chip {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-panel) 80%, transparent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.drama-shot-list-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+}
+
+.drama-shot-inspector-card {
+  padding: 18px 20px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+}
+
+.drama-shot-inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+}
+
+.drama-shot-inspector-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--color-surface-foreground);
+}
+
+.drama-inspector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 0 14px;
+}
+
+.drama-inspector-group {
+  margin-bottom: 16px;
+  padding: 14px 14px 2px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--color-panel) 35%, var(--color-paper));
+}
+
+.drama-inspector-group-title {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--color-primary);
+  letter-spacing: 0.03em;
+}
+
+.drama-prompt-ref-preview {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--color-primary) 25%, var(--color-border));
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--color-active) 45%, var(--color-paper));
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--color-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.drama-prompt-ref-preview mark {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-primary) 18%, var(--color-paper));
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+/* ---------- 视频制作三栏 (VideoStep + ReferencePreview + VideoVersions) ---------- */
+
+.drama-video-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+}
+
+.drama-video-stats {
+  font-size: 13px;
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-video-layout {
+  display: grid;
+  grid-template-columns: minmax(14rem, 0.85fr) minmax(18rem, 1.35fr) minmax(16rem, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.drama-video-layout > div {
+  min-width: 0;
+}
+
+.drama-video-panel {
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drama-panel-heading {
+  margin: 0 !important;
+  font-size: 15px !important;
+  font-weight: 650 !important;
+  color: var(--color-surface-foreground) !important;
+}
+
+.drama-shot-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.drama-shot-choice-active {
+  border-color: var(--color-primary);
+  background: var(--color-active);
+}
+
+.drama-shot-choice .ant-btn {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  height: auto;
+  min-height: 2rem;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.drama-shot-choice .ant-tag {
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.drama-ref-section {
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.drama-ref-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-muted);
+  line-height: 1.6;
+}
+
+.drama-reference-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 7.5rem), 1fr));
+  gap: 10px;
+}
+
+.drama-reference-grid figure {
+  margin: 0;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drama-reference-grid img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 4px;
+  background: var(--color-panel);
+}
+
+.drama-reference-grid figcaption {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.drama-pre-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+.drama-player {
+  aspect-ratio: 16 / 9;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-width: 0;
+  margin-block: 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: var(--color-panel);
+  overflow: hidden;
+}
+
+.drama-player video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.drama-video-versions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drama-video-versions article {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drama-video-versions article.drama-version-selected {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-primary) 25%, transparent);
+}
+
+.drama-version-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.drama-confirm-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.drama-confirm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: color-mix(in srgb, var(--color-panel) 55%, var(--color-paper));
+}
+
+.drama-confirm-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+/* ---------- 成片导出 (ExportStep) ---------- */
+
+.drama-export-section {
+  padding: 18px 20px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.drama-export-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr));
+  gap: 16px;
+}
+
+.drama-export-grid article {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drama-export-card-title {
+  margin: 0 !important;
+  font-size: 15px !important;
+  font-weight: 600 !important;
+}
+
+.drama-export-card-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.drama-export-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 6px;
+}
+
+.drama-export-selection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.drama-export-shot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 10px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  overflow-wrap: anywhere;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.drama-export-shot-chosen {
+  border-color: color-mix(in srgb, var(--color-primary) 50%, var(--color-border));
+  background: color-mix(in srgb, var(--color-active) 55%, var(--color-paper));
+}
+
+.drama-export-shot-info {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-surface-foreground);
+}
+
+.drama-export-shot-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* ---------- 后台任务面板 (TaskPanel) ---------- */
+
+.drama-task-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.drama-task-card.ant-card {
+  border-color: color-mix(in srgb, var(--color-primary) 35%, var(--color-border));
+  border-radius: var(--radius-card);
+  background: var(--color-paper);
+}
+
+.drama-task-stage {
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.drama-output {
+  max-height: 20rem;
+  max-width: 100%;
+  margin: 10px 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 弹窗表单辅助 ---------- */
+
+.drama-modal-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 14px;
+}
+
+.drama-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
+}
+
+/* ---------- 响应式适配 ---------- */
+
+@container (max-width: 1080px) {
+  .drama-video-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .drama-shot-picker {
+    max-height: 24rem;
+    overflow: auto;
+  }
+}
+
+@container (max-width: 639.98px) {
+  .drama-asset-toolbar {
+    padding: 10px 12px;
+  }
+  .drama-asset-search {
+    width: 100%;
+  }
+  .drama-step-surface {
+    padding: 14px;
+  }
+  .drama-character-card {
+    padding: 14px;
+  }
+  .drama-export-section {
+    padding: 14px;
+  }
+  .drama-modal-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 767.98px) {
+  .drama-page .studio-page-heading {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .drama-page .ant-list-item {
+    flex-wrap: wrap;
+  }
+  .drama-detail-tabs .ant-tabs-tab + .ant-tabs-tab {
+    margin-left: 18px;
+  }
+  .drama-confirm-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (pointer: coarse) {
-  .drama-page .ant-btn { min-height: 2.75rem; }
-  .drama-shot-choice { min-height: 2.75rem; }
+  .drama-page .ant-btn:not(.ant-btn-sm) {
+    min-height: 2.5rem;
+  }
+  .drama-shot-choice {
+    min-height: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drama-series-card,
+  .drama-episode-card,
+  .drama-canvas-card,
+  .drama-asset-card,
+  .drama-character-card,
+  .drama-media-frame-link img,
+  .drama-back-link,
+  .drama-canvas-open-btn {
+    transition: none;
+  }
+  .drama-series-card:has(a.drama-card-link:hover) {
+    transform: none;
+  }
 }

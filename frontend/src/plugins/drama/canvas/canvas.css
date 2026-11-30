@@ -99,12 +99,17 @@
   border: 1.5px solid var(--color-border);
   border-radius: var(--radius-card);
   overflow: hidden;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--color-surface-foreground) 5%, transparent);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.drama-canvas-node:hover {
+  border-color: color-mix(in srgb, var(--color-primary) 55%, var(--color-border));
 }
 
 .drama-canvas-node.is-selected {
   border-color: var(--color-primary);
-  box-shadow: 0 0 0 2px var(--color-active);
+  box-shadow: 0 0 0 2px var(--color-active), 0 6px 20px color-mix(in srgb, var(--color-primary) 10%, transparent);
 }
 
 .drama-canvas-node.is-ref {
@@ -290,6 +295,12 @@
   border: 1px solid var(--color-border);
   background: var(--color-surface);
   cursor: grab;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.drama-canvas-source-item:hover {
+  border-color: color-mix(in srgb, var(--color-primary) 55%, var(--color-border));
+  background: var(--color-paper);
 }
 
 .drama-canvas-source-item.is-readonly {

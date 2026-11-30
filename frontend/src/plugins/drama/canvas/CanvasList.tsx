@@ -1,4 +1,11 @@
-import { Alert, Button, Empty, Form, Input, List, Modal, Popconfirm, Space, Spin, Tag, Typography } from 'antd'
+import {
+  ArrowRightOutlined,
+  DeleteOutlined,
+  EditOutlined,
+  PartitionOutlined,
+  PlusOutlined,
+} from '@ant-design/icons'
+import { Alert, Button, Form, Input, Modal, Popconfirm, Space, Spin, Tag } from 'antd'
 import dayjs from 'dayjs'
 import { useCallback, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -97,65 +104,98 @@ export default function CanvasList({ pid, sid, access }: { pid: number; sid: num
       />
     )
   }
-  if (!data) return <Spin />
+  if (!data)
+    return (
+      <div className="drama-loading-box">
+        <Spin />
+      </div>
+    )
 
   const reachedLimit = data.length >= MAX_CANVASES_PER_SERIES
+  const quotaPercent = Math.min(100, Math.round((data.length / MAX_CANVASES_PER_SERIES) * 100))
 
   return (
     <StudioPanel>
-      <Space wrap style={{ width: '100%', justifyContent: 'space-between', marginBottom: 12 }}>
-        <Typography.Text type="secondary">
-          在无限画布上自由组合文本、图片、视频节点与剧内素材，用于前期试拍与创意探索（已建 {data.length}/{MAX_CANVASES_PER_SERIES} 张）。
-        </Typography.Text>
+      <div className="drama-canvas-banner">
+        <div className="drama-canvas-banner-info">
+          <p className="drama-canvas-banner-desc">
+            在无限画布上自由组合文本、图片、视频节点与剧内素材，用于前期试拍与创意探索。
+          </p>
+          <div className="drama-canvas-quota">
+            <span>
+              已建 {data.length} / {MAX_CANVASES_PER_SERIES} 张
+            </span>
+            <div className="drama-canvas-quota-bar" aria-hidden="true">
+              <div className="drama-canvas-quota-fill" style={{ width: `${quotaPercent}%` }} />
+            </div>
+          </div>
+        </div>
         {access.canEdit && (
-          <Button type="primary" disabled={reachedLimit} onClick={openCreate}>
+          <Button type="primary" icon={<PlusOutlined />} disabled={reachedLimit} onClick={openCreate}>
             {reachedLimit ? `已达上限（${MAX_CANVASES_PER_SERIES}）` : '新建画布'}
           </Button>
         )}
-      </Space>
-      {failure && <Alert type="error" showIcon message={failure} style={{ marginBottom: 12 }} />}
-      <List
-        dataSource={data}
-        locale={{ emptyText: <Empty description="还没有画布，新建一张开始自由创作" /> }}
-        renderItem={(item) => (
-          <List.Item
-            key={item.id}
-            actions={[
-              <Link key="open" to={`${basePath}/${item.id}`}>
-                打开画布
-              </Link>,
-              ...(access.canEdit
-                ? [
-                    <Button key="rename" type="link" size="small" onClick={() => openRename(item)}>
+      </div>
+      {failure && <Alert type="error" showIcon message={failure} className="drama-alert-gap" />}
+      {data.length === 0 ? (
+        <div className="drama-empty-panel" role="status">
+          <PartitionOutlined aria-hidden="true" />
+          <h3>还没有画布</h3>
+          <p>新建一张无限画布，自由连接角色素材、提示词与生图生视频节点进行创意探索。</p>
+          {access.canEdit && (
+            <Button type="primary" icon={<PlusOutlined />} disabled={reachedLimit} onClick={openCreate}>
+              新建画布
+            </Button>
+          )}
+        </div>
+      ) : (
+        <div className="drama-canvas-grid">
+          {data.map((item) => (
+            <article key={item.id} className="drama-canvas-card">
+              <div className="drama-canvas-card-preview">
+                <span className="drama-canvas-card-icon" aria-hidden="true">
+                  <PartitionOutlined />
+                </span>
+                <Tag>{item.node_count} 个节点</Tag>
+              </div>
+              <div className="drama-canvas-card-body">
+                <h3 className="drama-canvas-card-name">
+                  <Link to={`${basePath}/${item.id}`}>{item.name}</Link>
+                </h3>
+                <p className="drama-canvas-card-time">
+                  更新于 {dayjs(item.updated_at).format('YYYY-MM-DD HH:mm')}
+                </p>
+              </div>
+              <footer className="drama-canvas-card-foot">
+                <Link to={`${basePath}/${item.id}`} className="drama-canvas-open-btn">
+                  打开画布
+                  <ArrowRightOutlined aria-hidden="true" />
+                </Link>
+                {access.canEdit && (
+                  <Space size={4}>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<EditOutlined />}
+                      onClick={() => openRename(item)}
+                    >
                       重命名
-                    </Button>,
+                    </Button>
                     <Popconfirm
-                      key="del"
                       title="删除画布及其节点与历史结果？"
                       onConfirm={() => void handleDelete(item.id)}
                     >
-                      <Button type="link" size="small" danger>
+                      <Button type="text" size="small" danger icon={<DeleteOutlined />}>
                         删除
                       </Button>
-                    </Popconfirm>,
-                  ]
-                : []),
-            ]}
-          >
-            <List.Item.Meta
-              title={<Link to={`${basePath}/${item.id}`}>{item.name}</Link>}
-              description={
-                <Space size={8} wrap>
-                  <Tag>{item.node_count} 个节点</Tag>
-                  <Typography.Text type="secondary">
-                    更新于 {dayjs(item.updated_at).format('YYYY-MM-DD HH:mm')}
-                  </Typography.Text>
-                </Space>
-              }
-            />
-          </List.Item>
-        )}
-      />
+                    </Popconfirm>
+                  </Space>
+                )}
+              </footer>
+            </article>
+          ))}
+        </div>
+      )}
       <Modal
         open={creating}
         title="新建画布"

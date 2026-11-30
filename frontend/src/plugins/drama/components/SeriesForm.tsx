@@ -59,6 +59,7 @@ export default function SeriesForm({
   return (
     <Modal
       open
+      width={540}
       title={initial ? '编辑短剧' : '新建短剧'}
       onCancel={close}
       okText="保存"
@@ -68,12 +69,18 @@ export default function SeriesForm({
       {error && (
         <Alert
           type="error"
+          showIcon
+          className="drama-alert-gap"
           message={error}
           action={
             conflict && (
               <Space>
-                <Button onClick={() => void reload(false)}>重新载入</Button>
-                <Button onClick={() => void reload(true)}>覆盖保存</Button>
+                <Button size="small" onClick={() => void reload(false)}>
+                  重新载入
+                </Button>
+                <Button size="small" onClick={() => void reload(true)}>
+                  覆盖保存
+                </Button>
               </Space>
             )
           }
@@ -86,16 +93,18 @@ export default function SeriesForm({
         initialValues={initial ?? { title: '', description: '', style: styles[0]?.key, aspect_ratio: '16:9' }}
       >
         <Form.Item label="剧名" name="title" rules={[{ required: true, whitespace: true, message: '请输入剧名' }]}>
-          <Input maxLength={200} autoFocus />
+          <Input placeholder="输入短剧名称" maxLength={200} autoFocus />
         </Form.Item>
-        <Form.Item label="风格" name="style" rules={[{ required: true }]}>
-          <Select options={styles.map((s) => ({ value: s.key, label: s.label }))} />
-        </Form.Item>
-        <Form.Item label="画幅" name="aspect_ratio">
-          <Select options={['16:9', '9:16', '1:1'].map((value) => ({ value }))} />
-        </Form.Item>
+        <div className="drama-modal-row">
+          <Form.Item label="风格" name="style" rules={[{ required: true }]}>
+            <Select options={styles.map((s) => ({ value: s.key, label: s.label }))} />
+          </Form.Item>
+          <Form.Item label="画幅" name="aspect_ratio">
+            <Select options={['16:9', '9:16', '1:1'].map((value) => ({ value }))} />
+          </Form.Item>
+        </div>
         <Form.Item label="简介" name="description">
-          <Input.TextArea rows={3} />
+          <Input.TextArea placeholder="简述题材基调、核心冲突或画面方向（选填）" rows={3} />
         </Form.Item>
       </Form>
     </Modal>

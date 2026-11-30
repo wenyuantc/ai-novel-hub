@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, Card, Col, Empty, Popconfirm, Row, Space, Spin, Typography } from 'antd'
-import { ArrowDownOutlined, ArrowUpOutlined, HolderOutlined } from '@ant-design/icons'
+import { Alert, Button, Col, Empty, Popconfirm, Row, Space, Spin, Typography } from 'antd'
+import {
+  ArrowDownOutlined,
+  ArrowUpOutlined,
+  DeleteOutlined,
+  HolderOutlined,
+  PlusOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons'
 import type { DramaAssets } from '../assetTypes'
 import { dramaAssetApi } from '../assetApi'
 import { moveShot, shotApi, type Shot } from '../shots'
@@ -44,6 +51,7 @@ function EpisodeShots({ sid, eid, canEdit, canEditNow, episodeRevision, reloadKe
   const requestedKey = reloadKey + ':' + sequence
   const loading = requestedKey !== loadedKey
   const blocked = busy || dirty || loading
+  const totalSeconds = shots.reduce((sum, item) => sum + item.duration_seconds, 0)
 
   useEffect(() => {
     active.current = true
@@ -123,7 +131,12 @@ function EpisodeShots({ sid, eid, canEdit, canEditNow, episodeRevision, reloadKe
       }
     })
 
-  if (loading && !assets) return <Spin />
+  if (loading && !assets)
+    return (
+      <div className="drama-loading-box">
+        <Spin />
+      </div>
+    )
   return (
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       {error && (
@@ -145,98 +158,129 @@ function EpisodeShots({ sid, eid, canEdit, canEditNow, episodeRevision, reloadKe
       )}
       {assets && (
         <>
-          {canEdit && (
-            <Space wrap>
-              <Button onClick={add} disabled={blocked || shots.length >= 200}>
-                新增分镜
-              </Button>
-              {onTask &&
-                (shots.length > 0 ? (
-                  <Popconfirm
-                    title="重新拆分将替换本集的全部分镜，继续吗？"
-                    okText="重新拆分"
-                    cancelText="取消"
-                    disabled={blocked}
-                    onConfirm={() => onTask('drama.storyboard', {})}
-                  >
-                    <Button disabled={blocked}>重新拆分镜</Button>
-                  </Popconfirm>
-                ) : (
-                  <Button disabled={blocked} onClick={() => onTask('drama.storyboard', {})}>
-                    AI 拆分镜
-                  </Button>
-                ))}
-            </Space>
-          )}
+          <div className="drama-section-bar">
+            <div className="drama-section-bar-main">
+              <h2 className="drama-section-bar-title">
+                分镜拆解与编排
+                <span className="drama-count-badge">{shots.length} 条</span>
+              </h2>
+              <p className="drama-section-bar-hint">
+                {shots.length > 0
+                  ? `累计预设时长约 ${totalSeconds} 秒，可拖动左侧分镜调整顺序，点击右侧精修画面与视频提示词。`
+                  : '可使用 AI 从剧本一键拆分镜，或手动逐条新建分镜。'}
+              </p>
+            </div>
+            {canEdit && (
+              <Space wrap size={8}>
+                <Button icon={<PlusOutlined />} onClick={add} disabled={blocked || shots.length >= 200}>
+                  新增分镜
+                </Button>
+                {onTask &&
+                  (shots.length > 0 ? (
+                    <Popconfirm
+                      title="重新拆分将替换本集的全部分镜，继续吗？"
+                      okText="重新拆分"
+                      cancelText="取消"
+                      disabled={blocked}
+                      onConfirm={() => onTask('drama.storyboard', {})}
+                    >
+                      <Button type="primary" ghost icon={<ThunderboltOutlined />} disabled={blocked}>
+                        重新拆分镜
+                      </Button>
+                    </Popconfirm>
+                  ) : (
+                    <Button
+                      type="primary"
+                      icon={<ThunderboltOutlined />}
+                      disabled={blocked}
+                      onClick={() => onTask('drama.storyboard', {})}
+                    >
+                      AI 拆分镜
+                    </Button>
+                  ))}
+              </Space>
+            )}
+          </div>
+
           {!current ? (
             <Empty description="本集还没有分镜" />
           ) : (
             <Row gutter={[16, 16]}>
               <Col xs={24} lg={8}>
-                <Card title="分镜列表" size="small">
-                  <ol
-                    aria-label="分镜顺序"
-                    style={{ margin: 0, padding: 0, listStyle: 'none', maxHeight: '60vh', overflowY: 'auto' }}
-                  >
-                    {shots.map((row, index) => (
-                      <li
-                        key={row.id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          marginBlock: 4,
-                          outline: over === row.id ? '2px solid var(--ant-color-primary, Highlight)' : undefined,
-                        }}
-                        onDragOver={(event) => {
-                          if (dragging.current === null || blocked || !canEdit) return
-                          event.preventDefault()
-                          event.dataTransfer.dropEffect = 'move'
-                          setOver(row.id)
-                        }}
-                        onDrop={(event) => {
-                          event.preventDefault()
-                          if (dragging.current !== null) reorder(dragging.current, row.id)
-                          dragging.current = null
-                          setOver(null)
-                        }}
-                      >
-                        {canEdit && (
-                          <span
-                            draggable={!blocked}
-                            title="拖动排序"
-                            aria-hidden="true"
-                            style={{ padding: 6, cursor: 'grab' }}
-                            onDragStart={(event) => {
-                              dragging.current = row.id
-                              event.dataTransfer.effectAllowed = 'move'
-                              event.dataTransfer.setData('text/plain', String(row.id))
-                            }}
-                            onDragEnd={() => {
-                              dragging.current = null
-                              setOver(null)
-                            }}
-                          >
-                            <HolderOutlined />
-                          </span>
-                        )}
-                        <Button
-                          block
-                          type={current.id === row.id ? 'primary' : 'text'}
-                          aria-pressed={current.id === row.id}
-                          disabled={dirty && current.id !== row.id}
-                          onClick={() => setSelected(row.id)}
-                          style={{ minWidth: 0, justifyContent: 'start' }}
+                <div className="drama-shot-list-wrap">
+                  <div className="drama-shot-list-head">
+                    <h3>分镜列表</h3>
+                    <span className="drama-count-badge">{shots.length}</span>
+                  </div>
+                  <ol aria-label="分镜顺序" className="drama-shot-ol">
+                    {shots.map((row, index) => {
+                      const isActive = current.id === row.id
+                      const rowClass = [
+                        'drama-shot-row',
+                        isActive ? 'drama-shot-row-active' : '',
+                        over === row.id ? 'drama-shot-row-over' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')
+                      return (
+                        <li
+                          key={row.id}
+                          className={rowClass}
+                          onDragOver={(event) => {
+                            if (dragging.current === null || blocked || !canEdit) return
+                            event.preventDefault()
+                            event.dataTransfer.dropEffect = 'move'
+                            setOver(row.id)
+                          }}
+                          onDrop={(event) => {
+                            event.preventDefault()
+                            if (dragging.current !== null) reorder(dragging.current, row.id)
+                            dragging.current = null
+                            setOver(null)
+                          }}
                         >
-                          <Typography.Text ellipsis style={{ color: 'inherit' }}>
-                            {index + 1}. {row.title || '未命名分镜'}
-                          </Typography.Text>
-                        </Button>
-                      </li>
-                    ))}
+                          {canEdit && (
+                            <span
+                              className="drama-shot-drag-handle"
+                              draggable={!blocked}
+                              title="拖动排序"
+                              aria-hidden="true"
+                              onDragStart={(event) => {
+                                dragging.current = row.id
+                                event.dataTransfer.effectAllowed = 'move'
+                                event.dataTransfer.setData('text/plain', String(row.id))
+                              }}
+                              onDragEnd={() => {
+                                dragging.current = null
+                                setOver(null)
+                              }}
+                            >
+                              <HolderOutlined />
+                            </span>
+                          )}
+                          <Button
+                            block
+                            type={isActive ? 'primary' : 'text'}
+                            aria-pressed={isActive}
+                            disabled={dirty && !isActive}
+                            onClick={() => setSelected(row.id)}
+                            style={{ minWidth: 0, justifyContent: 'start' }}
+                          >
+                            <span className="drama-shot-btn-inner">
+                              <Typography.Text ellipsis style={{ color: 'inherit' }}>
+                                {index + 1}. {row.title || '未命名分镜'}
+                              </Typography.Text>
+                              <span className="drama-shot-duration-chip">{row.duration_seconds}s</span>
+                            </span>
+                          </Button>
+                        </li>
+                      )
+                    })}
                   </ol>
                   {canEdit && (
-                    <Space wrap>
+                    <div className="drama-shot-list-foot">
                       <Button
+                        size="small"
                         icon={<ArrowUpOutlined />}
                         disabled={blocked || position < 1}
                         onClick={() => reorder(current.id, ids[position - 1])}
@@ -244,6 +288,7 @@ function EpisodeShots({ sid, eid, canEdit, canEditNow, episodeRevision, reloadKe
                         上移
                       </Button>
                       <Button
+                        size="small"
                         icon={<ArrowDownOutlined />}
                         disabled={blocked || position >= shots.length - 1}
                         onClick={() => reorder(current.id, ids[position + 1])}
@@ -257,17 +302,23 @@ function EpisodeShots({ sid, eid, canEdit, canEditNow, episodeRevision, reloadKe
                         disabled={blocked}
                         onConfirm={() => remove(current)}
                       >
-                        <Button danger disabled={blocked}>
+                        <Button size="small" danger icon={<DeleteOutlined />} disabled={blocked}>
                           删除
                         </Button>
                       </Popconfirm>
-                    </Space>
+                    </div>
                   )}
-                  <span role="status">{announcement}</span>
-                </Card>
+                  <span role="status" style={{ fontSize: 12, color: 'var(--color-muted)' }}>
+                    {announcement}
+                  </span>
+                </div>
               </Col>
               <Col xs={24} lg={16}>
-                <Card size="small" title={position < 0 ? '已删除分镜的草稿' : '分镜 ' + (position + 1)}>
+                <div className="drama-shot-inspector-card">
+                  <div className="drama-shot-inspector-head">
+                    <h3>{position < 0 ? '已删除分镜的草稿' : `分镜 ${position + 1}`}</h3>
+                    <span className="drama-status-pill">{current.duration_seconds} 秒</span>
+                  </div>
                   <ShotInspector
                     key={current.id}
                     shot={current}
@@ -284,7 +335,7 @@ function EpisodeShots({ sid, eid, canEdit, canEditNow, episodeRevision, reloadKe
                       onTask && (() => onTask('drama.prompts', { targets: [{ type: 'shot', id: current.id }] }))
                     }
                   />
-                </Card>
+                </div>
               </Col>
             </Row>
           )}

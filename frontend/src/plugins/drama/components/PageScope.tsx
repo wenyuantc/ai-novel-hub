@@ -4,6 +4,7 @@ import { useParams } from 'react-router-dom'
 import { useProjectAccess } from '../../../hooks/useProjectAccess'
 import { useAuthStore } from '../../../stores/auth'
 import { useProjectStore } from '../../../stores/project'
+import '../pages/drama.css'
 
 export type Access = ReturnType<typeof useProjectAccess>
 type Content = (pid: number, sid: number, eid: number, access: Access) => ReactNode
@@ -26,8 +27,13 @@ export default function PageScope({ children }: { children: Content }) {
 
 function ScopedContent({ pid, sid, eid, children }: { pid: number; sid: number; eid: number; children: Content }) {
   const access = useProjectAccess(pid)
-  if (!access.ready) return <Spin aria-label="正在读取作品权限" />
-  if (!access.canRead) return <Alert message="无法读取这部作品" type="warning" />
+  if (!access.ready)
+    return (
+      <div className="drama-loading-box">
+        <Spin aria-label="正在读取作品权限" />
+      </div>
+    )
+  if (!access.canRead) return <Alert message="无法读取这部作品" type="warning" showIcon />
   return <div className="drama-page">{children(pid, sid, eid, access)}</div>
 }
 

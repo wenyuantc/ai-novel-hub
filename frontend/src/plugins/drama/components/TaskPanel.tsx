@@ -288,69 +288,123 @@ export default function TaskPanel({
 
   const displayError = error || stream.error || merge.error || imageTasks.error
 
+  const hasDockContent = Boolean(
+    imageTasks.saved ||
+      displayError ||
+      (stream.running && access.canEdit) ||
+      (merge.running && access.canEdit) ||
+      (access.canEdit && imageTasks.activeTasks.length > 0) ||
+      (draft && access.canUseAI),
+  )
+
   return (
     <>
       {!modelBinding && access.canUseAI && config === false && (
-        <Alert showIcon type="info" message="改写剧本、提取资产和生成提示词需要文本模型" action={<Link to="/settings/ai">配置模型</Link>} />
+        <Alert
+          showIcon
+          type="info"
+          className="drama-alert-gap"
+          message="改写剧本、提取资产和生成提示词需要文本模型"
+          action={<Link to="/settings/ai">配置模型</Link>}
+        />
       )}
       {children(runText, imageAction, mediaAction, textAction)}
-      {imageTasks.saved && <Alert type="success" showIcon message="图片已保存，可在图片历史中查看和选用。" closable onClose={imageTasks.clearSaved} />}
-      {displayError && <Alert type="error" showIcon message={displayError} />}
-      {stream.running && access.canEdit && (
-        <Card
-          size="small"
-          title={stream.task?.title ?? '后台任务'}
-          extra={<Button onClick={() => void stream.cancel().catch((e) => setError(errorMessage(e)))}>取消任务</Button>}
-        >
-          <div role="status">{stream.reconnecting ? '正在重新连接…' : stream.task?.stage}</div>
-          <Progress percent={stream.task?.progress ?? 0} />
-          {stream.text && <pre className="drama-output">{stream.text}</pre>}
-        </Card>
-      )}
-      {merge.running && access.canEdit && (
-        <Card
-          size="small"
-          title={merge.task?.title ?? '合成成片'}
-          extra={<Button onClick={() => void merge.cancel().catch((e) => setError(errorMessage(e)))}>取消任务</Button>}
-        >
-          <div role="status">{merge.task?.stage}</div>
-          <Progress percent={merge.task?.progress ?? 0} />
-        </Card>
-      )}
-      {access.canEdit && imageTasks.activeTasks.map((item) => (
-        <Card
-          key={item.key}
-          size="small"
-          title={item.task.title || '生成素材图片'}
-          extra={<Button onClick={() => void imageTasks.cancel(item.task)}>取消任务</Button>}
-        >
-          <div role="status">{item.reconnecting ? '正在重新连接…' : item.task.stage}</div>
-          <Progress percent={item.task.progress ?? 0} />
-        </Card>
-      ))}
-      {draft && access.canUseAI && (
-        <Alert
-          type="warning"
-          message="内容已被修改，AI 结果已保留为草稿"
-          description={
-            <>
-              <details>
-                <summary>查看 AI 草稿</summary>
-                <Typography.Paragraph>
-                  <pre className="drama-output">
-                    {typeof draft.value === 'string' ? draft.value : JSON.stringify(draft.value, null, 2)}
-                  </pre>
-                </Typography.Paragraph>
-              </details>
-              <Space>
-                <Button onClick={() => setDraft(null)}>保留当前内容</Button>
-                <Popconfirm title="采用 AI 草稿并更新当前内容？" onConfirm={apply}>
-                  <Button disabled={streamPending}>采用 AI 结果</Button>
-                </Popconfirm>
-              </Space>
-            </>
-          }
-        />
+      {hasDockContent && (
+        <div className="drama-task-dock">
+          {imageTasks.saved && (
+            <Alert
+              type="success"
+              showIcon
+              message="图片已保存，可在图片历史中查看和选用。"
+              closable
+              onClose={imageTasks.clearSaved}
+            />
+          )}
+          {displayError && <Alert type="error" showIcon message={displayError} />}
+          {stream.running && access.canEdit && (
+            <Card
+              className="drama-task-card"
+              size="small"
+              title={stream.task?.title ?? '后台任务'}
+              extra={
+                <Button size="small" onClick={() => void stream.cancel().catch((e) => setError(errorMessage(e)))}>
+                  取消任务
+                </Button>
+              }
+            >
+              <div className="drama-task-stage" role="status">
+                {stream.reconnecting ? '正在重新连接…' : stream.task?.stage}
+              </div>
+              <Progress percent={stream.task?.progress ?? 0} size="small" />
+              {stream.text && <pre className="drama-output">{stream.text}</pre>}
+            </Card>
+          )}
+          {merge.running && access.canEdit && (
+            <Card
+              className="drama-task-card"
+              size="small"
+              title={merge.task?.title ?? '合成成片'}
+              extra={
+                <Button size="small" onClick={() => void merge.cancel().catch((e) => setError(errorMessage(e)))}>
+                  取消任务
+                </Button>
+              }
+            >
+              <div className="drama-task-stage" role="status">
+                {merge.task?.stage}
+              </div>
+              <Progress percent={merge.task?.progress ?? 0} size="small" />
+            </Card>
+          )}
+          {access.canEdit &&
+            imageTasks.activeTasks.map((item) => (
+              <Card
+                key={item.key}
+                className="drama-task-card"
+                size="small"
+                title={item.task.title || '生成素材图片'}
+                extra={
+                  <Button size="small" onClick={() => void imageTasks.cancel(item.task)}>
+                    取消任务
+                  </Button>
+                }
+              >
+                <div className="drama-task-stage" role="status">
+                  {item.reconnecting ? '正在重新连接…' : item.task.stage}
+                </div>
+                <Progress percent={item.task.progress ?? 0} size="small" />
+              </Card>
+            ))}
+          {draft && access.canUseAI && (
+            <Alert
+              type="warning"
+              showIcon
+              message="内容已被修改，AI 结果已保留为草稿"
+              description={
+                <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                  <details className="drama-prompt-disclosure">
+                    <summary>查看 AI 草稿</summary>
+                    <div className="drama-prompt-disclosure-body">
+                      <Typography.Paragraph style={{ marginBottom: 0 }}>
+                        <pre className="drama-output" style={{ margin: 0 }}>
+                          {typeof draft.value === 'string' ? draft.value : JSON.stringify(draft.value, null, 2)}
+                        </pre>
+                      </Typography.Paragraph>
+                    </div>
+                  </details>
+                  <Space>
+                    <Button onClick={() => setDraft(null)}>保留当前内容</Button>
+                    <Popconfirm title="采用 AI 草稿并更新当前内容？" onConfirm={apply}>
+                      <Button type="primary" disabled={streamPending}>
+                        采用 AI 结果
+                      </Button>
+                    </Popconfirm>
+                  </Space>
+                </Space>
+              }
+            />
+          )}
+        </div>
       )}
     </>
   )

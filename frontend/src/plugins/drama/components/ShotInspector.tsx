@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { Alert, Button, Form, Input, InputNumber, Select, Space } from 'antd'
+import { SaveOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { ApiError } from '../../../api/client'
 import type { DramaAssets } from '../assetTypes'
 import { shotApi, splitPromptReferences, type Shot, type ShotFields } from '../shots'
@@ -89,6 +90,7 @@ export default function ShotInspector({ shot, assets, canEdit, canEditNow, onDir
         <Alert
           type="warning"
           showIcon
+          className="drama-alert-gap"
           message={error}
           action={
             conflict ? (
@@ -124,109 +126,122 @@ export default function ShotInspector({ shot, assets, canEdit, canEditNow, onDir
           }
         />
       )}
-      <Form.Item label="分镜标题" htmlFor="drama-shot-title">
-        <Input
-          id="drama-shot-title"
-          value={values.title}
-          maxLength={200}
-          onChange={(e) => change('title', e.target.value)}
-          onBlur={() => void save()}
-        />
-      </Form.Item>
-      <Form.Item label="画面描述与台词" htmlFor="drama-shot-description">
-        <Input.TextArea
-          id="drama-shot-description"
-          rows={4}
-          value={values.description}
-          maxLength={60000}
-          onChange={(e) => change('description', e.target.value)}
-          onBlur={() => void save()}
-        />
-      </Form.Item>
-      <Space wrap align="start">
-        <Form.Item label="景别" htmlFor="drama-shot-size">
+      <div className="drama-inspector-group">
+        <p className="drama-inspector-group-title">基础画面设定</p>
+        <Form.Item label="分镜标题" htmlFor="drama-shot-title">
           <Input
-            id="drama-shot-size"
-            value={values.shot_size}
+            id="drama-shot-title"
+            value={values.title}
             maxLength={200}
-            onChange={(e) => change('shot_size', e.target.value)}
+            onChange={(e) => change('title', e.target.value)}
             onBlur={() => void save()}
           />
         </Form.Item>
-        <Form.Item label="时长（秒）" htmlFor="drama-shot-duration">
-          <InputNumber
-            id="drama-shot-duration"
-            min={2}
-            max={30}
-            precision={0}
-            value={values.duration_seconds}
-            onChange={(n) => n !== null && change('duration_seconds', n)}
+        <div className="drama-inspector-grid">
+          <Form.Item label="景别" htmlFor="drama-shot-size">
+            <Input
+              id="drama-shot-size"
+              value={values.shot_size}
+              maxLength={200}
+              onChange={(e) => change('shot_size', e.target.value)}
+              onBlur={() => void save()}
+            />
+          </Form.Item>
+          <Form.Item label="时长（秒）" htmlFor="drama-shot-duration">
+            <InputNumber
+              id="drama-shot-duration"
+              style={{ width: '100%' }}
+              min={2}
+              max={30}
+              precision={0}
+              value={values.duration_seconds}
+              onChange={(n) => n !== null && change('duration_seconds', n)}
+              onBlur={() => void save()}
+            />
+          </Form.Item>
+          <Form.Item label="氛围" htmlFor="drama-shot-atmosphere">
+            <Input
+              id="drama-shot-atmosphere"
+              value={values.atmosphere}
+              maxLength={60000}
+              onChange={(e) => change('atmosphere', e.target.value)}
+              onBlur={() => void save()}
+            />
+          </Form.Item>
+        </div>
+        <Form.Item label="画面描述与台词" htmlFor="drama-shot-description">
+          <Input.TextArea
+            id="drama-shot-description"
+            rows={4}
+            value={values.description}
+            maxLength={60000}
+            onChange={(e) => change('description', e.target.value)}
             onBlur={() => void save()}
           />
         </Form.Item>
-      </Space>
-      <Form.Item label="氛围" htmlFor="drama-shot-atmosphere">
-        <Input
-          id="drama-shot-atmosphere"
-          value={values.atmosphere}
-          maxLength={60000}
-          onChange={(e) => change('atmosphere', e.target.value)}
-          onBlur={() => void save()}
-        />
-      </Form.Item>
-      <Form.Item label="场景" htmlFor="drama-shot-scene">
-        <Select
-          id="drama-shot-scene"
-          allowClear
-          showSearch
-          optionFilterProp="label"
-          options={scenes}
-          value={values.scene_id ?? undefined}
-          onChange={(id) => change('scene_id', id ?? null)}
-        />
-      </Form.Item>
-      <Form.Item label="角色造型" htmlFor="drama-shot-looks">
-        <Select
-          id="drama-shot-looks"
-          mode="multiple"
-          optionFilterProp="label"
-          options={looks}
-          value={values.look_ids}
-          onChange={(ids) => change('look_ids', ids)}
-        />
-      </Form.Item>
-      <Form.Item label="道具" htmlFor="drama-shot-props">
-        <Select
-          id="drama-shot-props"
-          mode="multiple"
-          optionFilterProp="label"
-          options={props}
-          value={values.prop_ids}
-          onChange={(ids) => change('prop_ids', ids)}
-        />
-      </Form.Item>
-      <Form.Item label="视频提示词" htmlFor="drama-shot-prompt">
-        <Input.TextArea
-          id="drama-shot-prompt"
-          rows={3}
-          value={values.video_prompt}
-          maxLength={60000}
-          onChange={(e) => change('video_prompt', e.target.value)}
-          onBlur={() => void save()}
-        />
-        {tokens.some((t) => t.linked) && (
-          <div aria-label="素材引用预览" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-            {tokens.map((t, i) => (t.linked ? <mark key={i}>{t.value}</mark> : t.value))}
-          </div>
-        )}
-      </Form.Item>
+      </div>
+
+      <div className="drama-inspector-group">
+        <p className="drama-inspector-group-title">关联剧内素材</p>
+        <Form.Item label="场景" htmlFor="drama-shot-scene">
+          <Select
+            id="drama-shot-scene"
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            options={scenes}
+            value={values.scene_id ?? undefined}
+            onChange={(id) => change('scene_id', id ?? null)}
+          />
+        </Form.Item>
+        <Form.Item label="角色造型" htmlFor="drama-shot-looks">
+          <Select
+            id="drama-shot-looks"
+            mode="multiple"
+            optionFilterProp="label"
+            options={looks}
+            value={values.look_ids}
+            onChange={(ids) => change('look_ids', ids)}
+          />
+        </Form.Item>
+        <Form.Item label="道具" htmlFor="drama-shot-props">
+          <Select
+            id="drama-shot-props"
+            mode="multiple"
+            optionFilterProp="label"
+            options={props}
+            value={values.prop_ids}
+            onChange={(ids) => change('prop_ids', ids)}
+          />
+        </Form.Item>
+      </div>
+
+      <div className="drama-inspector-group">
+        <p className="drama-inspector-group-title">视频生成提示词</p>
+        <Form.Item label="视频提示词" htmlFor="drama-shot-prompt">
+          <Input.TextArea
+            id="drama-shot-prompt"
+            rows={3}
+            value={values.video_prompt}
+            maxLength={60000}
+            onChange={(e) => change('video_prompt', e.target.value)}
+            onBlur={() => void save()}
+          />
+          {tokens.some((t) => t.linked) && (
+            <div aria-label="素材引用预览" className="drama-prompt-ref-preview">
+              {tokens.map((t, i) => (t.linked ? <mark key={i}>{t.value}</mark> : t.value))}
+            </div>
+          )}
+        </Form.Item>
+      </div>
+
       {canEdit && (
         <Space wrap>
-          <Button type="primary" htmlType="submit" disabled={!edit || !!conflict} loading={saving}>
+          <Button type="primary" icon={<SaveOutlined />} htmlType="submit" disabled={!edit || !!conflict} loading={saving}>
             保存分镜
           </Button>
           {onPrompt && (
-            <Button disabled={!!edit} onClick={onPrompt}>
+            <Button icon={<ThunderboltOutlined />} disabled={!!edit} onClick={onPrompt}>
               生成视频提示词
             </Button>
           )}

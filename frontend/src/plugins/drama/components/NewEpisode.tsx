@@ -68,6 +68,7 @@ export default function NewEpisode({
   return (
     <Modal
       open
+      width={560}
       title="新建剧集"
       onCancel={close}
       onOk={save}
@@ -81,6 +82,7 @@ export default function NewEpisode({
         <Form.Item label="集名" htmlFor="drama-episode-title">
           <Input
             id="drama-episode-title"
+            placeholder="例如：夜探两仪殿"
             maxLength={200}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
@@ -89,6 +91,8 @@ export default function NewEpisode({
         </Form.Item>
         <Form.Item label="原始内容来源">
           <Radio.Group
+            optionType="button"
+            buttonStyle="solid"
             value={mode}
             onChange={(e) => setMode(e.target.value)}
             options={[
@@ -108,6 +112,7 @@ export default function NewEpisode({
             ) : (
               <Select
                 aria-label="选取连续章节"
+                placeholder="选择一段连续的小说章节"
                 mode="multiple"
                 showSearch
                 optionFilterProp="label"
@@ -122,6 +127,7 @@ export default function NewEpisode({
           <Form.Item label="原始内容" htmlFor="drama-source">
             <Input.TextArea
               id="drama-source"
+              placeholder="输入本集的原始剧情文本或大纲要点"
               rows={6}
               maxLength={60000}
               value={text}
@@ -130,7 +136,7 @@ export default function NewEpisode({
           </Form.Item>
         )}
       </Form>
-      {failure && <Alert type="error" message={failure} />}
+      {failure && <Alert type="error" showIcon message={failure} />}
     </Modal>
   )
 }

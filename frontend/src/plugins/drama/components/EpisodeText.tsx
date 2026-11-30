@@ -97,7 +97,7 @@ export default function EpisodeText({
         ) : (
           <Input.TextArea
             {...shared}
-            rows={field === 'script' ? 15 : 10}
+            rows={field === 'script' ? 16 : 11}
             maxLength={field === 'script' ? 200000 : 60000}
           />
         )}
@@ -105,6 +105,7 @@ export default function EpisodeText({
       {failure && (
         <Alert
           type="warning"
+          showIcon
           message={failure}
           description={
             <Space wrap>

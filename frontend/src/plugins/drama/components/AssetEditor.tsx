@@ -176,6 +176,7 @@ export default function AssetEditor({ pid, sid, episode, selection, canEditNow, 
   return (
     <Modal
       open
+      width={600}
       title={title}
       onCancel={() => {
         if (!busy) onClose()
@@ -227,18 +228,27 @@ export default function AssetEditor({ pid, sid, episode, selection, canEditNow, 
           </Form.Item>
         )}
         {options.error && (
-          <Alert type="warning" message={options.error} action={<Button onClick={options.reload}>重试</Button>} />
+          <Alert
+            type="warning"
+            showIcon
+            className="drama-alert-gap"
+            message={options.error}
+            action={<Button onClick={options.reload}>重试</Button>}
+          />
         )}
         {error && (
           <Alert
             showIcon
             type="error"
+            className="drama-alert-gap"
             message={conflict ? '素材已被修改，你的输入已保留。' : error}
             action={
               conflict && (
                 <Space wrap>
-                  <Button onClick={reload}>重新载入</Button>
-                  <Button loading={busy} onClick={() => void save(true, true)}>
+                  <Button size="small" onClick={reload}>
+                    重新载入
+                  </Button>
+                  <Button size="small" loading={busy} onClick={() => void save(true, true)}>
                     覆盖保存
                   </Button>
                 </Space>
@@ -246,14 +256,14 @@ export default function AssetEditor({ pid, sid, episode, selection, canEditNow, 
             }
           />
         )}
-        <Space>
+        <div className="drama-modal-footer">
           <Button onClick={onClose} disabled={busy}>
             关闭
           </Button>
           <Button htmlType="submit" type="primary" loading={busy} disabled={!!conflict}>
             保存
           </Button>
-        </Space>
+        </div>
       </Form>
     </Modal>
   )
