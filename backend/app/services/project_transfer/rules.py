@@ -31,6 +31,7 @@ class TableRule:
     json_refs: dict[str, remap.JsonRemap] = field(default_factory=dict)
     json_plain: tuple[str, ...] = ()
     str_refs: dict[str, Callable[[Any, remap.RemapContext], Any]] = field(default_factory=dict)
+    row_remap: Callable[[dict[str, Any], remap.RemapContext], dict[str, Any]] | None = None
 
     @property
     def has_id(self) -> bool:

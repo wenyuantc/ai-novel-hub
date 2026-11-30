@@ -624,11 +624,26 @@ _V19_DRAMA_TABLES = (
 )
 
 
+# v20 引入短剧画布结构表与文本结果表。
+_V20_DRAMA_CANVAS_TABLES = (
+    "drama_canvases", "drama_canvas_nodes", "drama_canvas_edges", "drama_canvas_results",
+)
+
+
 def _migrate_v18_to_v19(data: dict[str, Any]) -> dict[str, Any]:
     if isinstance(tables := data.get("tables"), dict):
         for name in _V19_DRAMA_TABLES:
             if tables.get(name, []) != []:
                 raise BadRequestError("旧版备份不支持短剧资料，请使用原始版本文件")
+            tables[name] = []
+    return data
+
+
+def _migrate_v19_to_v20(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        for name in _V20_DRAMA_CANVAS_TABLES:
+            if tables.get(name, []) != []:
+                raise BadRequestError("旧版备份不支持短剧画布资料，请使用原始版本文件")
             tables[name] = []
     return data
 
@@ -668,6 +683,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         16: _migrate_v16_to_v17,
         17: _migrate_v17_to_v18,
         18: _migrate_v18_to_v19,
+        19: _migrate_v19_to_v20,
     }
     while version < VERSION:
         data = steps[version](data)
@@ -766,7 +782,7 @@ def _check_rows(rule: TableRule, rows: Any, errors: _Errors) -> None:
         errors.add(f"{name}（{rule.table}）应为数组")
         return
     table = rule.model.__table__
-    seen: set[int] = set()
+    seen: set[Any] = set()
     for i, row in enumerate(rows, start=1):
         if not isinstance(row, dict):
             errors.add(f"{name}第 {i} 行应为对象")
@@ -779,8 +795,11 @@ def _check_rows(rule: TableRule, rows: Any, errors: _Errors) -> None:
                 continue
             v = row[col_name]
             problem = _check_value(col, v)
-            if col_name == "id" and _is_int(v) and v < 1:
-                problem = "必须为正整数"
+            if col_name == "id":
+                if isinstance(col.type, Integer) and _is_int(v) and v < 1:
+                    problem = "必须为正整数"
+                elif isinstance(col.type, String) and isinstance(v, str) and not v.strip():
+                    problem = "不能为空白"
             if v is None and (rule.table, col_name) in (
                 ("setting_text_fields", "base_value"), ("setting_progressions", "value"),
             ):
@@ -810,17 +829,19 @@ def _check_rows(rule: TableRule, rows: Any, errors: _Errors) -> None:
                         problem = "超过长度上限 200000"
             if problem:
                 errors.add(f"{name}第 {i} 行字段 {col_name} {problem}")
-        if rule.has_id and _is_int(row.get("id")):
-            if row["id"] in seen:
-                errors.add(f"{name}第 {i} 行的 id {row['id']} 重复")
-            seen.add(row["id"])
+        if rule.has_id:
+            rid = row.get("id")
+            if _is_int(rid) or (isinstance(rid, str) and rid):
+                if rid in seen:
+                    errors.add(f"{name}第 {i} 行的 id {rid} 重复")
+                seen.add(rid)
 
 
-def _id_sets(project: dict[str, Any], tables: dict[str, list[dict[str, Any]]]) -> dict[str, set[int]]:
-    sets = {"projects": {project["id"]} if _is_int(project.get("id")) else set()}
+def _id_sets(project: dict[str, Any], tables: dict[str, list[dict[str, Any]]]) -> dict[str, set[Any]]:
+    sets: dict[str, set[Any]] = {"projects": {project["id"]} if _is_int(project.get("id")) else set()}
     for rule in transfer_catalog().rules:
         if rule.has_id:
-            sets[rule.table] = {r["id"] for r in tables.get(rule.table) or [] if isinstance(r, dict)}
+            sets[rule.table] = {r["id"] for r in tables.get(rule.table) or [] if isinstance(r, dict) and "id" in r}
     return sets
 
 
@@ -1763,6 +1784,8 @@ class _Importer:
         for row in rows:
             values, later = self._values(rule, row)
             self._hook(rule, row, values)
+            if rule.row_remap is not None:
+                values = rule.row_remap(values, self.ctx)
             objs.append(rule.model(**values))
             laters.append((later, values.get("updated_at")))
         for start in range(0, len(objs), INSERT_BATCH):

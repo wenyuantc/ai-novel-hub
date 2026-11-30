@@ -34,9 +34,9 @@ from app.services.project_transfer.serialization import SerializationState, seri
 from app.services.style_service import FIELD_LIMITS
 
 FORMAT = "ainovel.project"
-VERSION = 19
+VERSION = 20
 # 导出时的数据库迁移版本，仅供参考（新增迁移时同步更新）
-APP_SCHEMA = "0086"
+APP_SCHEMA = "0087"
 BATCH = 500
 # 单个富文档 JSON 的上限远高于普通行：逐行查询避免一个批次放大到数 GB。
 RICH_ROW_BATCH = 1
@@ -263,7 +263,8 @@ async def _iter_rows(db: AsyncSession, rule: TableRule, plan: ExportPlan) -> Asy
     key = next(iter(table.primary_key.columns))
     rich_row = rule.table in {"scene_documents", "scene_sections", "revision_batch_scenes", "serialization_editions"}
     page_size = RICH_ROW_BATCH if rich_row else BATCH
-    last = 0  # 已登记表的单列主键均为正整数，首页也使用同一游标条件。
+    # 单列主键兼容整数与字符串 UUID：整数从 0 起、字符串从 "" 起，始终走主键游标分页。
+    last: Any = "" if getattr(key.type, "python_type", None) is str else 0
     while True:
         await _assert_export_active(db, plan)
         rows = (await db.execute(base.where(key > last).order_by(key).limit(page_size))).mappings().all()

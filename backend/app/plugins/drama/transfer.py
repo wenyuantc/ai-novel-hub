@@ -17,14 +17,21 @@ def _series(pid):
 
 
 async def backup_notice(db: AsyncSession, project_id: int) -> str | None:
+    from app.plugins.drama.canvas_transfer import canvas_has_media_results
+
     history = select(m.DramaAssetImage.id).where(
         m.DramaAssetImage.series_id.in_(_series(project_id))
     )
     videos = select(m.DramaShotVideo.id).where(m.DramaShotVideo.shot_id.in_(_shots(project_id)))
     exports = select(m.DramaExport.id).where(m.DramaExport.episode_id.in_(_episodes(project_id)))
-    if await db.scalar(select(history.exists() | videos.exists() | exports.exists())):
-        return ("短剧文字素材、造型和当前提示词随备份保存。图片与视频文件、图片历史（含选定记录）、"
-                "分镜视频版本及成片留在原实例，不包含在备份中；导入后可重新制作。")
+    if (
+        await db.scalar(select(history.exists() | videos.exists() | exports.exists()))
+        or await canvas_has_media_results(db, project_id)
+    ):
+        return (
+            "短剧文字素材、造型和当前提示词随备份保存（含画布结构与文本结果）。图片与视频文件、图片历史（含选定记录）、"
+            "分镜视频版本及成片、画布媒体结果留在原实例，不包含在备份中；导入后可重新制作。"
+        )
     return None
 
 
@@ -103,7 +110,10 @@ async def backup_state(db: AsyncSession, pid: int) -> tuple:
                 )
             )
         )
-    return series, episodes, *links
+    from app.plugins.drama.canvas_transfer import canvas_backup_state
+
+    canvases = await canvas_backup_state(db, pid)
+    return series, episodes, *links, canvases
 
 
 def _check_columns(tables):
@@ -176,3 +186,6 @@ def validate_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
             if key in seen or owners[key[0]] != assets[key[1]]:
                 raise BadRequestError("短剧素材关联重复或跨剧引用")
             seen.add(key)
+    from app.plugins.drama.canvas_transfer import validate_canvas_backup
+
+    validate_canvas_backup(tables)
