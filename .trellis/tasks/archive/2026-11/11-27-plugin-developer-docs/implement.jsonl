@@ -4,5 +4,7 @@
 {"file": ".trellis/spec/frontend/type-safety.md", "reason": "类型约束的写法"}
 {"file": ".trellis/spec/backend/feature-plugins.md", "reason": "插件框架契约：文档必须与之一致"}
 {"file": ".trellis/spec/backend/open-api.md", "reason": "/developers 页面现有内容的来源与约定"}
-{"file": ".trellis/tasks/11-27-plugin-framework/design.md", "reason": "框架设计"}
-{"file": ".trellis/tasks/11-27-short-drama-plugin/design.md", "reason": "短剧设计"}
+{"file": ".trellis/spec/frontend/feature-plugins.md", "reason": "前端功能插件页面、导航与管理规范"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧插件与无限画布真实实现契约"}
+{"file": ".trellis/tasks/archive/2026-11/11-27-plugin-framework/design.md", "reason": "插件框架设计"}
+{"file": ".trellis/tasks/archive/2026-11/11-27-short-drama-plugin/design.md", "reason": "短剧插件设计"}

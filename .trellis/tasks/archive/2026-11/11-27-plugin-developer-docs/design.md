@@ -52,19 +52,18 @@ frontend/src/components/developerDocs/
 | 章节（锚点） | 内容 |
 | --- | --- |
 | 功能插件是什么（`plugin-overview`） | 随版本内置的可选功能模块；由管理员在后台启用 / 停用；不支持运行时上传安装，也不加载外部代码。与「MCP 插件」的区别：后者是作者自己接入的外部工具，两者互不相关（D4）。 |
-| 目录结构（`plugin-anatomy`） | 后端 `backend/app/plugins/<标识>/`、前端 `frontend/src/plugins/<标识>/` 的推荐布局；两处登记点（后端 `REGISTERED`、前端 `PLUGINS`）。 |
-| 清单字段（`plugin-manifest`） | 后端 `PluginManifest` 与前端 `FeaturePlugin`、`PluginPage` 的逐字段说明表；标识的格式与唯一性；接口前缀、任务类型前缀、页面路径首段都必须是插件标识。 |
-| 后端接口（`plugin-api`） | 路由如何声明；框架在挂载处统一加的「已启用」门禁；作品级鉴权仍由插件自己做；未启用时的响应。 |
-| 后台任务（`plugin-tasks`） | 任务类型命名；处理器需要实现的方法；受理、重试、领取三处的启用判定；停用时运行中的任务会被取消。 |
-| 页面与导航（`plugin-frontend`） | 作品内页面与全站页面；按需加载；导航分组；未启用时的页面表现；如何得知启用状态。 |
-| 数据与备份（`plugin-data`） | 表名前缀与迁移放在哪；作品相关的表必须声明备份规则；随作品删除的做法；媒体文件用媒体存储并带上插件标识。 |
+| 目录结构（`plugin-anatomy`） | 后端 `backend/app/plugins/<标识>/`、前端 `frontend/src/plugins/<标识>/` 的推荐布局；两处登记点（后端 `backend/app/plugins/builtins.py` 的 `REGISTERED`、前端 `frontend/src/plugins/catalog.ts` 的 `PLUGINS`）。 |
+| 清单字段（`plugin-manifest`） | 后端 `PluginManifest`（13 个字段，含 `upload_limits` 与 `agent_tools`）与前端 `FeaturePlugin`、`PluginPage` 的逐字段说明表；标识的格式与唯一性；接口前缀、任务类型前缀、智能体工具前缀、页面路径首段与备份表前缀都必须使用插件标识。 |
+| 后端接口与上传限制（`plugin-api`） | 路由前缀 `/plugins/{id}` 如何声明；`app/main.py` 在 `/api/v1` 挂载时统一注入 `require_plugin` 门禁；作品级鉴权仍由插件自己做；未启用时的 403 `plugin_disabled` 响应；`upload_limits` 在 multipart 解析前拦截并返回 400。 |
+| 后台任务与智能体工具（`plugin-tasks`） | 任务类型命名；`TaskHandler` 需要实现的方法及可选能力（`scope_out`、`non_ai_admission`、`atomic_finalization`、`bind_queued`、`finalize_failure`、`resume_after_interrupt`）；受理、重试、继续、领取四处的启用判定；停用时运行中/排队/暂停任务会被取消；`agent_tools` 白名单工具按启用态注入与隐藏。 |
+| 页面与导航（`plugin-frontend`） | 作品内页面（`/projects/:pid/features/<path>`）与全站页面（`/features/<path>`）；`React.lazy` 按需加载；`withPluginNav` 导航分组；任务中心标签与 `collaboratorStream`；未启用时的 `RequirePlugin` 提示；`AuthConfig` 轮询与 403 `plugin_disabled` 自动刷新。 |
+| 数据、备份与媒体存储（`plugin-data`） | 表名前缀 `{id}_` 与 Alembic 线性迁移；作品相关的表必须在 `transfer_rules` 或 `not_exported` 登记（由反射测试强校验）；`transfer_snapshot` / `transfer_validator` / `transfer_notice`；`app.media.service.store` 带上 `plugin_id` 与父级删除时清理媒体。 |
 | 启停与数据（`plugin-lifecycle`） | 默认停用；停用只关入口、数据保留；重新启用后恢复；插件不能假设自己一直处于启用状态。 |
 | 最小示例（`plugin-quickstart`） | 一个只有一个接口和一个页面的插件，从新建目录到在后台看到并启用它的完整步骤。 |
 | 完整示例：短剧插件（`plugin-example-drama`） | 以短剧插件为例走读清单、表、任务、页面、备份规则各在哪个文件。 |
 | 发布前检查清单（`plugin-checklist`） | 标识与前缀、鉴权、停用后的行为、备份规则、测试、README 与规范同步。 |
 
-「数据与备份」「上传体积限制」等接入点由短剧子任务加入框架；本子任务动手时以当时代码里真实存在的接入点为准，
-没有的不写，不为将来可能有的接入点预留说明。
+已根据当前代码实况复核：框架已落地 `upload_limits`、`agent_tools`、`scope_out`、`non_ai_admission`、`bind_queued`、`finalize_failure`、`atomic_finalization` 与前端 `catalog.ts`，短剧插件已含剧本/资产/分镜、媒体生图生视频导出与无限创作画布；上述大纲已按真实代码对齐。
 
 ## 5. 一致性保障（W4）
 
