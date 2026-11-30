@@ -87,19 +87,23 @@ ToolKind = Literal["read", "small", "delete", "task", "text", "external"]   # ex
 @dataclass class ToolCtx: db; project; user_id; task_context   # project_id 从 identity 读取（SAVEPOINT 回滚后不触发隐式 IO）
 @dataclass class Tool:
     name; description; schema: type[BaseModel]; kind: ToolKind; operation; preview_operation=None; id_model=None
+    extra_id_keys: frozenset[str] = frozenset()   # 仅放行非核心 _MODELS 的插件域 *_id/*_ids，由插件工具自检归属
     parameters -> schema.model_json_schema()
     async def run(ctx, args) -> dict       # 仅读工具
     async def preview(ctx, args) -> dict   # 写工具：校验 + 对比，不落库
     async def execute(ctx, args) -> dict   # 写工具：在 SAVEPOINT 内执行
-get_tool(name) / list_tools()   # tools/__init__.py 的静态白名单：READ + SKILL + WRITE + TEXT + TASK（共 59 个）
-async def validate_references(ctx, args, *, id_model=None)   # tools/references.py
+get_tool(name) / list_tools()                       # tools/__init__.py 的核心静态白名单：READ + SKILL + WRITE + TEXT + TASK（共 59 个）
+get_tool_for_db(db, name) / list_tools_for_db(db)   # 核心白名单 + 当前已启用插件（PluginManifest.agent_tools）的合并视图
+async def validate_references(ctx, args, *, id_model=None, allowed_extra_keys=frozenset())   # tools/references.py
 ```
 
 ### 2. 契约
 
 - **项目人工投影不等于模型白名单**：`ProjectOut.pen_name` 用于界面作品署名，但私人库 ID／笔名不会进入 `project_for_model` 的实时项目工具结果；历史项目工具回执通过 `ProjectOut` 校验重建时同样排除该字段。新增人工投影字段时须检查模型实时输出与历史重放，见[笔名契约](./pen-names.md)。
-- **注册表是白名单**：只从 `read.py` / `skills.py` / `write.py` / `write_text.py` / `tasks.py` 的 `TOOLS` 列表构建，不按模型给的名字动态导入。
-  `test_registry_has_only_explicit_tools` 固定清单，新增工具要同步改测试。
+- **注册表是白名单**：只从 `read.py` / `skills.py` / `write.py` / `write_text.py` / `tasks.py` 的 `TOOLS` 列表构建核心工具，不按模型给的名字动态导入。
+  `test_registry_has_only_explicit_tools` 固定核心清单，新增核心工具要同步改测试。运行态通过 `list_tools_for_db(db)` / `get_tool_for_db(db, name)`
+  按 `feature_plugin_states` 启用态动态合并 `PluginManifest.agent_tools`（如短剧画布 7 个 `drama_canvas_*` 工具）；插件停用时工具彻底不可见且确认路径拒绝执行，
+  且 `runner._can_auto_execute` 显式禁止 `drama_canvas_*` 静默自动执行。
 - **MCP 工具是动态工具，不进注册表**：每轮由 `mcp_tools.build_tool_map` 生成 `mcp__{插件}__{工具}` 名称并写入 `checkpoint.mcp_tool_map`，runner 在
   `get_tool` 查不到时只按这张映射表解析（模型编造的名称 →「工具不存在」）；每次模型请求的工具列表 = `list_tools()` + `mcp_tools.tool_specs(...)`。
   命名、30 项上限与解析复查见 skills-mcp.md。

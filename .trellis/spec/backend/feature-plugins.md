@@ -2,13 +2,14 @@
 
 ## 登记
 
-内置模块随应用版本发布。后端在 `app/plugins/builtins.py` 的 `REGISTERED` 中登记 `PluginManifest`。每份清单提供标识、名称、简介、版本、API 路由和任务处理器。应用启动时构建注册表，并校验以下边界。
+内置模块随应用版本发布。后端在 `app/plugins/builtins.py` 的 `REGISTERED` 中登记 `PluginManifest`。每份清单提供标识、名称、简介、版本、API 路由、任务处理器、作品备份规则、上传限制与项目智能体白名单工具。应用启动时构建注册表，并校验以下边界。
 
 | 字段 | 约束 |
 | --- | --- |
 | 标识 | 匹配 `[a-z][a-z0-9_]{1,31}`，在整个应用中唯一 |
 | 路由 | 挂在 `/plugins/{id}` 或其子路径，路径段精确匹配插件标识 |
 | 任务类型 | 使用插件标识加点号作为前缀，注册时拒绝与核心或其他处理器重名的类型 |
+| 智能体工具 | `agent_tools` 中每个 `Tool.name` 必须以 `{id}_` 为前缀且全局唯一 |
 
 注册错误必须在应用装配时指出冲突项。测试将示例清单注入应用，生产登记表仅收录随版本发布的插件。空登记表是受支持的安装状态。
 
@@ -50,7 +51,8 @@
 ## 请求和后台任务
 
 - 挂载插件路由时统一核验启用状态。模块自己的作品授权和数据归属检查在其业务入口继续执行。
-- 公开 `GET /api/v1/auth/config` 的 `enabled_plugins` 仅返回已登记且已启用的标识。服务端分别在请求、新建任务、重试、继续和领取执行时核对持久开关。
+- 公开 `GET /api/v1/auth/config` 的 `enabled_plugins` 仅返回已登记且已启用的标识。服务端分别在请求、新建任务、重试、继续、领取执行、关联媒体读取及项目智能体工具解析（`list_tools_for_db` / `get_tool_for_db`）时核对持久开关。
+- 插件提供的项目智能体工具应在预览和执行内再次校验 `plugin_state.require_enabled` 与 `ctx.project_id` 归属；停用插件后不仅不再暴露工具清单，待确认的旧提案在确认路径也会因 `get_tool_for_db` 返回 `None` 被拒绝。
 - 停用时在同一事务为该插件排队、运行和暂停任务的当前执行轮次登记取消，复用 `AdminCancellationDrain`。执行者在后续事件或调度扫描时检查取消，沿原路径收尾并释放资源。快速重新启用也不会清除旧轮次的取消意图。插件处理器的 `on_abort` 必须支持对暂停轮次重复调用时安全回退。
 - 按注册表的精确类型识别任务归属。标识允许下划线，直接将标识拼入 SQL `LIKE` 会误取消名称相近的插件任务。
 
@@ -80,7 +82,7 @@
 
 ### 2. 签名
 
-`PluginManifest.upload_limits: tuple[tuple[str, str, int, str], ...]` 的每项是 `(method, path_template, max_bytes, detail)`。可选 handler `scope_out(task) -> dict[str, int] | None` 对应通用响应 `TaskOut.plugin_scope`。
+`PluginManifest.upload_limits: tuple[tuple[str, str, int, str], ...]` 的每项是 `(method, path_template, max_bytes, detail)`。可选 handler `scope_out(task) -> dict[str, int] | None` 对应通用响应 `TaskOut.plugin_scope`。`PluginManifest.agent_tools: tuple[Any, ...]` 登记由插件贡献给项目智能体的 `Tool` 列表（可通过 `Tool.extra_id_keys` 声明由插件工具自行校验的插件域 `*_id`/`*_ids` 字段）。
 
 ### 3. 契约
 
