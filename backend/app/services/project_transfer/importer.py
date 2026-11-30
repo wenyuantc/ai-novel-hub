@@ -666,6 +666,30 @@ def _migrate_v20_to_v21(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _migrate_v21_to_v22(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        edges = tables.get("drama_canvas_edges")
+        if isinstance(edges, list):
+            for row in edges:
+                if isinstance(row, dict):
+                    if row.get("role") not in (None, "default"):
+                        raise BadRequestError("旧版备份不支持短剧画布连线角色资料，请使用原始版本文件")
+                    row["role"] = "default"
+        nodes = tables.get("drama_canvas_nodes")
+        if isinstance(nodes, list):
+            for row in nodes:
+                if isinstance(row, dict) and row.get("type") in ("audio", "script"):
+                    raise BadRequestError("旧版备份不支持音频或脚本画布节点，请使用原始版本文件")
+        results = tables.get("drama_canvas_results")
+        if isinstance(results, list):
+            for row in results:
+                if isinstance(row, dict) and (
+                    row.get("kind") in ("audio", "script") or row.get("source") in ("extracted", "edited")
+                ):
+                    raise BadRequestError("旧版备份不支持扩展画布结果类型，请使用原始版本文件")
+    return data
+
+
 def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
     """按版本逐级升级到当前版本。"""
     if version < 14 and isinstance(tables := data.get("tables"), dict):
@@ -703,6 +727,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         18: _migrate_v18_to_v19,
         19: _migrate_v19_to_v20,
         20: _migrate_v20_to_v21,
+        21: _migrate_v21_to_v22,
     }
     while version < VERSION:
         data = steps[version](data)

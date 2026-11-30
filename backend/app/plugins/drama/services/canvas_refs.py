@@ -6,11 +6,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError
-from app.models import Project
+from app.models import Chapter, Project
 from app.models.media import MediaObject
 from app.plugins.drama.canvas_models import DramaCanvasNode
 from app.plugins.drama.canvas_schemas import (
+    CANVAS_TEXT_MAX,
     CanvasRefOut,
+    CanvasSourceChapterOut,
+    CanvasSourceEpisodeOut,
     CanvasSourceLookOut,
     CanvasSourcePropOut,
     CanvasSourceSceneOut,
@@ -309,6 +312,24 @@ async def list_series_sources(db: AsyncSession, series: DramaSeries) -> CanvasSo
     shot_videos = await _selected_shot_videos(
         db, series.project_id, owner_user_id, {shot.id for shot, _ in shot_rows}
     )
+    episode_rows = list(
+        await db.scalars(
+            select(DramaEpisode)
+            .where(DramaEpisode.series_id == series.id)
+            .order_by(DramaEpisode.number, DramaEpisode.id)
+        )
+    )
+    shot_counts_by_ep: dict[int, int] = defaultdict(int)
+    for _, ep in shot_rows:
+        shot_counts_by_ep[ep.id] += 1
+    chapter_rows = list(
+        await db.scalars(
+            select(Chapter)
+            .where(Chapter.project_id == series.project_id)
+            .order_by(Chapter.chapter_no, Chapter.id)
+            .limit(100)
+        )
+    )
 
     return CanvasSourcesOut(
         looks=[
@@ -357,5 +378,24 @@ async def list_series_sources(db: AsyncSession, series: DramaSeries) -> CanvasSo
                 duration_ms=shot_videos[shot.id][2] if shot.id in shot_videos else None,
             )
             for shot, ep in shot_rows
+        ],
+        episodes=[
+            CanvasSourceEpisodeOut(
+                id=ep.id,
+                number=ep.number,
+                title=ep.title,
+                shot_count=shot_counts_by_ep.get(ep.id, 0),
+                text=(ep.script or ep.source_text or "")[:CANVAS_TEXT_MAX],
+            )
+            for ep in episode_rows
+        ],
+        chapters=[
+            CanvasSourceChapterOut(
+                id=ch.id,
+                chapter_no=ch.chapter_no,
+                title=ch.title,
+                text=(ch.content or "")[:CANVAS_TEXT_MAX],
+            )
+            for ch in chapter_rows
         ],
     )

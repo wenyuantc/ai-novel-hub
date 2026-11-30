@@ -19,10 +19,11 @@ _FILES = {
     "drama.storyboard": "storyboard.j2",
     "drama.prompts": "prompts.j2",
     "drama.canvas": "canvas.j2",
+    "drama.canvas_script": "canvas_script.j2",
 }
 
 
-@lru_cache(maxsize=6)
+@lru_cache(maxsize=8)
 def _template(filename: str) -> str:
     return files(__package__).joinpath(filename).read_text(encoding="utf-8").strip()
 

@@ -9,14 +9,18 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 
 from app.plugins.drama.episode_schemas import PositiveId, Revision, Title
 
-NodeType = Literal["text", "image", "video"]
+NodeType = Literal["text", "image", "video", "audio", "script"]
 RefType = Literal["look", "scene", "prop", "shot"]
 GroupColor = Literal["default", "blue", "green", "amber", "purple", "rose"]
+EdgeRole = Literal["default", "first_frame", "last_frame", "reference", "audio"]
 ResultStatus = Literal["pending", "generating", "ready", "failed", "cancelled"]
-ResultSource = Literal["generated", "uploaded"]
+ResultSource = Literal["generated", "uploaded", "extracted", "edited"]
 ImageAspectRatio = Literal["1:1", "16:9", "9:16", "4:3", "3:4"]
 VideoAspectRatio = Literal["16:9", "9:16", "1:1"]
 VideoResolution = Literal["480p", "720p", "1080p"]
+CandidateCount = Literal[1, 2, 4]
+ShotCount = Literal[4, 6, 9, 12]
+ImageEditMode = Literal["inpaint", "outpaint", "upscale", "remove_bg", "camera_angle"]
 
 CANVAS_TEXT_MAX = 20_000
 MAX_OPS_PER_BATCH = 500
@@ -100,6 +104,14 @@ class CanvasNodeSettings(StrictModel):
     duration_seconds: Annotated[int, Field(strict=True, ge=2, le=30)] | None = None
     resolution: VideoResolution | None = None
     ai_config_id: PositiveId | None = None
+    candidate_count: CandidateCount | None = None
+    shot_count: ShotCount | None = None
+    grid_cols: Literal[2, 3] | None = None
+    grid_rows: Literal[2, 3] | None = None
+    voice: Annotated[str, Field(max_length=64)] | None = None
+    speed: Annotated[float, Field(ge=0.5, le=2.0)] | None = None
+    emotion: Annotated[str, Field(max_length=32)] | None = None
+    generate_audio: bool | None = None
 
 
 def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any]:
@@ -109,13 +121,24 @@ def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any
         forbidden = set(cleaned) - {"ai_config_id"}
         if forbidden:
             raise ValueError("文本节点仅支持设置模型配置")
-    elif node_type == "image":
-        forbidden = set(cleaned) - {"aspect_ratio", "ai_config_id"}
+    elif node_type == "script":
+        forbidden = set(cleaned) - {"ai_config_id", "shot_count", "aspect_ratio"}
         if forbidden:
-            raise ValueError("图片节点仅支持设置画幅与模型配置")
+            raise ValueError("脚本分镜节点仅支持设置分镜数量、画幅与模型配置")
+    elif node_type == "image":
+        forbidden = set(cleaned) - {"aspect_ratio", "ai_config_id", "candidate_count", "grid_cols", "grid_rows"}
+        if forbidden:
+            raise ValueError("图片节点仅支持设置画幅、候选张数、宫格配置与模型配置")
     elif node_type == "video":
+        forbidden = set(cleaned) - {"aspect_ratio", "duration_seconds", "resolution", "ai_config_id", "generate_audio"}
+        if forbidden:
+            raise ValueError("视频节点仅支持设置画幅、时长、分辨率、音轨开关与模型配置")
         if "aspect_ratio" in cleaned and cleaned["aspect_ratio"] not in {"16:9", "9:16", "1:1"}:
             raise ValueError("视频节点画幅仅支持 16:9、9:16 或 1:1")
+    elif node_type == "audio":
+        forbidden = set(cleaned) - {"ai_config_id", "voice", "speed", "emotion"}
+        if forbidden:
+            raise ValueError("音频节点仅支持设置音色、语速、情绪与模型配置")
     return cleaned
 
 
@@ -198,8 +221,11 @@ class CanvasNodeOut(StrictModel):
     current_result_id: int | None
     current_result: CanvasResultOut | None
     latest_result: CanvasResultOut | None
+    batch_results: list[CanvasResultOut] = Field(default_factory=list)
     result_count: int
     reference: CanvasRefOut | None
+    is_stale: bool = False
+    stale_reason: str = ""
     created_at: datetime
     updated_at: datetime
 
@@ -207,6 +233,7 @@ class CanvasNodeOut(StrictModel):
 class CanvasEdgeOut(StrictModel):
     source_id: str
     target_id: str
+    role: EdgeRole = "default"
 
 
 class CanvasDetailOut(StrictModel):
@@ -215,6 +242,7 @@ class CanvasDetailOut(StrictModel):
     project_id: int
     name: str
     viewport: CanvasViewport
+    timeline: dict[str, Any] = Field(default_factory=dict)
     revision: int
     groups: list[CanvasGroupOut] = Field(default_factory=list)
     nodes: list[CanvasNodeOut]
@@ -323,6 +351,14 @@ class OpAddEdge(StrictModel):
     op: Literal["add_edge"]
     source_id: UUIDStr
     target_id: UUIDStr
+    role: EdgeRole = "default"
+
+
+class OpUpdateEdge(StrictModel):
+    op: Literal["update_edge"]
+    source_id: UUIDStr
+    target_id: UUIDStr
+    role: EdgeRole
 
 
 class OpDeleteEdge(StrictModel):
@@ -336,6 +372,11 @@ class OpSetViewport(StrictModel):
     x: FiniteFloat
     y: FiniteFloat
     zoom: ZoomFloat
+
+
+class OpSetTimeline(StrictModel):
+    op: Literal["set_timeline"]
+    timeline: dict[str, Any]
 
 
 class OpSetCurrentResult(StrictModel):
@@ -352,8 +393,10 @@ CanvasOp = Annotated[
     | OpUpdateNode
     | OpDeleteNode
     | OpAddEdge
+    | OpUpdateEdge
     | OpDeleteEdge
     | OpSetViewport
+    | OpSetTimeline
     | OpSetCurrentResult,
     Field(discriminator="op"),
 ]
@@ -370,6 +413,22 @@ class CanvasRunRequest(StrictModel):
         default=None,
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
     )
+    count: CandidateCount = 1
+
+
+class CanvasExtractFrameRequest(StrictModel):
+    position: Literal["first", "last"] | Annotated[float, Field(ge=0.0, le=3600.0)] = "last"
+    spawn_next_video: bool = True
+    predict_next_prompt: bool = False
+    ai_config_id: PositiveId | None = None
+
+
+class CanvasExtractFrameOut(StrictModel):
+    image_node_id: str
+    video_node_id: str | None = None
+    media_object_id: str
+    predicted_prompt: str = ""
+    canvas: CanvasDetailOut
 
 
 class CanvasDuplicateRequest(StrictModel):
@@ -382,6 +441,7 @@ class CanvasPromoteRequest(StrictModel):
     target_type: RefType
     target_id: PositiveId
     result_id: PositiveId | None = None
+    select: bool = False
 
     @field_validator("target_id")
     @classmethod
@@ -398,6 +458,140 @@ class CanvasPromoteOut(StrictModel):
     shot_video_id: int | None = None
     media_object_id: str
     poster_object_id: str | None = None
+    is_selected: bool = False
+
+
+# ---------------- 脚本/9宫格分镜与批量回写 ----------------
+
+
+class ScriptShotItem(StrictModel):
+    index: Annotated[int, Field(ge=1, le=200)] = 1
+    title: Annotated[str, Field(max_length=200)] = ""
+    shot_size: Annotated[str, Field(max_length=100)] = "中景"
+    camera_move: Annotated[str, Field(max_length=100)] = "固定"
+    visual_prompt: Annotated[str, Field(max_length=4000)] = ""
+    video_prompt: Annotated[str, Field(max_length=4000)] = ""
+    dialogue: Annotated[str, Field(max_length=2000)] = ""
+    duration_seconds: Annotated[int, Field(ge=2, le=30)] = 5
+
+
+class CanvasScriptShotsUpdate(StrictModel):
+    shots: list[ScriptShotItem] = Field(min_length=1, max_length=24)
+
+
+class CanvasGenerateGridRequest(StrictModel):
+    cols: Literal[2, 3] = 3
+    rows: Literal[2, 3] = 3
+    aspect_ratio: ImageAspectRatio | None = None
+    ai_config_id: PositiveId | None = None
+    expected_config_instance_key: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    )
+    ref_node_ids: list[UUIDStr] = Field(default_factory=list, max_length=8)
+    auto_run: bool = True
+
+
+class CanvasGenerateGridOut(StrictModel):
+    grid_node_id: str
+    cols: int
+    rows: int
+    prompt: str
+    task_id: int | None = None
+    task_key: str | None = None
+    canvas: CanvasDetailOut
+
+
+class CanvasSplitGridRequest(StrictModel):
+    cols: Literal[2, 3] = 3
+    rows: Literal[2, 3] = 3
+    trim_margin_ratio: Annotated[float, Field(ge=0.0, le=0.08)] = 0.02
+    spawn_videos: bool = True
+    script_node_id: UUIDStr | None = None
+    group_title: ShortTitle | None = None
+
+
+class CanvasSplitGridOut(StrictModel):
+    group_id: str
+    image_node_ids: list[str]
+    video_node_ids: list[str]
+    canvas: CanvasDetailOut
+
+
+class CanvasExpandShotsRequest(StrictModel):
+    ref_node_ids: list[UUIDStr] = Field(default_factory=list, max_length=8)
+    include_audio: bool = False
+    group_title: ShortTitle | None = None
+
+
+class CanvasExpandShotsOut(StrictModel):
+    group_id: str
+    created_node_ids: list[str]
+    canvas: CanvasDetailOut
+
+
+class CanvasWritebackEpisodeShotsRequest(StrictModel):
+    episode_id: PositiveId
+    mode: Literal["append", "replace"] = "append"
+    shots: list[ScriptShotItem] | None = Field(default=None, max_length=24)
+
+
+class CanvasWritebackEpisodeShotsOut(StrictModel):
+    episode_id: int
+    created_shot_ids: list[int]
+    total_shots: int
+
+
+# ---------------- 图像精修工坊与 3D 导演机位台 ----------------
+
+
+class CanvasImageEditRequest(StrictModel):
+    mode: ImageEditMode
+    prompt: Annotated[str, Field(max_length=4000)] = ""
+    result_id: PositiveId | None = None
+    output_mode: Literal["new_version", "new_node"] = "new_version"
+    ai_config_id: PositiveId | None = None
+    expected_config_instance_key: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    )
+    aspect_ratio: ImageAspectRatio | None = None
+    # Inpaint 涂抹蒙版（data:image/png;base64,...）
+    mask_data_url: Annotated[str, Field(max_length=4_000_000)] | None = None
+    # Outpaint 四周外扩比例（0~0.5）
+    pad_left: Annotated[float, Field(ge=0.0, le=0.5)] = 0.0
+    pad_right: Annotated[float, Field(ge=0.0, le=0.5)] = 0.0
+    pad_top: Annotated[float, Field(ge=0.0, le=0.5)] = 0.0
+    pad_bottom: Annotated[float, Field(ge=0.0, le=0.5)] = 0.0
+    # 3D 导演机位参数
+    yaw: Annotated[float, Field(ge=-180.0, le=180.0)] = 0.0
+    pitch: Annotated[float, Field(ge=-45.0, le=60.0)] = 0.0
+    shot_size: Literal["extreme_wide", "wide", "medium", "close_up", "extreme_close_up"] = "medium"
+    focal: Literal["24mm", "35mm", "50mm", "85mm"] = "50mm"
+    keep_subject: bool = True
+
+
+class CanvasImageEditOut(StrictModel):
+    node_id: str
+    task_id: int
+    task_key: str
+    mode: ImageEditMode
+    canvas: CanvasDetailOut | None = None
+
+
+class CanvasSourceEpisodeOut(StrictModel):
+    id: int
+    number: int
+    title: str
+    shot_count: int = 0
+    text: str = ""
+
+
+class CanvasSourceChapterOut(StrictModel):
+    id: int
+    chapter_no: int
+    title: str
+    text: str = ""
 
 
 # ---------------- 素材侧栏源列表 ----------------
@@ -447,6 +641,8 @@ class CanvasSourcesOut(StrictModel):
     scenes: list[CanvasSourceSceneOut]
     props: list[CanvasSourcePropOut]
     shots: list[CanvasSourceShotOut]
+    episodes: list[CanvasSourceEpisodeOut] = Field(default_factory=list)
+    chapters: list[CanvasSourceChapterOut] = Field(default_factory=list)
 
 
 # ---------------- 个人跨剧工作流模板 ----------------
@@ -483,6 +679,7 @@ class CanvasWorkflowNodeItem(StrictModel):
 class CanvasWorkflowEdgeItem(StrictModel):
     source_key: WorkflowKey
     target_key: WorkflowKey
+    role: EdgeRole = "default"
 
 
 class CanvasWorkflowGraph(StrictModel):
@@ -530,5 +727,65 @@ class CanvasWorkflowOut(StrictModel):
     node_count: int
     edge_count: int
     group_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+# ---------------- M5 画布时间线多轨导出 ----------------
+
+
+class TimelineClipIn(StrictModel):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    node_id: UUIDStr
+    trim_start_ms: Annotated[int, Field(ge=0, le=3_600_000)] = 0
+    trim_end_ms: Annotated[int, Field(gt=0, le=3_600_000)] | None = None
+    mute: bool = False
+    transition: Literal["cut", "fade", "dissolve"] = "cut"
+    transition_ms: Annotated[int, Field(ge=0, le=3000)] = 400
+
+    @model_validator(mode="after")
+    def check_trim(self):
+        if self.trim_end_ms is not None and self.trim_end_ms <= self.trim_start_ms:
+            raise ValueError("裁剪结束时间必须大于开始时间")
+        return self
+
+
+class TimelineAudioTrackIn(StrictModel):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    node_id: UUIDStr
+    track_type: Literal["voiceover", "bgm", "sfx"] = "voiceover"
+    offset_ms: Annotated[int, Field(ge=0, le=3_600_000)] = 0
+    volume: Annotated[float, Field(ge=0.0, le=2.0)] = 1.0
+    fade_in_ms: Annotated[int, Field(ge=0, le=10_000)] = 0
+    fade_out_ms: Annotated[int, Field(ge=0, le=10_000)] = 0
+    loop: bool = False
+
+
+class CanvasExportCreate(StrictModel):
+    clips: list[TimelineClipIn] | None = Field(default=None, max_length=200)
+    audio_tracks: list[TimelineAudioTrackIn] | None = Field(default=None, max_length=50)
+    resolution: VideoResolution | None = None
+    aspect_ratio: VideoAspectRatio | None = None
+
+
+class CanvasExportTaskRequest(StrictModel):
+    project_id: PositiveId
+    series_id: PositiveId
+    canvas_id: PositiveId
+    clips: list[TimelineClipIn] = Field(min_length=1, max_length=200)
+    audio_tracks: list[TimelineAudioTrackIn] = Field(default_factory=list, max_length=50)
+    resolution: VideoResolution = "720p"
+    aspect_ratio: VideoAspectRatio = "16:9"
+
+
+class CanvasExportOut(StrictModel):
+    id: int
+    canvas_id: int
+    task_id: int | None
+    status: Literal["pending", "processing", "ready", "failed"]
+    params: dict[str, Any]
+    media_object_id: str | None
+    duration_ms: int | None
+    error_message: str
     created_at: datetime
     updated_at: datetime

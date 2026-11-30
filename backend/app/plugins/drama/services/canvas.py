@@ -14,6 +14,7 @@ from app.models.media import MediaObject
 from app.plugins.drama.canvas_models import (
     DramaCanvas,
     DramaCanvasEdge,
+    DramaCanvasExport,
     DramaCanvasGroup,
     DramaCanvasNode,
     DramaCanvasResult,
@@ -36,19 +37,22 @@ from app.plugins.drama.canvas_schemas import (
     OpDeleteGroup,
     OpDeleteNode,
     OpSetCurrentResult,
+    OpSetTimeline,
     OpSetViewport,
+    OpUpdateEdge,
     OpUpdateGroup,
     OpUpdateNode,
     validate_node_settings,
 )
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas_refs
+from app.plugins.drama.services.canvas_fingerprint import compute_canvas_stale_map
 from app.plugins.drama.services.episodes import check_revision, get_series
 
 MAX_CANVASES_PER_SERIES = 10
 MAX_NODES_PER_CANVAS = 300
 MAX_GROUPS_PER_CANVAS = 50
-MAX_RESULTS_PER_NODE = 10
+MAX_RESULTS_PER_NODE = 24
 ACTIVE_RESULT_STATUSES = frozenset({"pending", "generating"})
 
 
@@ -64,11 +68,45 @@ def output_kind(node: _NodeLike) -> str:
     return node.type
 
 
+def validate_edge_role(
+    source: _NodeLike,
+    target: _NodeLike,
+    role: str,
+    *,
+    existing_roles_for_target: dict[tuple[str, str], str] | None = None,
+    edge_key: tuple[str, str] | None = None,
+) -> str | None:
+    """校验连线角色与首尾帧唯一性约束；返回中文错误或 None。"""
+    src_kind = output_kind(source)
+    if role in ("first_frame", "last_frame"):
+        if src_kind != "image" or target.type != "video":
+            return "首帧与尾帧角色仅支持图片节点连接到视频节点"
+        if existing_roles_for_target:
+            for key, existing_role in existing_roles_for_target.items():
+                if key == edge_key:
+                    continue
+                if existing_role == role:
+                    label = "首帧" if role == "first_frame" else "尾帧"
+                    return f"该视频节点已连接{label}，请先更改或断开原有{label}连线"
+    elif role == "reference":
+        if src_kind != "image" or target.type not in ("script", "image", "video"):
+            return "参考图角色仅支持图片节点连接到脚本、图片或视频节点"
+    elif role == "audio":
+        if src_kind != "audio" or target.type != "video":
+            return "音轨角色仅支持音频节点连接到视频节点"
+    elif role != "default":
+        return "不支持的连线角色类型"
+    return None
+
+
 def validate_connection(
     nodes_by_id: dict[str, _NodeLike],
     edges: set[tuple[str, str]],
     source_id: str,
     target_id: str,
+    *,
+    role: str = "default",
+    edge_roles: dict[tuple[str, str], str] | None = None,
 ) -> str | None:
     """纯函数连线规则校验；返回中文错误原因，None 表示允许。"""
     source = nodes_by_id.get(source_id)
@@ -83,11 +121,28 @@ def validate_connection(
         return "引用节点只能作为上游参考，不能作为下游目标"
     src_kind = output_kind(source)
     if src_kind == "video":
-        return "视频节点暂不支持作为下游参考"
-    if src_kind == "image" and target.type == "text":
-        return "图片节点不能连接到文本节点"
-    if src_kind not in ("text", "image") or target.type not in ("text", "image", "video"):
+        return "视频节点暂不支持直接作为下游参考，请使用「抽尾帧续拍」或加入时间线"
+    if src_kind == "image" and target.type in ("text", "audio"):
+        return "图片节点不能连接到文本或音频节点"
+    if src_kind == "audio" and target.type != "video":
+        return "音频节点仅支持连接到视频节点"
+    if src_kind not in ("text", "script", "image", "audio") or target.type not in (
+        "text",
+        "script",
+        "image",
+        "video",
+        "audio",
+    ):
         return "不支持的节点连线组合"
+
+    target_roles = (
+        {k: r for k, r in edge_roles.items() if k[1] == target_id}
+        if edge_roles is not None
+        else None
+    )
+    role_err = validate_edge_role(source, target, role, existing_roles_for_target=target_roles)
+    if role_err is not None:
+        return role_err
 
     # 可达性搜索：若从 target 可到达 source，则新增 source -> target 会成环。
     adj: dict[str, list[str]] = defaultdict(list)
@@ -166,7 +221,7 @@ async def discard_result_media(db: AsyncSession, project_id: int, rows: list[Dra
     for row in rows:
         candidates: list[tuple[str | None, str, bool]] = []
         if row.media_object_id is not None:
-            expected_kind = "video" if row.kind == "video" else "image"
+            expected_kind = row.kind if row.kind in ("video", "audio") else "image"
             candidates.append((row.media_object_id, expected_kind, True))
         if row.poster_object_id is not None:
             candidates.append((row.poster_object_id, "image", True))
@@ -200,13 +255,46 @@ async def discard_result_media(db: AsyncSession, project_id: int, rows: list[Dra
         await mark_deleted(db, list(dict.fromkeys(roots)))
 
 
+async def discard_canvas_exports(db: AsyncSession, project_id: int, canvas_ids: list[int]) -> None:
+    if not canvas_ids:
+        return
+    exports_rows = list(
+        await db.scalars(select(DramaCanvasExport).where(DramaCanvasExport.canvas_id.in_(canvas_ids)))
+    )
+    if not exports_rows:
+        return
+    if any(r.status in ("pending", "processing") for r in exports_rows):
+        raise ConflictError("画布成片正在导出，请先取消任务后再删除", extra={"code": "canvas_export_busy"})
+    owner = select(Project.user_id).where(Project.id == project_id).scalar_subquery()
+    roots: list[str] = []
+    for row in exports_rows:
+        if not row.media_object_id:
+            continue
+        obj = await db.scalar(
+            select(MediaObject).where(
+                MediaObject.id == row.media_object_id,
+                MediaObject.project_id == project_id,
+                MediaObject.owner_user_id == owner,
+                MediaObject.scope == "project",
+                MediaObject.plugin_id == "drama",
+                MediaObject.kind == "video",
+                MediaObject.parent_id.is_(None),
+            )
+        )
+        if obj is not None:
+            roots.append(row.media_object_id)
+    if roots:
+        await mark_deleted(db, list(dict.fromkeys(roots)))
+
+
 async def discard_series_canvases(db: AsyncSession, series: DramaSeries) -> None:
-    """删剧前检查画布无活动任务并标记所有画布结果的媒体对象删除。"""
+    """删剧前检查画布无活动任务并标记所有画布结果与成片的媒体对象删除。"""
     canvas_ids = list(await db.scalars(select(DramaCanvas.id).where(DramaCanvas.series_id == series.id)))
     if not canvas_ids:
         return
     node_ids = list(await db.scalars(select(DramaCanvasNode.id).where(DramaCanvasNode.canvas_id.in_(canvas_ids))))
     await require_nodes_idle(db, series.project_id, node_ids)
+    await discard_canvas_exports(db, series.project_id, canvas_ids)
     if node_ids:
         rows = list(await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.node_id.in_(node_ids))))
         await discard_result_media(db, series.project_id, rows)
@@ -294,6 +382,8 @@ async def delete_canvas(db: AsyncSession, actor: int, canvas_id: int) -> None:
     series, canvas = await get_canvas(db, actor, canvas_id, write=True)
     node_ids = list(await db.scalars(select(DramaCanvasNode.id).where(DramaCanvasNode.canvas_id == canvas.id)))
     await require_nodes_idle(db, series.project_id, node_ids)
+    await discard_canvas_exports(db, series.project_id, [canvas.id])
+    await db.execute(delete(DramaCanvasExport).where(DramaCanvasExport.canvas_id == canvas.id))
     if node_ids:
         rows = list(await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.node_id.in_(node_ids))))
         await discard_result_media(db, series.project_id, rows)
@@ -336,6 +426,7 @@ async def build_canvas_detail(db: AsyncSession, series: DramaSeries, canvas: Dra
     result_counts: dict[str, int] = {}
     current_results: dict[int, CanvasResultOut] = {}
     latest_results: dict[str, CanvasResultOut] = {}
+    batch_results_by_node: dict[str, list[CanvasResultOut]] = {}
 
     if node_ids:
         result_counts = dict(
@@ -362,7 +453,27 @@ async def build_canvas_detail(db: AsyncSession, series: DramaSeries, canvas: Dra
         ):
             latest_results[row.node_id] = CanvasResultOut.model_validate(row)
 
+        # 加载带有 batch_id 的同批次多候选结果（用于 2x2 择优展示）
+        batch_nodes: dict[str, str] = {}
+        for n in nodes:
+            cur = current_results.get(n.current_result_id) if n.current_result_id is not None else None
+            bid = cur.params.get("batch_id") if cur and isinstance(cur.params, dict) else None
+            if isinstance(bid, str) and bid:
+                batch_nodes[n.id] = bid
+        if batch_nodes:
+            for row in await db.scalars(
+                select(DramaCanvasResult)
+                .where(
+                    DramaCanvasResult.node_id.in_(list(batch_nodes)),
+                    DramaCanvasResult.status == "ready",
+                )
+                .order_by(DramaCanvasResult.id.asc())
+            ):
+                if isinstance(row.params, dict) and row.params.get("batch_id") == batch_nodes.get(row.node_id):
+                    batch_results_by_node.setdefault(row.node_id, []).append(CanvasResultOut.model_validate(row))
+
     refs = await canvas_refs.resolve_nodes(db, series, nodes)
+    stale_map = compute_canvas_stale_map(nodes, edges, current_results, refs)
 
     node_outs = [
         CanvasNodeOut(
@@ -381,8 +492,11 @@ async def build_canvas_detail(db: AsyncSession, series: DramaSeries, canvas: Dra
             current_result_id=n.current_result_id,
             current_result=current_results.get(n.current_result_id) if n.current_result_id is not None else None,
             latest_result=latest_results.get(n.id),
+            batch_results=batch_results_by_node.get(n.id, []),
             result_count=result_counts.get(n.id, 0),
             reference=refs.get(n.id),
+            is_stale=stale_map.get(n.id, (False, ""))[0],
+            stale_reason=stale_map.get(n.id, (False, ""))[1],
             created_at=n.created_at,
             updated_at=n.updated_at,
         )
@@ -394,16 +508,21 @@ async def build_canvas_detail(db: AsyncSession, series: DramaSeries, canvas: Dra
         y=float(raw_vp.get("y", 0.0)),
         zoom=float(raw_vp.get("zoom", 1.0)),
     )
+    raw_timeline = canvas.timeline if isinstance(canvas.timeline, dict) else {}
     return CanvasDetailOut(
         id=canvas.id,
         series_id=canvas.series_id,
         project_id=series.project_id,
         name=canvas.name,
         viewport=viewport,
+        timeline=raw_timeline,
         revision=canvas.revision,
         groups=[CanvasGroupOut.model_validate(g) for g in groups],
         nodes=node_outs,
-        edges=[CanvasEdgeOut(source_id=e.source_id, target_id=e.target_id) for e in edges],
+        edges=[
+            CanvasEdgeOut(source_id=e.source_id, target_id=e.target_id, role=e.role or "default")
+            for e in edges
+        ],
         created_at=canvas.created_at,
         updated_at=canvas.updated_at,
     )
@@ -571,15 +690,46 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                 del nodes_by_id[node.id]
 
             elif isinstance(op, OpAddEdge):
-                err = validate_connection(nodes_by_id, edges_set, op.source_id, op.target_id)
+                current_roles = {k: e.role for k, e in edges_by_key.items()}
+                err = validate_connection(
+                    nodes_by_id,
+                    edges_set,
+                    op.source_id,
+                    op.target_id,
+                    role=op.role,
+                    edge_roles=current_roles,
+                )
                 if err is not None:
                     raise BadRequestError(err, extra={"code": "canvas_edge_invalid"})
-                edge = DramaCanvasEdge(canvas_id=canvas.id, source_id=op.source_id, target_id=op.target_id)
+                edge = DramaCanvasEdge(
+                    canvas_id=canvas.id,
+                    source_id=op.source_id,
+                    target_id=op.target_id,
+                    role=op.role,
+                )
                 db.add(edge)
                 await db.flush()
                 key = (op.source_id, op.target_id)
                 edges_set.add(key)
                 edges_by_key[key] = edge
+
+            elif isinstance(op, OpUpdateEdge):
+                key = (op.source_id, op.target_id)
+                edge_obj = edges_by_key.get(key)
+                if edge_obj is None:
+                    raise NotFoundError("连线不存在")
+                src_node = nodes_by_id.get(op.source_id)
+                dst_node = nodes_by_id.get(op.target_id)
+                if src_node is None or dst_node is None:
+                    raise NotFoundError("连线关联的节点不存在")
+                target_roles = {k: e.role for k, e in edges_by_key.items() if k[1] == op.target_id}
+                role_err = validate_edge_role(
+                    src_node, dst_node, op.role, existing_roles_for_target=target_roles, edge_key=key
+                )
+                if role_err is not None:
+                    raise BadRequestError(role_err, extra={"code": "canvas_edge_invalid"})
+                edge_obj.role = op.role
+                await db.flush()
 
             elif isinstance(op, OpDeleteEdge):
                 key = (op.source_id, op.target_id)
@@ -593,6 +743,9 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
 
             elif isinstance(op, OpSetViewport):
                 canvas.viewport = {"x": op.x, "y": op.y, "zoom": op.zoom}
+
+            elif isinstance(op, OpSetTimeline):
+                canvas.timeline = dict(op.timeline)
 
             elif isinstance(op, OpSetCurrentResult):
                 node = nodes_by_id.get(op.node_id)

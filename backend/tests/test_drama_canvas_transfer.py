@@ -150,7 +150,7 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
 
     # 2. 导出 v21 备份：含分组、结构与文本结果，不含图片结果和 current_result_id
     exported = await _backup(client, pid)
-    assert (exported["version"], exported["app_schema"]) == (21, "0088")
+    assert (exported["version"], exported["app_schema"]) == (22, "0089")
     tables = exported["tables"]
     assert len(tables["drama_canvases"]) == 1
     assert len(tables["drama_canvas_groups"]) == 1
@@ -190,7 +190,7 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
             "params": {},
         }
     )
-    with pytest.raises(BadRequestError, match="仅支持普通文本节点"):
+    with pytest.raises(BadRequestError, match="仅支持普通文本或脚本节点"):
         parse_backup(json.dumps(smuggled_media).encode())
 
     legacy_smuggle = deepcopy(exported)

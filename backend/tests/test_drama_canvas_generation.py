@@ -243,10 +243,10 @@ async def test_text_image_generation_history_concurrency_and_usage(app, client, 
     assert retried.status_code == 202, retried.text
     assert (await wait_task(client, retried.json()))["status"] == "succeeded"
 
-    # 7. 每节点 10 条结果上限
+    # 7. 每节点结果上限（24 条）
     async with app.state.sessionmaker.begin() as db:
         cur_count = len((await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.node_id == t_out))).all())
-        for idx in range(10 - cur_count):
+        for idx in range(24 - cur_count):
             db.add(DramaCanvasResult(node_id=t_out, kind="text", text=f"填充{idx}", status="ready", source="generated"))
     over_limit = await client.post(f"{BASE}/canvases/{cid}/nodes/{t_out}/run", json={"ai_config_id": text_cfg["id"]})
     assert over_limit.status_code == 409 and over_limit.json()["code"] == "canvas_result_limit"

@@ -10,21 +10,45 @@ from app.plugins.drama.canvas_schemas import (
     CanvasCreate,
     CanvasDetailOut,
     CanvasDuplicateRequest,
+    CanvasExpandShotsOut,
+    CanvasExpandShotsRequest,
+    CanvasExportCreate,
+    CanvasExportOut,
+    CanvasExtractFrameOut,
+    CanvasExtractFrameRequest,
+    CanvasGenerateGridOut,
+    CanvasGenerateGridRequest,
+    CanvasImageEditOut,
+    CanvasImageEditRequest,
     CanvasOpsRequest,
     CanvasPatch,
     CanvasPromoteOut,
     CanvasPromoteRequest,
     CanvasResultOut,
     CanvasRunRequest,
+    CanvasScriptShotsUpdate,
     CanvasSourcesOut,
+    CanvasSplitGridOut,
+    CanvasSplitGridRequest,
     CanvasSummaryOut,
     CanvasWorkflowCreate,
     CanvasWorkflowOut,
     CanvasWorkflowPatch,
+    CanvasWritebackEpisodeShotsOut,
+    CanvasWritebackEpisodeShotsRequest,
     UUIDStr,
 )
 from app.plugins.drama.services import canvas as svc
-from app.plugins.drama.services import canvas_media, canvas_refs, canvas_run, canvas_workflows
+from app.plugins.drama.services import (
+    canvas_export,
+    canvas_image_edit,
+    canvas_media,
+    canvas_refs,
+    canvas_run,
+    canvas_storyboard,
+    canvas_workflows,
+    canvas_writeback,
+)
 from app.plugins.drama.services.episodes import get_series
 from app.schemas.task import TaskOut
 
@@ -136,6 +160,142 @@ async def duplicate_canvas_node(
     body: CanvasDuplicateRequest | None = None,
 ):
     return await canvas_media.duplicate_node(db, user.id, cid, nid, body or CanvasDuplicateRequest())
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/extract-frame", status_code=201, response_model=CanvasExtractFrameOut)
+async def extract_canvas_video_frame(
+    cid: ResourceId,
+    nid: NodeId,
+    user: EditorUser,
+    db: DbDep,
+    settings: SettingsDep,
+    body: CanvasExtractFrameRequest | None = None,
+):
+    return await canvas_media.extract_video_frame(
+        db, user.id, cid, nid, body or CanvasExtractFrameRequest(), settings=settings
+    )
+
+
+@router.patch("/canvases/{cid}/nodes/{nid}/script-shots", response_model=CanvasDetailOut)
+async def update_canvas_script_shots(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasScriptShotsUpdate,
+    user: EditorUser,
+    db: DbDep,
+):
+    return await canvas_storyboard.update_script_shots(db, user.id, cid, nid, body)
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/generate-grid", status_code=201, response_model=CanvasGenerateGridOut)
+async def generate_canvas_storyboard_grid(
+    cid: ResourceId,
+    nid: NodeId,
+    user: EditorUser,
+    db: DbDep,
+    engine: TaskEngineDep,
+    body: CanvasGenerateGridRequest | None = None,
+):
+    return await canvas_storyboard.generate_grid_node(
+        db, engine, user.id, cid, nid, body or CanvasGenerateGridRequest()
+    )
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/split-grid", status_code=201, response_model=CanvasSplitGridOut)
+async def split_canvas_storyboard_grid(
+    cid: ResourceId,
+    nid: NodeId,
+    user: EditorUser,
+    db: DbDep,
+    body: CanvasSplitGridRequest | None = None,
+):
+    return await canvas_storyboard.split_grid_to_canvas(
+        db, user.id, cid, nid, body or CanvasSplitGridRequest()
+    )
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/expand-shots", status_code=201, response_model=CanvasExpandShotsOut)
+async def expand_canvas_script_shots(
+    cid: ResourceId,
+    nid: NodeId,
+    user: EditorUser,
+    db: DbDep,
+    body: CanvasExpandShotsRequest | None = None,
+):
+    return await canvas_storyboard.expand_script_shots(
+        db, user.id, cid, nid, body or CanvasExpandShotsRequest()
+    )
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/writeback-asset", status_code=201, response_model=CanvasPromoteOut)
+async def writeback_canvas_asset(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasPromoteRequest,
+    user: EditorUser,
+    db: DbDep,
+):
+    return await canvas_writeback.writeback_asset(db, user.id, cid, nid, body)
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/writeback-shot", status_code=201, response_model=CanvasPromoteOut)
+async def writeback_canvas_shot(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasPromoteRequest,
+    user: EditorUser,
+    db: DbDep,
+):
+    return await canvas_writeback.writeback_shot(db, user.id, cid, nid, body)
+
+
+@router.post(
+    "/canvases/{cid}/nodes/{nid}/writeback-episode-shots",
+    status_code=201,
+    response_model=CanvasWritebackEpisodeShotsOut,
+)
+async def writeback_canvas_episode_shots(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasWritebackEpisodeShotsRequest,
+    user: EditorUser,
+    db: DbDep,
+):
+    return await canvas_writeback.writeback_episode_shots(db, user.id, cid, nid, body)
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/edit-image", status_code=202, response_model=CanvasImageEditOut)
+async def edit_canvas_node_image(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasImageEditRequest,
+    user: EditorUser,
+    db: DbDep,
+    engine: TaskEngineDep,
+):
+    return await canvas_image_edit.start_image_edit(db, engine, user.id, cid, nid, body)
+
+
+@router.get("/canvases/{cid}/exports", response_model=list[CanvasExportOut])
+async def list_canvas_exports(cid: ResourceId, user: CurrentUser, db: DbDep):
+    return await canvas_export.list_exports(db, user.id, cid)
+
+
+@router.post("/canvases/{cid}/exports", status_code=202, response_model=TaskOut)
+async def create_canvas_export(
+    cid: ResourceId,
+    body: CanvasExportCreate,
+    user: EditorUser,
+    db: DbDep,
+    engine: TaskEngineDep,
+):
+    return await canvas_export.start_export(db, engine, user.id, cid, body)
+
+
+@router.delete("/canvases/{cid}/exports/{eid}", status_code=204)
+async def delete_canvas_export(cid: ResourceId, eid: ResourceId, user: EditorUser, db: DbDep):
+    await canvas_export.delete_export(db, user.id, cid, eid)
+    return Response(status_code=204)
 
 
 @router.get("/canvas-workflows", response_model=list[CanvasWorkflowOut])

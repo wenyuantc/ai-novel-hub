@@ -8,11 +8,13 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
 
-CANVAS_NODE_TYPES = ("text", "image", "video")
+CANVAS_NODE_TYPES = ("text", "image", "video", "audio", "script")
 CANVAS_REF_TYPES = ("look", "scene", "prop", "shot")
 CANVAS_GROUP_COLORS = ("default", "blue", "green", "amber", "purple", "rose")
+CANVAS_EDGE_ROLES = ("default", "first_frame", "last_frame", "reference", "audio")
 CANVAS_RESULT_STATUSES = ("pending", "generating", "ready", "failed", "cancelled")
-CANVAS_RESULT_SOURCES = ("generated", "uploaded")
+CANVAS_RESULT_SOURCES = ("generated", "uploaded", "extracted", "edited")
+CANVAS_EXPORT_STATUSES = ("pending", "processing", "ready", "failed")
 
 
 def _default_viewport() -> dict[str, float]:
@@ -34,6 +36,7 @@ class DramaCanvas(TimestampMixin, Base):
     viewport: Mapped[dict[str, Any]] = mapped_column(
         JSON, default=_default_viewport, server_default='{"x":0,"y":0,"zoom":1}'
     )
+    timeline: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
     revision: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
@@ -65,7 +68,7 @@ class DramaCanvasNode(TimestampMixin, Base):
 
     __tablename__ = "drama_canvas_nodes"
     __table_args__ = (
-        CheckConstraint("type IN ('text','image','video')", name="type"),
+        CheckConstraint("type IN ('text','image','video','audio','script')", name="type"),
         CheckConstraint("(ref_type IS NULL) = (ref_id IS NULL)", name="ref_pair"),
         CheckConstraint("ref_type IS NULL OR ref_type IN ('look','scene','prop','shot')", name="ref_type"),
         CheckConstraint("ref_id IS NULL OR ref_id >= 0", name="ref_id"),
@@ -101,7 +104,13 @@ class DramaCanvasEdge(Base):
     """节点连线：上游内容作为下游生成的输入；删除节点时级联删除。"""
 
     __tablename__ = "drama_canvas_edges"
-    __table_args__ = (CheckConstraint("source_id <> target_id", name="no_self_loop"),)
+    __table_args__ = (
+        CheckConstraint("source_id <> target_id", name="no_self_loop"),
+        CheckConstraint(
+            "role IN ('default','first_frame','last_frame','reference','audio')",
+            name="role",
+        ),
+    )
 
     canvas_id: Mapped[int] = mapped_column(ForeignKey("drama_canvases.id", ondelete="CASCADE"), primary_key=True)
     source_id: Mapped[str] = mapped_column(
@@ -110,20 +119,24 @@ class DramaCanvasEdge(Base):
     target_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("drama_canvas_nodes.id", ondelete="CASCADE"), primary_key=True, index=True
     )
+    role: Mapped[str] = mapped_column(String(24), default="default", server_default="default")
 
 
 class DramaCanvasResult(TimestampMixin, Base):
-    """画布节点生成或上传的结果历史；独立于画布修订号，每节点最多保留 10 条。"""
+    """画布节点生成、上传、抽帧或精修的结果历史；独立于画布修订号，每节点最多保留 24 条。"""
 
     __tablename__ = "drama_canvas_results"
     __table_args__ = (
-        CheckConstraint("kind IN ('text','image','video')", name="kind"),
+        CheckConstraint("kind IN ('text','image','video','audio','script')", name="kind"),
         CheckConstraint("status IN ('pending','generating','ready','failed','cancelled')", name="status"),
-        CheckConstraint("source IN ('generated','uploaded')", name="source"),
+        CheckConstraint("source IN ('generated','uploaded','extracted','edited')", name="source"),
         CheckConstraint("duration_ms IS NULL OR duration_ms > 0", name="duration"),
-        CheckConstraint("kind = 'text' OR status <> 'ready' OR media_object_id IS NOT NULL", name="ready_media"),
         CheckConstraint(
-            "kind <> 'video' OR status <> 'ready' OR (duration_ms IS NOT NULL AND duration_ms > 0)",
+            "kind IN ('text','script') OR status <> 'ready' OR media_object_id IS NOT NULL",
+            name="ready_media",
+        ),
+        CheckConstraint(
+            "kind NOT IN ('video','audio') OR status <> 'ready' OR (duration_ms IS NOT NULL AND duration_ms > 0)",
             name="ready_video_duration",
         ),
         {"sqlite_autoincrement": True},
@@ -163,3 +176,29 @@ class DramaCanvasWorkflow(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(100))
     description: Mapped[str] = mapped_column(Text, default="", server_default="")
     graph: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
+
+
+class DramaCanvasExport(TimestampMixin, Base):
+    """画布时间线多轨混流导出的成片历史记录（媒体对象归属本项目 drama 插件）。"""
+
+    __tablename__ = "drama_canvas_exports"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending','processing','ready','failed')", name="status"),
+        CheckConstraint("duration_ms IS NULL OR duration_ms > 0", name="duration"),
+        CheckConstraint(
+            "status <> 'ready' OR (media_object_id IS NOT NULL AND duration_ms IS NOT NULL AND duration_ms > 0)",
+            name="ready_object",
+        ),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    canvas_id: Mapped[int] = mapped_column(ForeignKey("drama_canvases.id", ondelete="CASCADE"), index=True)
+    task_id: Mapped[int | None] = mapped_column(ForeignKey("tasks.id", ondelete="SET NULL"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
+    media_object_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("media_objects.id", ondelete="RESTRICT"), unique=True
+    )
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error_message: Mapped[str] = mapped_column(Text, default="", server_default="")

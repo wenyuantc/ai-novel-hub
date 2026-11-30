@@ -2,7 +2,9 @@
 
 from app.ai.images import MAX_COVER_BYTES
 from app.core.upload_limit import MULTIPART_OVERHEAD
+from app.plugins.drama.agent_tools import DRAMA_AGENT_TOOLS
 from app.plugins.drama.api import assets, canvas, episodes, images, media_exports, references, tasks, videos
+from app.plugins.drama.canvas_export_handler import CanvasExportHandler
 from app.plugins.drama.canvas_handler import CanvasHandler
 from app.plugins.drama.canvas_transfer import CANVAS_TRANSFER_RULES
 from app.plugins.drama.handlers import DramaHandler
@@ -20,13 +22,21 @@ MANIFEST = PluginManifest(
     version="1.2.0",
     routers=(episodes.router, assets.router, images.router, references.router, videos.router, media_exports.router,
              tasks.router, canvas.router),
-    task_handlers=(DramaHandler(), ImageHandler(), VideoHandler(), MergeHandler(), CanvasHandler()),
+    task_handlers=(
+        DramaHandler(),
+        ImageHandler(),
+        VideoHandler(),
+        MergeHandler(),
+        CanvasHandler(),
+        CanvasExportHandler(),
+    ),
     transfer_rules=TRANSFER_RULES + CANVAS_TRANSFER_RULES,
     not_exported={
         "drama_asset_images": "原图、缩略图和生成记录属于原部署媒体存储，单书导入后可重新生成",
         "drama_episode_model_preferences": "每个操作账号选用的模型配置仅适用于当前实例",
         "drama_shot_videos": "分镜视频、海报与生成版本依赖原部署的媒体存储",
         "drama_exports": "成片文件及导出历史依赖原部署的媒体存储",
+        "drama_canvas_exports": "画布时间线成片文件及导出历史依赖原部署的媒体存储",
     },
     transfer_validator=validate_backup,
     transfer_snapshot=backup_state,
@@ -37,4 +47,5 @@ MANIFEST = PluginManifest(
         ("POST", "/plugins/drama/canvases/{cid}/nodes/{nid}/upload",
          MAX_VIDEO_UPLOAD_BYTES + MULTIPART_OVERHEAD, "上传文件过大，视频上限为 200MB"),
     ),
+    agent_tools=DRAMA_AGENT_TOOLS,
 )

@@ -41,11 +41,15 @@ def _validate_workflow_graph(graph: CanvasWorkflowGraph) -> None:
         nodes_by_key[node.key] = _TemplateNodeLike(type=node.type, ref_type=None)
 
     edges_set: set[tuple[str, str]] = set()
+    edge_roles: dict[tuple[str, str], str] = {}
     for edge in graph.edges:
-        err = validate_connection(nodes_by_key, edges_set, edge.source_key, edge.target_key)
+        err = validate_connection(
+            nodes_by_key, edges_set, edge.source_key, edge.target_key, role=edge.role, edge_roles=edge_roles
+        )
         if err is not None:
             raise BadRequestError(f"工作流模板连线非法：{err}")
         edges_set.add((edge.source_key, edge.target_key))
+        edge_roles[(edge.source_key, edge.target_key)] = edge.role
 
 
 def _to_out(row: DramaCanvasWorkflow) -> CanvasWorkflowOut:

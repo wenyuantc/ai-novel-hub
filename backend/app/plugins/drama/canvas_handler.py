@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 
 from app.ai import external_jobs
 from app.ai.images import MAX_COVER_BYTES
-from app.ai.providers.base import AIProviderError, ImageCapabilityError, ImageInput, ImageOptions
+from app.ai.providers.base import AIProviderError, AudioOptions, ImageCapabilityError, ImageInput, ImageOptions
 from app.ai.providers.video import build_video_provider
 from app.ai.video_job_inputs import VideoInputs
 from app.core.errors import AppError, BadRequestError, ConflictError, NotFoundError
@@ -27,7 +27,7 @@ from app.plugins.drama.episode_schemas import PositiveId
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.prompts import render_prompt
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import canvas_run, videos
+from app.plugins.drama.services import canvas_image_edit, canvas_run, canvas_storyboard, videos
 from app.plugins.drama.services.task_scope import scope_out
 from app.services import ai_config_service, ai_media_billing, collaboration_ai_guard, project_access, project_ai_config
 from app.services.ai_dispatch import VisibilityPolicyError, read_visibility_stamp
@@ -48,12 +48,14 @@ class CanvasTaskParams(BaseModel):
     series_id: PositiveId
     canvas_id: PositiveId
     node_id: UUIDStr
-    node_type: Literal["text", "image", "video"]
+    node_type: Literal["text", "image", "video", "audio", "script"]
     ai_config_id: PositiveId | None = None
     expected_config_instance_key: str | None = Field(
         default=None,
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
     )
+    count: Literal[1, 2, 4] = 1
+    edit_spec: dict[str, Any] | None = None
 
 
 @dataclass
@@ -64,12 +66,18 @@ class CanvasJob:
     request: CanvasTaskParams
     result_id: int
     node_type: str
+    result_ids: tuple[int, ...] = ()
     provider: collaboration_ai_guard.BoundProvider | None = None
     messages: list[dict] | None = None
     prompt: str = ""
     aspect_ratio: str | None = None
     object_id: str | None = None
+    object_ids: tuple[str, ...] = ()
     references: tuple[ImageInput, ...] = ()
+    mask: ImageInput | None = None
+    edit_mode: str = "generate"
+    edit_source_bytes: bytes | None = None
+    audio_options: AudioOptions | None = None
     external_job_id: str | None = None
     final_payload: dict | None = None
 
@@ -110,13 +118,26 @@ async def _require_result_row(db, job: CanvasJob) -> DramaCanvasResult:
 
 
 async def _save_generating_state(ctx, job: CanvasJob, *, media_id: str | None = None) -> None:
+    target_ids = job.result_ids or (job.result_id,)
     async with ctx.sessionmaker() as db:
-        row = await _require_result_row(db, job)
-        if row.status == "ready":
-            return
-        row.status = "generating"
-        if media_id is not None:
-            row.media_object_id = media_id
+        await job.guard.require_task_write(db)
+        rows = list(
+            await db.scalars(
+                select(DramaCanvasResult)
+                .where(DramaCanvasResult.id.in_(target_ids))
+                .execution_options(populate_existing=True)
+            )
+        )
+        if len(rows) != len(target_ids) or any(
+            r.node_id != job.request.node_id or r.task_id != job.execution.task_id for r in rows
+        ):
+            raise ConflictError("画布节点结果记录已变化")
+        for row in rows:
+            if row.status == "ready":
+                continue
+            row.status = "generating"
+            if media_id is not None and row.id == job.result_id:
+                row.media_object_id = media_id
         await db.commit()
 
 
@@ -193,8 +214,8 @@ class CanvasHandler:
 
     def admission_model_type_for(self, payload: dict) -> str:
         node_type = payload.get("node_type")
-        if node_type in ("text", "image", "video"):
-            return node_type
+        if isinstance(node_type, str):
+            return canvas_run.model_type_for_node(node_type)
         return "text"
 
     def should_resume_after_interrupt(self, task_or_execution) -> bool:
@@ -207,11 +228,12 @@ class CanvasHandler:
 
     async def validate_and_claim(self, db, ctx, *, user_id, kind, params, admission, accepted_model):
         request = CanvasTaskParams.model_validate(params)
+        expected_model_type = canvas_run.model_type_for_node(request.node_type)
         if (
             kind != KIND
             or type(admission) is not project_ai_config.ProjectModelPreflight
             or admission.binding != accepted_model
-            or accepted_model.model_type != request.node_type
+            or accepted_model.model_type != expected_model_type
             or (accepted_model.actor_id, accepted_model.project_id) != (user_id, request.project_id)
         ):
             raise BadRequestError("画布生成模型受理身份已变化")
@@ -240,12 +262,14 @@ class CanvasHandler:
             raise NotFoundError("画布节点不存在或类型已变化")
         if node.ref_type is not None:
             raise BadRequestError("引用节点只读，不能直接生成")
+        if request.count > 1 and node.type != "image":
+            raise BadRequestError("仅图片节点支持多候选并发生成")
 
         # 单节点上限与并发校验
         existing_count = await db.scalar(
             select(func.count()).select_from(DramaCanvasResult).where(DramaCanvasResult.node_id == node.id)
         )
-        if existing_count >= canvas_svc.MAX_RESULTS_PER_NODE:
+        if (existing_count or 0) + request.count > canvas_svc.MAX_RESULTS_PER_NODE:
             raise ConflictError(
                 f"每个节点最多保留 {canvas_svc.MAX_RESULTS_PER_NODE} 条结果，请先删除旧结果",
                 extra={"code": "canvas_result_limit"},
@@ -262,22 +286,93 @@ class CanvasHandler:
             raise ConflictError("该节点正在生成中，请等待完成或先取消", extra={"code": "canvas_node_busy"})
 
         cfg = admission.config
+        edit_spec = request.edit_spec
+        if edit_spec is not None and node.type != "image":
+            raise BadRequestError("仅图片节点支持图像精修任务")
+
+        settings = node.settings or {}
+        now = datetime.now(UTC)
+
+        if edit_spec is not None:
+            edit_mode = str(edit_spec.get("mode") or "")
+            edit_prompt = str(edit_spec.get("prompt") or "").strip()
+            source_oid = str(edit_spec.get("source_object_id") or "")
+            if not edit_mode or not edit_prompt or not source_oid:
+                raise BadRequestError("图像精修参数不完整")
+            await videos.require_object(db, project.id, source_oid, "image")
+            snapshot = {
+                "prompt": edit_prompt,
+                "edit_mode": edit_mode,
+                "from_object_id": source_oid,
+                "from_node_id": edit_spec.get("from_node_id"),
+                "model": cfg.model,
+                "provider": cfg.provider,
+            }
+            payload = {
+                "request": request.model_dump(),
+                "node_type": "image",
+                "ai_config_id": accepted_model.config_id,
+                "style": series.style,
+                "edit_spec": edit_spec,
+            }
+            aspect_ratio = edit_spec.get("aspect_ratio") or settings.get("aspect_ratio")
+            if aspect_ratio:
+                snapshot["aspect_ratio"] = aspect_ratio
+            identity = UsageCallIdentity(
+                actor_id=user_id,
+                payer_id=cfg.user_id,
+                project_id=project.id,
+                config_instance_key=cfg.instance_key,
+                provider=cfg.provider,
+                model=cfg.model,
+                model_type="image",
+                kind=KIND,
+                author_paid=project.user_id == cfg.user_id,
+            )
+            await ai_media_billing.check_image_budget(db, identity, now=now, count=1)
+            oid = str(uuid4())
+            payload["object_id"] = oid
+            payload["object_ids"] = [oid]
+            payload["aspect_ratio"] = aspect_ratio
+            payload["reference_object_ids"] = [source_oid]
+            row = DramaCanvasResult(
+                node_id=node.id,
+                kind="image",
+                status="pending",
+                source="edited",
+                params=snapshot,
+                error_message="",
+            )
+            db.add(row)
+            await db.flush()
+            payload["result_id"] = row.id
+            payload["result_ids"] = [row.id]
+            return TaskSpec(
+                project.id,
+                None,
+                f"drama.canvas_node:{node.id}",
+                f"画布图像精修 · {canvas.name}",
+                payload,
+            )
+
         max_images = canvas_run.max_images_for_config(
             node.type, cfg, allow_private=ctx.settings.allow_private_ai_endpoints
         )
         assembled = await canvas_run.prepare_node_inputs(
             db, series, canvas, node, max_reference_images=max_images, strict=True
         )
-        settings = node.settings or {}
-        now = datetime.now(UTC)
 
         snapshot: dict = {
             "prompt": assembled.prompt,
             "upstream_texts": assembled.upstream_texts,
             "instruction": assembled.instruction,
             "text_node_ids": assembled.text_node_ids,
+            "first_frame_node": assembled.first_frame_node,
+            "last_frame_node": assembled.last_frame_node,
             "image_nodes": assembled.image_nodes,
             "dropped_image_nodes": assembled.dropped_image_nodes,
+            "audio_nodes": assembled.audio_nodes,
+            "input_fingerprint": assembled.input_fingerprint,
             "model": cfg.model,
             "provider": cfg.provider,
         }
@@ -287,6 +382,23 @@ class CanvasHandler:
             "ai_config_id": accepted_model.config_id,
             "style": series.style,
         }
+
+        if node.type == "script":
+            shot_count = int(settings.get("shot_count") or 6)
+            snapshot["shot_count"] = shot_count
+            payload["shot_count"] = shot_count
+
+        if node.type == "audio":
+            audio_opts = {
+                "voice": settings.get("voice"),
+                "speed": settings.get("speed"),
+                "emotion": settings.get("emotion"),
+            }
+            snapshot["audio_options"] = {k: v for k, v in audio_opts.items() if v is not None}
+            payload["audio_options"] = audio_opts
+            oid = str(uuid4())
+            payload["object_id"] = oid
+            payload["object_ids"] = [oid]
 
         if node.type == "image":
             aspect_ratio = settings.get("aspect_ratio") or series.aspect_ratio
@@ -302,8 +414,10 @@ class CanvasHandler:
                 kind=KIND,
                 author_paid=project.user_id == cfg.user_id,
             )
-            await ai_media_billing.check_image_budget(db, identity, now=now, count=1)
-            payload["object_id"] = str(uuid4())
+            await ai_media_billing.check_image_budget(db, identity, now=now, count=request.count)
+            object_ids = [str(uuid4()) for _ in range(request.count)]
+            payload["object_id"] = object_ids[0]
+            payload["object_ids"] = object_ids
             payload["aspect_ratio"] = aspect_ratio
             payload["reference_object_ids"] = [item["media_object_id"] for item in assembled.image_nodes]
 
@@ -327,15 +441,23 @@ class CanvasHandler:
             resolution = settings.get("resolution") or (
                 "720p" if "720p" in caps.resolutions else caps.resolutions[0]
             )
-            inputs = VideoInputs.parse(
-                {
-                    "prompt": assembled.prompt,
-                    "duration_seconds": duration_seconds,
-                    "aspect_ratio": aspect_ratio,
-                    "resolution": resolution,
-                    "image_ids": [item["media_object_id"] for item in assembled.image_nodes],
-                }
-            )
+            generate_audio = settings.get("generate_audio")
+            if generate_audio is None:
+                generate_audio = True
+            video_input_dict: dict = {
+                "prompt": assembled.prompt,
+                "duration_seconds": duration_seconds,
+                "aspect_ratio": aspect_ratio,
+                "resolution": resolution,
+                "image_ids": [item["media_object_id"] for item in assembled.image_nodes],
+                "audio_ids": [item["media_object_id"] for item in assembled.audio_nodes],
+                "generate_audio": bool(generate_audio),
+            }
+            if assembled.first_frame_node is not None:
+                video_input_dict["first_frame_id"] = assembled.first_frame_node["media_object_id"]
+            if assembled.last_frame_node is not None:
+                video_input_dict["last_frame_id"] = assembled.last_frame_node["media_object_id"]
+            inputs = VideoInputs.parse(video_input_dict)
             try:
                 provider.validate(
                     await inputs.to_request(
@@ -350,17 +472,25 @@ class CanvasHandler:
             )
             payload["video_inputs"] = inputs.model_dump()
 
-        row = DramaCanvasResult(
-            node_id=node.id,
-            kind=node.type,
-            status="pending",
-            source="generated",
-            params=snapshot,
-            error_message="",
-        )
-        db.add(row)
+        rows: list[DramaCanvasResult] = []
+        batch_id = str(uuid4()) if request.count > 1 else None
+        for idx in range(request.count):
+            row_params = dict(snapshot)
+            if batch_id is not None:
+                row_params.update({"batch_id": batch_id, "batch_index": idx, "batch_size": request.count})
+            row = DramaCanvasResult(
+                node_id=node.id,
+                kind=node.type,
+                status="pending",
+                source="generated",
+                params=row_params,
+                error_message="",
+            )
+            db.add(row)
+            rows.append(row)
         await db.flush()
-        payload["result_id"] = row.id
+        payload["result_id"] = rows[0].id
+        payload["result_ids"] = [r.id for r in rows]
 
         if node.type == "video":
             job_id = await external_jobs.create_job(
@@ -373,14 +503,14 @@ class CanvasHandler:
                 project_binding=accepted_model,
                 plugin_id="drama",
                 source_kind=KIND,
-                owner_ref=f"drama.canvas_result:{row.id}",
+                owner_ref=f"drama.canvas_result:{rows[0].id}",
             )
-            row.job_id = job_id
+            rows[0].job_id = job_id
             payload["external_job_id"] = job_id
             payload["external_job_ids"] = [job_id]
             await db.flush()
 
-        type_label = {"text": "文本", "image": "图片", "video": "视频"}[node.type]
+        type_label = {"text": "文本", "image": "图片", "video": "视频", "audio": "音频", "script": "脚本"}[node.type]
         return TaskSpec(
             project.id,
             None,
@@ -390,10 +520,12 @@ class CanvasHandler:
         )
 
     async def bind_queued(self, db, task):
-        row = await db.get(DramaCanvasResult, task.input["result_id"])
-        if row is None or row.node_id != task.input["request"]["node_id"]:
+        result_ids = task.input.get("result_ids") or [task.input["result_id"]]
+        rows = list(await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.id.in_(result_ids))))
+        if len(rows) != len(result_ids) or any(r.node_id != task.input["request"]["node_id"] for r in rows):
             raise ConflictError("画布生成预留已变化")
         if task.input.get("node_type") == "video":
+            row = rows[0]
             ext_id = task.input.get("external_job_id")
             external = await db.get(AiExternalJob, ext_id) if ext_id else None
             if (
@@ -407,9 +539,10 @@ class CanvasHandler:
             if row.status != "ready" and external.state in {"created", "submitted", "succeeded"}:
                 row.status, row.error_message = "pending", ""
         else:
-            if row.task_id is not None or row.status != "pending":
-                raise ConflictError("画布生成预留已变化")
-            row.task_id = task.id
+            for row in rows:
+                if row.task_id is not None or row.status != "pending":
+                    raise ConflictError("画布生成预留已变化")
+                row.task_id = task.id
         await db.flush()
 
     async def validate_retry(self, db, ctx, *, user_id, task, admission, accepted_model):
@@ -465,41 +598,66 @@ class CanvasHandler:
                 project_id=project.id,
                 project_owner_id=project.user_id,
             )
+            expected_model_type = canvas_run.model_type_for_node(request.node_type)
             if (
                 not binding
-                or binding.model_type != request.node_type
+                or binding.model_type != expected_model_type
                 or binding.config_id != original.get("ai_config_id")
                 or binding.grant_identity != execution.grant_identity
                 or request.project_id != project.id
             ):
                 raise ConflictError("画布任务的模型绑定已变化")
-            row = await db.get(DramaCanvasResult, original["result_id"], populate_existing=True)
-            if row is None or row.node_id != request.node_id or row.task_id != task.id:
+            result_ids = tuple(original.get("result_ids") or [original["result_id"]])
+            rows = list(
+                await db.scalars(
+                    select(DramaCanvasResult)
+                    .where(DramaCanvasResult.id.in_(result_ids))
+                    .execution_options(populate_existing=True)
+                )
+            )
+            if len(rows) != len(result_ids) or any(
+                r.node_id != request.node_id or r.task_id != task.id for r in rows
+            ):
                 raise ConflictError("画布结果记录已变化")
-            if request.node_type != "video" and row.status != "pending":
+            row = next(r for r in rows if r.id == original["result_id"])
+            if request.node_type != "video" and any(r.status != "pending" for r in rows):
                 raise ConflictError("画布结果状态已变化，请重新生成")
             stamp = await read_visibility_stamp(db, project.id)
             params_snapshot = row.params or {}
             references: tuple[ImageInput, ...] = ()
+            mask_input: ImageInput | None = None
+            edit_source_bytes: bytes | None = None
+            edit_mode = "generate"
             if request.node_type == "image":
                 references = await _load_reference_images(
                     db, list(original.get("reference_object_ids", [])), binding
                 )
+                if isinstance(original.get("edit_spec"), dict) and references:
+                    edit_spec = original["edit_spec"]
+                    edit_mode = str(edit_spec.get("mode") or "generate")
+                    edit_source_bytes = references[0].data
+                    references, mask_input = await asyncio.to_thread(
+                        canvas_image_edit.prepare_provider_inputs, edit_source_bytes, edit_spec
+                    )
 
         guard = collaboration_ai_guard.for_task(
             execution, binding, stamp, cipher=ctx.cipher, allow_private=ctx.settings.allow_private_ai_endpoints
         )
 
-        if request.node_type == "text":
+        if request.node_type in ("text", "script"):
             bound = await guard.prepare_provider(
                 ctx.sessionmaker, ctx.factory, request_timeout=ctx.settings.ai_request_timeout
             )
-            context_payload = {
+            context_payload: dict = {
                 "style": original.get("style", "3d"),
                 "upstream_texts": params_snapshot.get("upstream_texts", []),
                 "instruction": params_snapshot.get("instruction", ""),
             }
-            messages = render_prompt(KIND, context_payload)
+            if request.node_type == "script":
+                context_payload["shot_count"] = original.get("shot_count", 6)
+                messages = render_prompt("drama.canvas_script", context_payload)
+            else:
+                messages = render_prompt(KIND, context_payload)
             budget = ai_config_service.context_char_budget(bound, ctx.settings.context_char_budget)
             if sum(len(m["content"]) for m in messages) > budget:
                 raise BadRequestError("输入文本超过模型上下文上限，请缩短内容或换用更大上下文的模型")
@@ -509,28 +667,61 @@ class CanvasHandler:
                 owner_id=binding.project_owner_id,
                 request=request,
                 result_id=original["result_id"],
-                node_type="text",
+                result_ids=result_ids,
+                node_type=request.node_type,
                 provider=bound,
                 messages=messages,
                 prompt=params_snapshot.get("prompt", ""),
             )
 
-        if request.node_type == "image":
+        if request.node_type == "audio":
             bound = await guard.prepare_provider(
                 ctx.sessionmaker, ctx.factory, request_timeout=ctx.settings.ai_request_timeout
             )
+            raw_opts = original.get("audio_options") or {}
+            audio_options = AudioOptions(
+                voice=raw_opts.get("voice"),
+                speed=raw_opts.get("speed"),
+                emotion=raw_opts.get("emotion"),
+            )
+            oid = original["object_id"]
             return CanvasJob(
                 execution=execution,
                 guard=guard,
                 owner_id=binding.project_owner_id,
                 request=request,
                 result_id=original["result_id"],
+                result_ids=result_ids,
+                node_type="audio",
+                provider=bound,
+                prompt=params_snapshot.get("prompt", ""),
+                object_id=oid,
+                object_ids=(oid,),
+                audio_options=audio_options,
+            )
+
+        if request.node_type == "image":
+            bound = await guard.prepare_provider(
+                ctx.sessionmaker, ctx.factory, request_timeout=ctx.settings.ai_request_timeout
+            )
+            object_ids = tuple(original.get("object_ids") or [original["object_id"]])
+            return CanvasJob(
+                execution=execution,
+                guard=guard,
+                owner_id=binding.project_owner_id,
+                request=request,
+                result_id=original["result_id"],
+                result_ids=result_ids,
                 node_type="image",
                 provider=bound,
                 prompt=params_snapshot.get("prompt", ""),
                 aspect_ratio=original.get("aspect_ratio"),
-                object_id=original["object_id"],
+                object_id=object_ids[0],
+                object_ids=object_ids,
                 references=references,
+                mask=mask_input,
+                edit_mode=edit_mode,
+                edit_source_bytes=edit_source_bytes,
             )
 
         return CanvasJob(
@@ -539,6 +730,7 @@ class CanvasHandler:
             owner_id=binding.project_owner_id,
             request=request,
             result_id=original["result_id"],
+            result_ids=result_ids,
             node_type="video",
             prompt=params_snapshot.get("prompt", ""),
             external_job_id=original["external_job_id"],
@@ -546,8 +738,9 @@ class CanvasHandler:
 
     async def run(self, job: CanvasJob, ctx):
         await _save_generating_state(ctx, job)
-        if job.node_type == "text":
-            yield "stage", {"stage": "正在生成画布文本", "progress": 10}
+        if job.node_type in ("text", "script"):
+            stage_label = "正在拆解结构化分镜脚本" if job.node_type == "script" else "正在生成画布文本"
+            yield "stage", {"stage": stage_label, "progress": 10}
             raw = ""
             bound = job.provider
             max_tokens = bound.max_output_k * ai_config_service.TOKENS_PER_K if bound.max_output_k else None
@@ -567,39 +760,68 @@ class CanvasHandler:
             if not raw.strip():
                 yield "error", {"detail": "模型未返回有效文本，请调整指令后重试"}
                 return
-            job.final_payload = {
-                "result_id": job.result_id,
-                "node_id": job.request.node_id,
-                "kind": "text",
-                "text": raw,
-            }
+            if job.node_type == "script":
+                try:
+                    shots = canvas_storyboard.parse_canvas_script_shots(raw)
+                except (AppError, ValueError) as exc:
+                    detail = exc.detail if isinstance(exc, AppError) else f"脚本分镜 JSON 解析失败：{exc}"
+                    yield "error", {"detail": detail}
+                    return
+                summary_text = canvas_storyboard.format_shots_summary(shots)
+                job.final_payload = {
+                    "result_id": job.result_id,
+                    "node_id": job.request.node_id,
+                    "kind": "script",
+                    "text": summary_text,
+                    "shots": shots,
+                }
+            else:
+                job.final_payload = {
+                    "result_id": job.result_id,
+                    "node_id": job.request.node_id,
+                    "kind": "text",
+                    "text": raw,
+                }
             yield "done", job.final_payload
             return
 
-        if job.node_type == "image":
-            yield "stage", {"stage": "正在生成画布图片", "progress": 20}
-            options = ImageOptions(aspect_ratio=job.aspect_ratio, references=job.references)
+        if job.node_type == "audio":
+            yield "stage", {"stage": "正在合成配音音频", "progress": 20}
             try:
                 async with asyncio.timeout(ctx.settings.ai_request_timeout):
-                    image = await job.provider.provider.generate_image(
-                        job.prompt, job.provider.model, options=options
+                    audio = await job.provider.provider.synthesize_speech(
+                        job.prompt, job.provider.model, options=job.audio_options
                     )
-                if options.aspect_ratio:
-                    await asyncio.to_thread(_verify_ratio, image, options.aspect_ratio, job.provider.provider_name)
             except VisibilityPolicyError:
                 raise
-            except (ImageCapabilityError, AppError) as exc:
-                detail = exc.detail if isinstance(exc, AppError) else str(exc)
+            except AppError as exc:
+                yield "error", {"detail": exc.detail}
+                return
+            except (AIProviderError, TimeoutError) as exc:
+                detail = str(exc) if isinstance(exc, AIProviderError) else "音频模型生成超时，请检查模型配置后重试"
                 yield "error", {"detail": detail}
                 return
-            except (AIProviderError, TimeoutError):
-                yield "error", {"detail": "图片模型生成失败或超时，请核对图片模型配置后重试"}
-                return
 
-            yield "stage", {"stage": "正在保存图片", "progress": 85}
+            yield "stage", {"stage": "正在分析波形并保存音频", "progress": 75}
+            with TemporaryDirectory(prefix="ainovel-drama-canvas-audio-") as directory:
+                ext = ".wav" if audio.mime_type == "audio/wav" else ".mp3"
+                audio_path = Path(directory) / f"tts{ext}"
+                await asyncio.to_thread(audio_path.write_bytes, audio.data)
+                try:
+                    duration_ms = await ffmpeg.probe_audio_duration(audio_path, settings=ctx.settings)
+                except AppError:
+                    if audio.mime_type == "audio/wav":
+                        with audio_path.open("rb") as handle:
+                            duration_ms = await asyncio.to_thread(service._wav_duration, handle)  # noqa: SLF001
+                    else:
+                        duration_ms = max(1000, len(job.prompt) * 180)
+                try:
+                    waveform = await ffmpeg.extract_audio_waveform(audio_path, bars=32, settings=ctx.settings)
+                except AppError:
+                    waveform = [0.28] * 32
 
-            async def chunks():
-                yield image.data
+            async def audio_chunks():
+                yield audio.data
 
             async with ctx.sessionmaker() as db:
                 await service.store(
@@ -608,19 +830,131 @@ class CanvasHandler:
                     project_id=job.request.project_id,
                     plugin_id="drama",
                     scope="project",
-                    kind="image",
-                    mime=image.mime_type,
-                    source=chunks(),
-                    max_bytes=MAX_COVER_BYTES,
+                    kind="audio",
+                    mime=audio.mime_type,
+                    source=audio_chunks(),
+                    max_bytes=50 * 1024 * 1024,
                     origin="generated",
                     object_id=job.object_id,
+                    duration_ms=duration_ms,
                     write_guard=job.guard.require_task_write,
                 )
             job.final_payload = {
                 "result_id": job.result_id,
                 "node_id": job.request.node_id,
-                "kind": "image",
+                "kind": "audio",
                 "media_object_id": job.object_id,
+                "duration_ms": duration_ms,
+                "waveform": waveform,
+            }
+            yield "done", job.final_payload
+            return
+
+        if job.node_type == "image":
+            target_rids = job.result_ids or (job.result_id,)
+            target_oids = job.object_ids or ((job.object_id,) if job.object_id else ())
+            total = len(target_rids)
+            edit_mode = job.edit_mode if job.edit_mode in (
+                "generate", "inpaint", "outpaint", "upscale", "remove_bg", "camera_angle"
+            ) else "generate"
+            options = ImageOptions(
+                aspect_ratio=job.aspect_ratio,
+                references=job.references,
+                mask=job.mask,
+                edit_mode=edit_mode,
+            )
+
+            async def _gen_one(rid: int, oid: str) -> tuple[int, str, str | None]:
+                try:
+                    async with asyncio.timeout(ctx.settings.ai_request_timeout):
+                        image = await job.provider.provider.generate_image(
+                            job.prompt, job.provider.model, options=options
+                        )
+                    if options.aspect_ratio and edit_mode in ("generate", "camera_angle"):
+                        await asyncio.to_thread(
+                            _verify_ratio, image, options.aspect_ratio, job.provider.provider_name
+                        )
+                except VisibilityPolicyError:
+                    raise
+                except (ImageCapabilityError, AppError) as exc:
+                    return rid, oid, (exc.detail if isinstance(exc, AppError) else str(exc))
+                except (AIProviderError, TimeoutError):
+                    return rid, oid, "图片模型生成失败或超时，请核对图片模型配置后重试"
+
+                final_data = image.data
+                final_mime = image.mime_type
+                if edit_mode == "upscale" and job.edit_source_bytes is not None:
+                    final_data = await asyncio.to_thread(
+                        canvas_image_edit.postprocess_upscale_2x, job.edit_source_bytes, final_data
+                    )
+                    final_mime = "image/png"
+                elif edit_mode == "remove_bg":
+                    final_data = await asyncio.to_thread(
+                        canvas_image_edit.postprocess_remove_bg_alpha, final_data
+                    )
+                    final_mime = "image/png"
+
+                async def chunks():
+                    yield final_data
+
+                async with ctx.sessionmaker() as db:
+                    await service.store(
+                        db,
+                        owner_id=job.owner_id,
+                        project_id=job.request.project_id,
+                        plugin_id="drama",
+                        scope="project",
+                        kind="image",
+                        mime=final_mime,
+                        source=chunks(),
+                        max_bytes=MAX_COVER_BYTES,
+                        origin="generated",
+                        object_id=oid,
+                        write_guard=job.guard.require_task_write,
+                    )
+                return rid, oid, None
+
+            if total == 1:
+                yield "stage", {"stage": "正在生成画布图片", "progress": 20}
+                rid, oid, err = await _gen_one(target_rids[0], target_oids[0])
+                if err is not None:
+                    yield "error", {"detail": err}
+                    return
+                job.final_payload = {
+                    "result_id": rid,
+                    "node_id": job.request.node_id,
+                    "kind": "image",
+                    "media_object_id": oid,
+                }
+                yield "done", job.final_payload
+                return
+
+            yield "stage", {"stage": f"正在并发生成 {total} 张候选图片", "progress": 15}
+            sem = asyncio.Semaphore(4)
+
+            async def _bounded(rid: int, oid: str):
+                async with sem:
+                    return await _gen_one(rid, oid)
+
+            outcomes = await asyncio.gather(*(_bounded(r, o) for r, o in zip(target_rids, target_oids, strict=True)))
+            succeeded: list[dict] = []
+            failed: list[dict] = []
+            for rid, oid, err in outcomes:
+                if err is None:
+                    succeeded.append({"result_id": rid, "media_object_id": oid})
+                else:
+                    failed.append({"result_id": rid, "error": err})
+            if not succeeded:
+                yield "error", {"detail": failed[0]["error"] if failed else "图片生成失败"}
+                return
+            yield "stage", {"stage": f"已保存 {len(succeeded)}/{total} 张候选图", "progress": 92}
+            job.final_payload = {
+                "result_id": succeeded[0]["result_id"],
+                "node_id": job.request.node_id,
+                "kind": "image",
+                "media_object_id": succeeded[0]["media_object_id"],
+                "candidates": succeeded,
+                "failed_candidates": failed,
             }
             yield "done", job.final_payload
             return
@@ -721,13 +1055,57 @@ class CanvasHandler:
         if result != job.final_payload or not isinstance(result, dict):
             raise ConflictError("画布结果不匹配")
         await job.guard.require_task_write(db)
-        row = await db.get(DramaCanvasResult, job.result_id, populate_existing=True)
         node = await db.get(DramaCanvasNode, job.request.node_id, populate_existing=True)
-        if row is None or node is None or row.node_id != node.id or row.task_id != task.id:
+        if node is None:
+            raise ConflictError("画布节点或结果记录已变化")
+
+        if job.node_type == "image" and isinstance(result.get("candidates"), list):
+            target_ids = job.result_ids or (job.result_id,)
+            rows_by_id = {
+                r.id: r
+                for r in await db.scalars(
+                    select(DramaCanvasResult)
+                    .where(DramaCanvasResult.id.in_(target_ids))
+                    .execution_options(populate_existing=True)
+                )
+            }
+            if len(rows_by_id) != len(target_ids) or any(
+                r.node_id != node.id or r.task_id != task.id for r in rows_by_id.values()
+            ):
+                raise ConflictError("画布节点或结果记录已变化")
+            for item in result["candidates"]:
+                r = rows_by_id[item["result_id"]]
+                await videos.require_object(db, task.project_id, item["media_object_id"], "image")
+                r.media_object_id = item["media_object_id"]
+                r.status = "ready"
+                r.error_message = ""
+            for item in result.get("failed_candidates", ()):
+                r = rows_by_id.get(item["result_id"])
+                if r is not None:
+                    r.status = "failed"
+                    r.error_message = item.get("error") or "候选图片生成失败"
+            node.current_result_id = result["result_id"]
+            await db.flush()
+            return
+
+        row = await db.get(DramaCanvasResult, job.result_id, populate_existing=True)
+        if row is None or row.node_id != node.id or row.task_id != task.id:
             raise ConflictError("画布节点或结果记录已变化")
 
         if job.node_type == "text":
             row.text = result["text"]
+            row.status = "ready"
+            row.error_message = ""
+        elif job.node_type == "script":
+            row.text = result["text"]
+            row.params = {**(row.params or {}), "shots": result["shots"]}
+            row.status = "ready"
+            row.error_message = ""
+        elif job.node_type == "audio":
+            await videos.require_object(db, task.project_id, result["media_object_id"], "audio")
+            row.media_object_id = result["media_object_id"]
+            row.duration_ms = result["duration_ms"]
+            row.params = {**(row.params or {}), "waveform": result.get("waveform") or []}
             row.status = "ready"
             row.error_message = ""
         elif job.node_type == "image":
@@ -751,36 +1129,44 @@ class CanvasHandler:
 
     async def finalize_failure(self, db, task):
         payload = task.input if isinstance(task.input, dict) else {}
-        result_id = payload.get("result_id")
-        if type(result_id) is int:
-            row = await db.get(DramaCanvasResult, result_id)
-            if row is not None and row.task_id == task.id and row.status != "ready":
-                row.status = "cancelled" if task.status == "cancelled" else "failed"
-                row.error_message = task.error or ("生成已取消" if task.status == "cancelled" else "生成失败")
-                if payload.get("node_type") == "video" and payload.get("external_job_id"):
-                    external = await db.get(AiExternalJob, payload["external_job_id"])
-                    if external is not None and external.state == "succeeded" and external.result_object_id:
-                        row.media_object_id = external.result_object_id
-        if payload.get("node_type") == "image" and payload.get("object_id"):
-            obj = await db.scalar(
-                select(MediaObject.id).where(
-                    MediaObject.id == payload["object_id"],
-                    MediaObject.project_id == task.project_id,
-                    MediaObject.scope == "project",
-                    MediaObject.plugin_id == "drama",
-                    MediaObject.kind == "image",
-                    MediaObject.parent_id.is_(None),
-                    MediaObject.source == "generated",
-                )
-            )
-            if obj is not None:
-                linked = await db.scalar(
-                    select(DramaCanvasResult.id).where(
-                        DramaCanvasResult.media_object_id == obj, DramaCanvasResult.status == "ready"
+        raw_rids = payload.get("result_ids") or (
+            [payload["result_id"]] if type(payload.get("result_id")) is int else []
+        )
+        for result_id in raw_rids:
+            if type(result_id) is int:
+                row = await db.get(DramaCanvasResult, result_id)
+                if row is not None and row.task_id == task.id and row.status != "ready":
+                    row.status = "cancelled" if task.status == "cancelled" else "failed"
+                    row.error_message = task.error or ("生成已取消" if task.status == "cancelled" else "生成失败")
+                    if payload.get("node_type") == "video" and payload.get("external_job_id"):
+                        external = await db.get(AiExternalJob, payload["external_job_id"])
+                        if external is not None and external.state == "succeeded" and external.result_object_id:
+                            row.media_object_id = external.result_object_id
+        if payload.get("node_type") in ("image", "audio"):
+            expected_kind = payload.get("node_type")
+            raw_oids = payload.get("object_ids") or ([payload["object_id"]] if payload.get("object_id") else [])
+            for oid in raw_oids:
+                if not isinstance(oid, str):
+                    continue
+                obj = await db.scalar(
+                    select(MediaObject.id).where(
+                        MediaObject.id == oid,
+                        MediaObject.project_id == task.project_id,
+                        MediaObject.scope == "project",
+                        MediaObject.plugin_id == "drama",
+                        MediaObject.kind == expected_kind,
+                        MediaObject.parent_id.is_(None),
+                        MediaObject.source == "generated",
                     )
                 )
-                if linked is None:
-                    await cleanup.mark_deleted(db, [obj])
+                if obj is not None:
+                    linked = await db.scalar(
+                        select(DramaCanvasResult.id).where(
+                            DramaCanvasResult.media_object_id == obj, DramaCanvasResult.status == "ready"
+                        )
+                    )
+                    if linked is None:
+                        await cleanup.mark_deleted(db, [obj])
 
     async def on_abort(self, ctx, task, *, execution=None, terminal_status=None):
         payload = task.input if isinstance(task.input, dict) else {}
@@ -805,6 +1191,6 @@ class CanvasHandler:
         )
 
     def progress(self, task, text):
-        if task.input and task.input.get("node_type") == "text":
+        if task.input and task.input.get("node_type") in ("text", "script"):
             return min(90, 10 + len(text) // 50)
         return task.progress

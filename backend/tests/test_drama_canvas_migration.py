@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import pytest
 from alembic import command
-from sqlalchemy import CheckConstraint, UniqueConstraint, delete, inspect
+from sqlalchemy import CheckConstraint, UniqueConstraint, delete, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from app.models import Project, User
@@ -28,6 +28,15 @@ CANVAS_MODELS_0088 = (
     cm.DramaCanvasResult,
     cm.DramaCanvasWorkflow,
 )
+CANVAS_MODELS_0089 = (
+    cm.DramaCanvas,
+    cm.DramaCanvasGroup,
+    cm.DramaCanvasNode,
+    cm.DramaCanvasEdge,
+    cm.DramaCanvasResult,
+    cm.DramaCanvasWorkflow,
+    cm.DramaCanvasExport,
+)
 
 
 async def test_drama_canvas_migration_roundtrip(migration_db, tmp_path):
@@ -42,6 +51,12 @@ async def test_drama_canvas_migration_roundtrip(migration_db, tmp_path):
             expected_cols = {c.name: (c.type.compile(connection.dialect), c.nullable) for c in table.columns}
             expected_indexes = {i.name for i in table.indexes}
             expected_fks = {f.name: f.ondelete for f in table.foreign_key_constraints}
+            expected_checks = {c.name for c in table.constraints if isinstance(c, CheckConstraint)}
+            if name == "drama_canvases":
+                expected_cols.pop("timeline", None)
+            if name == "drama_canvas_edges":
+                expected_cols.pop("role", None)
+                expected_checks.discard("ck_drama_canvas_edges_role")
             if name == "drama_canvas_nodes":
                 # 0088 新增的 group_id 列/索引/外键在 0087 中尚未存在
                 expected_cols.pop("group_id", None)
@@ -54,9 +69,7 @@ async def test_drama_canvas_migration_roundtrip(migration_db, tmp_path):
             assert {x["name"] for x in inspector.get_unique_constraints(name)} == {
                 c.name for c in table.constraints if isinstance(c, UniqueConstraint)
             }
-            assert {x["name"] for x in inspector.get_check_constraints(name)} == {
-                c.name for c in table.constraints if isinstance(c, CheckConstraint)
-            }
+            assert {x["name"] for x in inspector.get_check_constraints(name)} == expected_checks
             assert {x["name"] for x in inspector.get_indexes(name) if not x.get("duplicates_constraint")} == (
                 expected_indexes
             )
@@ -69,7 +82,7 @@ async def test_drama_canvas_migration_roundtrip(migration_db, tmp_path):
         await connection.execute(User.__table__.insert().values(id=1, username="canvas-author", password_hash="hash"))
         await connection.execute(Project.__table__.insert().values(id=1, user_id=1, title="画布作品"))
         await connection.execute(m.DramaSeries.__table__.insert().values(id=1, project_id=1, title="测试剧"))
-        await connection.execute(cm.DramaCanvas.__table__.insert().values(id=1, series_id=1, name="主画布"))
+        await connection.execute(text("INSERT INTO drama_canvases (id, series_id, name) VALUES (1, 1, '主画布')"))
         await connection.execute(
             cm.DramaCanvasNode.__table__.insert(),
             [
@@ -78,7 +91,8 @@ async def test_drama_canvas_migration_roundtrip(migration_db, tmp_path):
             ],
         )
         await connection.execute(
-            cm.DramaCanvasEdge.__table__.insert().values(canvas_id=1, source_id=node_a, target_id=node_b)
+            text("INSERT INTO drama_canvas_edges (canvas_id, source_id, target_id) VALUES (1, :s, :t)"),
+            {"s": node_a, "t": node_b},
         )
         res = await connection.execute(
             cm.DramaCanvasResult.__table__.insert().values(
@@ -96,7 +110,8 @@ async def test_drama_canvas_migration_roundtrip(migration_db, tmp_path):
     with pytest.raises(IntegrityError):
         async with engine.begin() as connection:
             await connection.execute(
-                cm.DramaCanvasEdge.__table__.insert().values(canvas_id=1, source_id=node_a, target_id=node_a)
+                text("INSERT INTO drama_canvas_edges (canvas_id, source_id, target_id) VALUES (1, :s, :t)"),
+                {"s": node_a, "t": node_a},
             )
     with pytest.raises(IntegrityError):
         async with engine.begin() as connection:
@@ -143,16 +158,21 @@ async def test_drama_canvas_0088_migration_roundtrip(migration_db, tmp_path):
         for model_cls in CANVAS_MODELS_0088:
             table = model_cls.__table__
             name = table.name
+            expected_cols = {c.name: (c.type.compile(connection.dialect), c.nullable) for c in table.columns}
+            expected_checks = {c.name for c in table.constraints if isinstance(c, CheckConstraint)}
+            if name == "drama_canvases":
+                expected_cols.pop("timeline", None)
+            if name == "drama_canvas_edges":
+                expected_cols.pop("role", None)
+                expected_checks.discard("ck_drama_canvas_edges_role")
             assert {
                 c["name"]: (c["type"].compile(connection.dialect), c["nullable"]) for c in inspector.get_columns(name)
-            } == {c.name: (c.type.compile(connection.dialect), c.nullable) for c in table.columns}
+            } == expected_cols
             assert inspector.get_pk_constraint(name)["constrained_columns"] == list(table.primary_key.columns.keys())
             assert {x["name"] for x in inspector.get_unique_constraints(name)} == {
                 c.name for c in table.constraints if isinstance(c, UniqueConstraint)
             }
-            assert {x["name"] for x in inspector.get_check_constraints(name)} == {
-                c.name for c in table.constraints if isinstance(c, CheckConstraint)
-            }
+            assert {x["name"] for x in inspector.get_check_constraints(name)} == expected_checks
             assert {x["name"] for x in inspector.get_indexes(name) if not x.get("duplicates_constraint")} == {
                 i.name for i in table.indexes
             }
@@ -167,7 +187,7 @@ async def test_drama_canvas_0088_migration_roundtrip(migration_db, tmp_path):
         await connection.execute(User.__table__.insert().values(id=1, username="group-author", password_hash="hash"))
         await connection.execute(Project.__table__.insert().values(id=1, user_id=1, title="分组作品"))
         await connection.execute(m.DramaSeries.__table__.insert().values(id=1, project_id=1, title="分组剧"))
-        await connection.execute(cm.DramaCanvas.__table__.insert().values(id=1, series_id=1, name="分组画布"))
+        await connection.execute(text("INSERT INTO drama_canvases (id, series_id, name) VALUES (1, 1, '分组画布')"))
         await connection.execute(
             cm.DramaCanvasGroup.__table__.insert().values(
                 id=gid, canvas_id=1, title="主镜头组", color="blue", x=10.0, y=20.0, width=480.0, height=320.0
@@ -240,3 +260,106 @@ async def test_drama_canvas_0088_migration_roundtrip(migration_db, tmp_path):
             lambda c: {col["name"] for col in inspect(c).get_columns("drama_canvas_nodes")}
         )
         assert "group_id" not in node_cols
+
+
+async def test_drama_canvas_0089_migration_roundtrip(migration_db, tmp_path):
+    config, engine = migration_db
+    await asyncio.to_thread(command.upgrade, config, "0089")
+
+    def check_schema(connection):
+        inspector = inspect(connection)
+        for model_cls in CANVAS_MODELS_0089:
+            table = model_cls.__table__
+            name = table.name
+            assert {
+                c["name"]: (c["type"].compile(connection.dialect), c["nullable"]) for c in inspector.get_columns(name)
+            } == {c.name: (c.type.compile(connection.dialect), c.nullable) for c in table.columns}
+            assert inspector.get_pk_constraint(name)["constrained_columns"] == list(table.primary_key.columns.keys())
+            assert {x["name"] for x in inspector.get_unique_constraints(name)} == {
+                c.name for c in table.constraints if isinstance(c, UniqueConstraint)
+            }
+            assert {x["name"] for x in inspector.get_check_constraints(name)} == {
+                c.name for c in table.constraints if isinstance(c, CheckConstraint)
+            }
+            assert {x["name"] for x in inspector.get_indexes(name) if not x.get("duplicates_constraint")} == {
+                i.name for i in table.indexes
+            }
+            assert {f["name"]: f["options"].get("ondelete") for f in inspector.get_foreign_keys(name)} == {
+                f.name: f.ondelete for f in table.foreign_key_constraints
+            }
+
+    img_id = str(uuid4())
+    vid_id = str(uuid4())
+    script_id = str(uuid4())
+    audio_id = str(uuid4())
+    async with engine.begin() as connection:
+        await connection.run_sync(check_schema)
+        await connection.execute(User.__table__.insert().values(id=1, username="m1-author", password_hash="hash"))
+        await connection.execute(Project.__table__.insert().values(id=1, user_id=1, title="LibTV作品"))
+        await connection.execute(m.DramaSeries.__table__.insert().values(id=1, project_id=1, title="测试剧"))
+        await connection.execute(
+            cm.DramaCanvas.__table__.insert().values(id=1, series_id=1, name="主画布", timeline={"clips": []})
+        )
+        await connection.execute(
+            cm.DramaCanvasNode.__table__.insert(),
+            [
+                {"id": img_id, "canvas_id": 1, "type": "image", "x": 0.0, "y": 0.0},
+                {"id": vid_id, "canvas_id": 1, "type": "video", "x": 300.0, "y": 0.0},
+                {"id": script_id, "canvas_id": 1, "type": "script", "x": 0.0, "y": 200.0},
+                {"id": audio_id, "canvas_id": 1, "type": "audio", "x": 300.0, "y": 200.0},
+            ],
+        )
+        await connection.execute(
+            cm.DramaCanvasEdge.__table__.insert().values(
+                canvas_id=1, source_id=img_id, target_id=vid_id, role="first_frame"
+            )
+        )
+        await connection.execute(
+            cm.DramaCanvasResult.__table__.insert().values(
+                node_id=script_id, kind="script", text="分镜1", status="ready", source="generated"
+            )
+        )
+        await connection.execute(
+            cm.DramaCanvasExport.__table__.insert().values(
+                canvas_id=1, status="pending", params={"clips": []}
+            )
+        )
+
+    with pytest.raises(IntegrityError):
+        async with engine.begin() as connection:
+            await connection.execute(
+                cm.DramaCanvasEdge.__table__.insert().values(
+                    canvas_id=1, source_id=script_id, target_id=vid_id, role="invalid_role"
+                )
+            )
+
+    with pytest.raises(RuntimeError, match="成片导出"):
+        await asyncio.to_thread(command.downgrade, config, "0088")
+
+    if engine.dialect.name == "sqlite":
+        snapshot = tmp_path / "drama-canvas-0089.snapshot"
+        await asyncio.to_thread(
+            snapshot_database, str(engine.url), snapshot, deadline=time.monotonic() + 60, stop_event=threading.Event()
+        )
+        assert await asyncio.to_thread(restore_sqlite_snapshot, snapshot, tmp_path / "restored-0089.db") == "0089"
+        with closing(sqlite3.connect(snapshot)) as conn:
+            conn.execute("DROP TABLE drama_canvas_exports")
+        with pytest.raises(ValueError, match="成片导出表"):
+            await asyncio.to_thread(restore_sqlite_snapshot, snapshot, tmp_path / "bad-0089.db")
+
+    async with engine.begin() as connection:
+        if engine.dialect.name == "sqlite":
+            await connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+        await connection.execute(delete(cm.DramaCanvasExport))
+        await connection.execute(delete(cm.DramaCanvasEdge))
+        await connection.execute(delete(cm.DramaCanvasResult))
+        await connection.execute(delete(cm.DramaCanvasNode))
+
+    await asyncio.to_thread(command.downgrade, config, "0088")
+    async with engine.connect() as connection:
+        names = await connection.run_sync(lambda c: inspect(c).get_table_names())
+        assert "drama_canvas_exports" not in names
+        edge_cols = await connection.run_sync(
+            lambda c: {col["name"] for col in inspect(c).get_columns("drama_canvas_edges")}
+        )
+        assert "role" not in edge_cols

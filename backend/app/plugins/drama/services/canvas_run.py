@@ -17,11 +17,20 @@ from app.plugins.drama.canvas_schemas import CanvasRefOut, CanvasRunRequest
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_refs
+from app.plugins.drama.services.canvas_fingerprint import FingerprintUpstream, compute_input_fingerprint
 from app.services import authorization_service as authz
 from app.services import project_access, project_ai_config, task_service
 from app.services.task_engine.admission import prepare_task_admission
 
 KIND = "drama.canvas"
+
+
+def model_type_for_node(node_type: str) -> str:
+    if node_type == "script":
+        return "text"
+    if node_type in ("text", "image", "video", "audio"):
+        return node_type
+    return "text"
 
 
 @dataclass(frozen=True)
@@ -30,6 +39,7 @@ class UpstreamNodeSnapshot:
     node_type: str
     x: float
     y: float
+    edge_role: str = "default"
     ref_type: str | None = None
     ref_deleted: bool = False
     ref_title: str = ""
@@ -44,10 +54,14 @@ class AssembledInputs:
     instruction: str = ""
     prompt: str = ""
     text_node_ids: list[str] = field(default_factory=list)
+    first_frame_node: dict[str, Any] | None = None
+    last_frame_node: dict[str, Any] | None = None
     image_nodes: list[dict[str, Any]] = field(default_factory=list)
     dropped_image_nodes: list[dict[str, Any]] = field(default_factory=list)
+    audio_nodes: list[dict[str, Any]] = field(default_factory=list)
     unready_nodes: list[dict[str, Any]] = field(default_factory=list)
     max_reference_images: int | None = None
+    input_fingerprint: str = ""
 
 
 def image_model_max_references(provider: str, model: str) -> int:
@@ -64,20 +78,35 @@ def assemble_inputs(
     target_text: str,
     upstreams: list[UpstreamNodeSnapshot],
     *,
+    target_settings: dict[str, Any] | None = None,
     max_reference_images: int | None = None,
 ) -> AssembledInputs:
-    """纯函数：按从上到下、从左到右排序上游节点，拼接文本并按上限截断参考图。"""
+    """纯函数：按从上到下、从左到右排序上游节点，分离首尾帧/参考图/音轨并计算输入指纹。"""
     ordered = sorted(upstreams, key=lambda item: (item.y, item.x, item.node_id))
     upstream_texts: list[str] = []
     text_node_ids: list[str] = []
-    image_nodes: list[dict[str, Any]] = []
-    dropped_image_nodes: list[dict[str, Any]] = []
+    first_frame_node: dict[str, Any] | None = None
+    last_frame_node: dict[str, Any] | None = None
+    raw_ref_images: list[dict[str, Any]] = []
+    audio_nodes: list[dict[str, Any]] = []
     unready_nodes: list[dict[str, Any]] = []
-    seen_media: set[str] = set()
-    limit = max_reference_images if max_reference_images is not None else 2**31 - 1
+    seen_ref_media: set[str] = set()
+    seen_audio_media: set[str] = set()
+    fp_upstreams: list[FingerprintUpstream] = []
 
     for item in ordered:
         label = item.ref_title or f"节点 {item.node_id[:8]}"
+        out_kind = "text" if item.ref_type == "shot" else item.node_type
+        fp_upstreams.append(
+            FingerprintUpstream(
+                node_id=item.node_id,
+                edge_role=item.edge_role or "default",
+                out_kind=out_kind,
+                ref_deleted=item.ref_deleted,
+                text=item.text,
+                media_object_id=item.media_object_id,
+            )
+        )
         if item.ref_type is not None and item.ref_deleted:
             unready_nodes.append(
                 {
@@ -88,14 +117,13 @@ def assemble_inputs(
             )
             continue
 
-        out_kind = "text" if item.ref_type == "shot" else item.node_type
-        if out_kind == "text":
+        if out_kind in ("text", "script"):
             content = item.text.strip()
             if not content:
                 msg = (
                     f"上游分镜节点（{label}）尚无视频提示词"
                     if item.ref_type == "shot"
-                    else f"上游文本节点（{label}）尚未填写内容或生成结果"
+                    else f"上游{'脚本' if out_kind == 'script' else '文本'}节点（{label}）尚未填写内容或生成结果"
                 )
                 unready_nodes.append(
                     {"node_id": item.node_id, "reason": msg, "code": "canvas_upstream_not_ready"}
@@ -114,18 +142,49 @@ def assemble_inputs(
                     {"node_id": item.node_id, "reason": msg, "code": "canvas_upstream_not_ready"}
                 )
                 continue
-            if item.media_object_id in seen_media:
-                continue
             entry = {
                 "node_id": item.node_id,
                 "media_object_id": item.media_object_id,
                 "label": label,
+                "role": item.edge_role or "default",
             }
-            if len(image_nodes) >= limit:
-                dropped_image_nodes.append(entry)
+            if target_type == "video" and item.edge_role == "first_frame" and first_frame_node is None:
+                first_frame_node = entry
                 continue
-            seen_media.add(item.media_object_id)
-            image_nodes.append(entry)
+            if target_type == "video" and item.edge_role == "last_frame" and last_frame_node is None:
+                last_frame_node = entry
+                continue
+            if item.media_object_id in seen_ref_media:
+                continue
+            seen_ref_media.add(item.media_object_id)
+            raw_ref_images.append(entry)
+        elif out_kind == "audio":
+            if not item.media_object_id:
+                unready_nodes.append(
+                    {
+                        "node_id": item.node_id,
+                        "reason": f"上游音频节点（{label}）尚无可用音频结果",
+                        "code": "canvas_upstream_not_ready",
+                    }
+                )
+                continue
+            if item.media_object_id in seen_audio_media:
+                continue
+            seen_audio_media.add(item.media_object_id)
+            audio_nodes.append(
+                {
+                    "node_id": item.node_id,
+                    "media_object_id": item.media_object_id,
+                    "label": label,
+                    "role": item.edge_role or "audio",
+                }
+            )
+
+    limit = max_reference_images if max_reference_images is not None else 2**31 - 1
+    reserved = (1 if first_frame_node is not None else 0) + (1 if last_frame_node is not None else 0)
+    ref_budget = max(0, limit - reserved)
+    image_nodes = raw_ref_images[:ref_budget]
+    dropped_image_nodes = raw_ref_images[ref_budget:]
 
     instruction = target_text.strip()
     parts = [*upstream_texts]
@@ -133,31 +192,39 @@ def assemble_inputs(
         parts.append(instruction)
     prompt = "\n\n".join(parts)
 
+    fingerprint = compute_input_fingerprint(target_type, target_text, target_settings, fp_upstreams)
+
     return AssembledInputs(
         node_type=target_type,
         upstream_texts=upstream_texts,
         instruction=instruction,
         prompt=prompt,
         text_node_ids=text_node_ids,
+        first_frame_node=first_frame_node,
+        last_frame_node=last_frame_node,
         image_nodes=image_nodes,
         dropped_image_nodes=dropped_image_nodes,
+        audio_nodes=audio_nodes,
         unready_nodes=unready_nodes,
         max_reference_images=max_reference_images,
+        input_fingerprint=fingerprint,
     )
 
 
 async def load_upstream_snapshots(
     db: AsyncSession, series: DramaSeries, canvas: DramaCanvas, node: DramaCanvasNode
 ) -> list[UpstreamNodeSnapshot]:
-    source_ids = list(
-        await db.scalars(
-            select(DramaCanvasEdge.source_id).where(
+    edge_rows = (
+        await db.execute(
+            select(DramaCanvasEdge.source_id, DramaCanvasEdge.role).where(
                 DramaCanvasEdge.canvas_id == canvas.id, DramaCanvasEdge.target_id == node.id
             )
         )
-    )
-    if not source_ids:
+    ).all()
+    if not edge_rows:
         return []
+    role_by_source = {src_id: (role or "default") for src_id, role in edge_rows}
+    source_ids = list(role_by_source)
     up_nodes = list(
         await db.scalars(
             select(DramaCanvasNode).where(
@@ -177,19 +244,24 @@ async def load_upstream_snapshots(
         ):
             results_by_id[row.id] = row
 
-    # 仅采纳属于本作品、未删除、ready 的短剧图片原件
+    # 仅采纳属于本作品、未删除、ready 的短剧图片/音频原件
     owner_user_id = await db.scalar(select(Project.user_id).where(Project.id == series.project_id))
-    candidate_media = {
+    candidate_images = {
         row.media_object_id
         for row in results_by_id.values()
         if row.kind == "image" and row.media_object_id
     }
+    candidate_audios = {
+        row.media_object_id
+        for row in results_by_id.values()
+        if row.kind == "audio" and row.media_object_id
+    }
     valid_media: set[str] = set()
-    if candidate_media:
-        valid_media = set(
+    if candidate_images:
+        valid_media |= set(
             await db.scalars(
                 select(MediaObject.id).where(
-                    MediaObject.id.in_(candidate_media),
+                    MediaObject.id.in_(candidate_images),
                     MediaObject.project_id == series.project_id,
                     MediaObject.owner_user_id == owner_user_id,
                     MediaObject.scope == "project",
@@ -201,9 +273,27 @@ async def load_upstream_snapshots(
                 )
             )
         )
+    valid_audio: set[str] = set()
+    if candidate_audios:
+        valid_audio |= set(
+            await db.scalars(
+                select(MediaObject.id).where(
+                    MediaObject.id.in_(candidate_audios),
+                    MediaObject.project_id == series.project_id,
+                    MediaObject.owner_user_id == owner_user_id,
+                    MediaObject.scope == "project",
+                    MediaObject.plugin_id == "drama",
+                    MediaObject.kind == "audio",
+                    MediaObject.parent_id.is_(None),
+                    MediaObject.status == "ready",
+                    MediaObject.deleted_at.is_(None),
+                )
+            )
+        )
 
     snapshots: list[UpstreamNodeSnapshot] = []
     for up in up_nodes:
+        edge_role = role_by_source.get(up.id, "default")
         if up.ref_type is not None:
             ref = refs.get(up.id)
             snapshots.append(
@@ -212,6 +302,7 @@ async def load_upstream_snapshots(
                     node_type=up.type,
                     x=up.x,
                     y=up.y,
+                    edge_role=edge_role,
                     ref_type=up.ref_type,
                     ref_deleted=True if ref is None else ref.deleted,
                     ref_title="" if ref is None else ref.title,
@@ -222,27 +313,51 @@ async def load_upstream_snapshots(
             continue
 
         cur = results_by_id.get(up.current_result_id) if up.current_result_id is not None else None
-        if up.type == "text":
+        if up.type in ("text", "script"):
             effective_text = (cur.text if cur is not None and cur.text.strip() else up.text) or ""
             snapshots.append(
                 UpstreamNodeSnapshot(
-                    node_id=up.id, node_type="text", x=up.x, y=up.y, text=effective_text
+                    node_id=up.id,
+                    node_type=up.type,
+                    x=up.x,
+                    y=up.y,
+                    edge_role=edge_role,
+                    text=effective_text,
                 )
             )
         elif up.type == "image":
             media_id = cur.media_object_id if cur is not None and cur.media_object_id in valid_media else None
             snapshots.append(
                 UpstreamNodeSnapshot(
-                    node_id=up.id, node_type="image", x=up.x, y=up.y, media_object_id=media_id
+                    node_id=up.id,
+                    node_type="image",
+                    x=up.x,
+                    y=up.y,
+                    edge_role=edge_role,
+                    media_object_id=media_id,
+                )
+            )
+        elif up.type == "audio":
+            media_id = cur.media_object_id if cur is not None and cur.media_object_id in valid_audio else None
+            snapshots.append(
+                UpstreamNodeSnapshot(
+                    node_id=up.id,
+                    node_type="audio",
+                    x=up.x,
+                    y=up.y,
+                    edge_role=edge_role,
+                    media_object_id=media_id,
                 )
             )
         else:
-            snapshots.append(UpstreamNodeSnapshot(node_id=up.id, node_type=up.type, x=up.x, y=up.y))
+            snapshots.append(
+                UpstreamNodeSnapshot(node_id=up.id, node_type=up.type, x=up.x, y=up.y, edge_role=edge_role)
+            )
     return snapshots
 
 
 def max_images_for_config(node_type: str, cfg: AIConfig, *, allow_private: bool) -> int | None:
-    if node_type == "text":
+    if node_type in ("text", "script", "audio"):
         return None
     if node_type == "image":
         return image_model_max_references(cfg.provider, cfg.model)
@@ -266,7 +381,11 @@ async def prepare_node_inputs(
         raise BadRequestError("引用节点只读，不能直接生成")
     snapshots = await load_upstream_snapshots(db, series, canvas, node)
     assembled = assemble_inputs(
-        node.type, node.text, snapshots, max_reference_images=max_reference_images
+        node.type,
+        node.text,
+        snapshots,
+        target_settings=node.settings or {},
+        max_reference_images=max_reference_images,
     )
     if not strict:
         return assembled
@@ -280,8 +399,11 @@ async def prepare_node_inputs(
                 "unready_nodes": assembled.unready_nodes,
             },
         )
-    if node.type == "text" and not assembled.upstream_texts and not assembled.instruction:
-        raise BadRequestError("请先填写文本指令或连入上游文本节点")
+    if node.type in ("text", "script") and not assembled.upstream_texts and not assembled.instruction:
+        label = "脚本" if node.type == "script" else "文本"
+        raise BadRequestError(f"请先填写{label}指令或连入上游文本节点")
+    if node.type == "audio" and not assembled.prompt:
+        raise BadRequestError("音频配音缺少台词文案，请连入文本节点或填写配音台词")
     if node.type in ("image", "video") and not assembled.prompt:
         label = "图片" if node.type == "image" else "视频"
         raise BadRequestError(f"{label}生成缺少提示词，请连入文本节点或填写补充说明")
@@ -309,7 +431,7 @@ async def preview_node_inputs(
                 db,
                 actor_id,
                 series.project_id,
-                node.type,
+                model_type_for_node(node.type),
                 config_id=chosen_id,
                 cipher=ctx.cipher,
                 allow_private=ctx.settings.allow_private_ai_endpoints,
@@ -330,10 +452,14 @@ async def preview_node_inputs(
         "upstream_texts": assembled.upstream_texts,
         "instruction": assembled.instruction,
         "prompt": assembled.prompt,
+        "first_frame_node": assembled.first_frame_node,
+        "last_frame_node": assembled.last_frame_node,
         "image_nodes": assembled.image_nodes,
         "dropped_image_nodes": assembled.dropped_image_nodes,
+        "audio_nodes": assembled.audio_nodes,
         "unready_nodes": assembled.unready_nodes,
         "max_reference_images": assembled.max_reference_images,
+        "input_fingerprint": assembled.input_fingerprint,
     }
 
 
@@ -351,9 +477,15 @@ async def start_run(
     series, canvas, node = await canvas_svc.get_canvas_node(db, actor_id, canvas_id, node_id, write=False)
     if node.ref_type is not None:
         raise BadRequestError("引用节点只读，不能直接生成")
+    node_settings = node.settings or {}
+    count = body.count
+    if count == 1 and node.type == "image" and node_settings.get("candidate_count") in (2, 4):
+        count = int(node_settings["candidate_count"])
+    if count > 1 and node.type != "image":
+        raise BadRequestError("仅图片节点支持多候选并发生成")
     project_id = series.project_id
     await project_access.require_project(db, actor_id, project_id, "ai.use")
-    ai_config_id = body.ai_config_id if body.ai_config_id is not None else (node.settings or {}).get("ai_config_id")
+    ai_config_id = body.ai_config_id if body.ai_config_id is not None else node_settings.get("ai_config_id")
     node_type = node.type
     params = {
         "project_id": project_id,
@@ -363,6 +495,7 @@ async def start_run(
         "node_type": node_type,
         "ai_config_id": ai_config_id,
         "expected_config_instance_key": body.expected_config_instance_key,
+        "count": count,
     }
     await db.rollback()
     ctx = engine.ctx
@@ -370,7 +503,7 @@ async def start_run(
         ctx.sessionmaker,
         actor,
         project_id,
-        node_type,
+        model_type_for_node(node_type),
         config_id=ai_config_id,
         cipher=ctx.cipher,
         allow_private=ctx.settings.allow_private_ai_endpoints,

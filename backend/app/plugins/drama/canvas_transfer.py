@@ -16,6 +16,7 @@ from app.plugins.drama.services.canvas import (
     MAX_CANVASES_PER_SERIES,
     MAX_GROUPS_PER_CANVAS,
     MAX_NODES_PER_CANVAS,
+    MAX_RESULTS_PER_NODE,
     validate_connection,
 )
 from app.services.project_transfer import remap
@@ -53,7 +54,7 @@ def remap_result_params(value: Any, ctx: remap.RemapContext) -> dict[str, Any]:
         return {}
     node_map = ctx.maps.get("drama_canvas_nodes", {})
     cleaned: dict[str, Any] = {}
-    for key in ("prompt", "upstream_texts", "instruction"):
+    for key in ("prompt", "upstream_texts", "instruction", "shots", "input_fingerprint"):
         if key in value:
             cleaned[key] = value[key]
     if isinstance(value.get("text_node_ids"), list):
@@ -77,6 +78,7 @@ CANVAS_TRANSFER_RULES = (
         cm.DramaCanvas,
         lambda pid: cm.DramaCanvas.series_id.in_(_series(pid)),
         fk={"series_id": "drama_series"},
+        exclude=("timeline",),
         json_plain=("viewport",),
     ),
     TableRule(
@@ -109,7 +111,7 @@ CANVAS_TRANSFER_RULES = (
         cm.DramaCanvasResult,
         lambda pid: (
             cm.DramaCanvasResult.node_id.in_(_nodes(pid))
-            & (cm.DramaCanvasResult.kind == "text")
+            & cm.DramaCanvasResult.kind.in_(("text", "script"))
             & (cm.DramaCanvasResult.status == "ready")
         ),
         fk={"node_id": "drama_canvas_nodes"},
@@ -132,9 +134,12 @@ async def canvas_backup_state(db: AsyncSession, pid: int) -> tuple:
 async def canvas_has_media_results(db: AsyncSession, pid: int) -> bool:
     exists_q = select(cm.DramaCanvasResult.id).where(
         cm.DramaCanvasResult.node_id.in_(_nodes(pid)),
-        cm.DramaCanvasResult.kind.in_(("image", "video")),
+        cm.DramaCanvasResult.kind.in_(("image", "video", "audio")),
     )
-    return bool(await db.scalar(select(exists_q.exists())))
+    if await db.scalar(select(exists_q.exists())):
+        return True
+    export_q = select(cm.DramaCanvasExport.id).where(cm.DramaCanvasExport.canvas_id.in_(_canvases(pid)))
+    return bool(await db.scalar(select(export_q.exists())))
 
 
 @dataclass
@@ -252,28 +257,40 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
         node_canvas[nid] = cid
         nodes_by_canvas.setdefault(cid, {})[nid] = _BackupNode(ntype, ref_type)
 
-    # 连线校验（同画布、禁自连、禁重边、类型规则、禁环）
+    # 连线校验（同画布、禁自连、禁重边、类型与角色规则、禁环）
     edges_by_canvas: dict[int, set[tuple[str, str]]] = {}
+    edge_roles_by_canvas: dict[int, dict[tuple[str, str], str]] = {}
     for row in edges:
         cid, src, dst = row["canvas_id"], row["source_id"], row["target_id"]
+        role = row.get("role") or "default"
+        if role not in cm.CANVAS_EDGE_ROLES:
+            raise BadRequestError("短剧画布连线角色不合法")
         if node_canvas.get(src) != cid or node_canvas.get(dst) != cid:
             raise BadRequestError("短剧画布连线跨画布或引用了不存在的节点")
         canvas_edges = edges_by_canvas.setdefault(cid, set())
-        err = validate_connection(nodes_by_canvas.get(cid, {}), canvas_edges, src, dst)
+        canvas_roles = edge_roles_by_canvas.setdefault(cid, {})
+        err = validate_connection(
+            nodes_by_canvas.get(cid, {}), canvas_edges, src, dst, role=role, edge_roles=canvas_roles
+        )
         if err is not None:
             raise BadRequestError(f"短剧画布连线非法：{err}")
         canvas_edges.add((src, dst))
+        canvas_roles[(src, dst)] = role
 
-    # 结果表只允许文本就绪结果，每节点最多 10 条
+    # 结果表只允许文本/脚本就绪结果，每节点最多 MAX_RESULTS_PER_NODE 条
     per_node_results = Counter()
     for row in results:
         nid = row["node_id"]
         cid = node_canvas.get(nid)
         node_info = nodes_by_canvas.get(cid, {}).get(nid) if cid is not None else None
-        if node_info is None or node_info.type != "text" or node_info.ref_type is not None:
-            raise BadRequestError("短剧画布备份仅支持普通文本节点的结果")
-        if row.get("kind") != "text" or row.get("status") != "ready" or row.get("source", "generated") != "generated":
-            raise BadRequestError("短剧画布备份结果仅包含已完成的文本生成结果")
+        if node_info is None or node_info.type not in ("text", "script") or node_info.ref_type is not None:
+            raise BadRequestError("短剧画布备份仅支持普通文本或脚本节点的结果")
+        if (
+            row.get("kind") != node_info.type
+            or row.get("status") != "ready"
+            or row.get("source", "generated") != "generated"
+        ):
+            raise BadRequestError("短剧画布备份结果仅包含已完成的文本或脚本生成结果")
         per_node_results[nid] += 1
-        if per_node_results[nid] > 10:
-            raise BadRequestError("短剧画布单节点结果数量超过上限 10")
+        if per_node_results[nid] > MAX_RESULTS_PER_NODE:
+            raise BadRequestError(f"短剧画布单节点结果数量超过上限 {MAX_RESULTS_PER_NODE}")

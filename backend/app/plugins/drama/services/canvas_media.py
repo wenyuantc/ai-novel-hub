@@ -1,11 +1,12 @@
 """画布节点的媒体上传、复制节点（含独立媒体副本）与存回流水线（资产图 / 分镜视频）。"""
 
 import asyncio
+from contextlib import aclosing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.images import MAX_COVER_BYTES, validate_image
@@ -14,10 +15,12 @@ from app.media import cleanup, ffmpeg, mp4, service
 from app.models import Project
 from app.models.media import MediaObject
 from app.plugins import state as plugin_state
-from app.plugins.drama.canvas_models import DramaCanvasNode, DramaCanvasResult
+from app.plugins.drama.canvas_models import DramaCanvasEdge, DramaCanvasNode, DramaCanvasResult
 from app.plugins.drama.canvas_schemas import (
     CanvasDetailOut,
     CanvasDuplicateRequest,
+    CanvasExtractFrameOut,
+    CanvasExtractFrameRequest,
     CanvasPromoteOut,
     CanvasPromoteRequest,
     CanvasResultOut,
@@ -32,10 +35,12 @@ from app.plugins.drama.models import (
     DramaShot,
 )
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import images, videos
+from app.plugins.drama.services import canvas_refs, images, videos
 from app.plugins.drama.video_models import DramaShotVideo
 
 MAX_VIDEO_UPLOAD_BYTES = 200 * 1024 * 1024
+MAX_AUDIO_UPLOAD_BYTES = 50 * 1024 * 1024
+ALLOWED_AUDIO_UPLOAD_MIMES = frozenset({"audio/wav", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/webm"})
 
 
 async def _ensure_result_capacity(db: AsyncSession, node_id: str) -> None:
@@ -55,8 +60,8 @@ async def upload_node_media(
     series, canvas, node = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
     if node.ref_type is not None:
         raise BadRequestError("引用节点只读，不能上传文件")
-    if node.type not in ("image", "video"):
-        raise BadRequestError("仅图片和视频节点支持上传文件")
+    if node.type not in ("image", "video", "audio"):
+        raise BadRequestError("仅图片、视频和音频节点支持上传文件")
     await canvas_svc.require_nodes_idle(db, series.project_id, [node.id])
     await _ensure_result_capacity(db, node.id)
 
@@ -119,6 +124,90 @@ async def upload_node_media(
             await db.rollback()
             await _cleanup_unlinked_objects(db, series.project_id, owner_user_id, [object_id])
             raise
+
+    if node.type == "audio":
+        audio_object_id = str(uuid4())
+        with TemporaryDirectory(prefix="ainovel-canvas-audio-") as directory:
+            audio_path = Path(directory) / "upload.bin"
+            total = 0
+            head = bytearray()
+            with audio_path.open("wb") as handle:
+                while chunk := await file.read(256 * 1024):
+                    total += len(chunk)
+                    if total > MAX_AUDIO_UPLOAD_BYTES:
+                        raise BadRequestError("音频文件过大，上限为 50MB", extra={"code": "media_too_large"})
+                    if len(head) < 256:
+                        head.extend(chunk[: 256 - len(head)])
+                    await asyncio.to_thread(handle.write, chunk)
+            if total == 0:
+                raise BadRequestError("上传的音频文件为空")
+            detected = service._sniff(bytes(head))  # noqa: SLF001
+            if detected == "video/webm":
+                detected = "audio/webm"
+            if detected not in ALLOWED_AUDIO_UPLOAD_MIMES:
+                raise BadRequestError(
+                    "音频格式无效，仅支持 MP3、WAV、M4A、OGG 或 WebM",
+                    extra={"code": "media_type_invalid"},
+                )
+            try:
+                duration_ms = await ffmpeg.probe_audio_duration(audio_path, settings=settings)
+            except AppError:
+                if detected == "audio/wav":
+                    with audio_path.open("rb") as handle:
+                        duration_ms = await asyncio.to_thread(service._wav_duration, handle)  # noqa: SLF001
+                    if not duration_ms or duration_ms <= 0:
+                        raise BadRequestError("无法识别音频时长，请上传有效的音频文件") from None
+                else:
+                    raise
+            try:
+                waveform = await ffmpeg.extract_audio_waveform(audio_path, bars=32, settings=settings)
+            except AppError:
+                waveform = [0.25] * 32
+
+            async def audio_chunks():
+                with audio_path.open("rb") as handle:
+                    while part := await asyncio.to_thread(handle.read, 256 * 1024):
+                        yield part
+
+            try:
+                await service.store(
+                    db,
+                    owner_id=owner_user_id,
+                    scope="project",
+                    project_id=series.project_id,
+                    plugin_id="drama",
+                    kind="audio",
+                    mime=detected,
+                    source=audio_chunks(),
+                    max_bytes=MAX_AUDIO_UPLOAD_BYTES,
+                    origin="upload",
+                    object_id=audio_object_id,
+                    duration_ms=duration_ms,
+                    write_guard=guard,
+                )
+                await guard(db)
+                cur_node = await db.get(DramaCanvasNode, node_id, populate_existing=True)
+                row = DramaCanvasResult(
+                    node_id=cur_node.id,
+                    kind="audio",
+                    media_object_id=audio_object_id,
+                    duration_ms=duration_ms,
+                    status="ready",
+                    source="uploaded",
+                    params={"filename": (file.filename or "")[:200], "waveform": waveform},
+                )
+                db.add(row)
+                await db.flush()
+                cur_node.current_result_id = row.id
+                await db.flush()
+                await db.refresh(row)
+                out = CanvasResultOut.model_validate(row)
+                await db.commit()
+                return out
+            except BaseException:
+                await db.rollback()
+                await _cleanup_unlinked_objects(db, series.project_id, owner_user_id, [audio_object_id])
+                raise
 
     # 视频节点上传（上限 200MB）
     video_object_id = str(uuid4())
@@ -264,8 +353,8 @@ async def promote_result(
     series, _, node = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
     if node.ref_type is not None:
         raise BadRequestError("引用节点不支持存回流水线")
-    if node.type == "text":
-        raise BadRequestError("文本节点不支持存回素材库或分镜")
+    if node.type not in ("image", "video"):
+        raise BadRequestError("仅图片或视频节点支持存回素材库或分镜")
     if node.type == "image" and body.target_type not in ("look", "scene", "prop"):
         raise BadRequestError("图片节点只能存回造型、场景或道具")
     if node.type == "video" and body.target_type != "shot":
@@ -297,24 +386,36 @@ async def promote_result(
                 plugin_id="drama",
             )
             copied_id = copied.id
-            # copy() 内部已提交，在作品写锁下重验归属、目标与容量后再插入新资产图行（不自动选定！）
+            # copy() 内部已提交，在作品写锁下重验归属、目标与容量后再插入新资产图行
             cur_series, _, _ = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
             await _require_same_series_target(db, cur_series.id, body.target_type, body.target_id)
             await images.ensure_capacity(db, body.target_id, body.target_type)
             prompt = ""
             if isinstance(row.params, dict) and isinstance(row.params.get("prompt"), str):
                 prompt = row.params["prompt"]
+            if body.select:
+                await db.execute(
+                    update(DramaAssetImage)
+                    .where(
+                        DramaAssetImage.owner_type == body.target_type,
+                        DramaAssetImage.owner_id == body.target_id,
+                        DramaAssetImage.is_selected,
+                    )
+                    .values(is_selected=False)
+                )
+                await db.flush()
+            asset_source = row.source if row.source in ("generated", "uploaded") else "generated"
             asset_image = DramaAssetImage(
                 series_id=cur_series.id,
                 owner_type=body.target_type,
                 owner_id=body.target_id,
                 media_object_id=copied.id,
-                source=row.source,
+                source=asset_source,
                 status="ready",
                 prompt=prompt,
                 reference_image_ids=[],
                 error_message="",
-                is_selected=False,
+                is_selected=bool(body.select),
             )
             db.add(asset_image)
             await db.flush()
@@ -323,6 +424,7 @@ async def promote_result(
                 target_id=body.target_id,
                 asset_image_id=asset_image.id,
                 media_object_id=copied.id,
+                is_selected=bool(body.select),
             )
             await db.commit()
             return out
@@ -370,6 +472,13 @@ async def promote_result(
         cur_series, _, _ = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
         await _require_same_series_target(db, cur_series.id, "shot", body.target_id)
         await videos.require_capacity(db, body.target_id)
+        if body.select:
+            await db.execute(
+                update(DramaShotVideo)
+                .where(DramaShotVideo.shot_id == body.target_id, DramaShotVideo.is_selected)
+                .values(is_selected=False)
+            )
+            await db.flush()
         version = DramaShotVideo(
             shot_id=body.target_id,
             status="ready",
@@ -384,7 +493,7 @@ async def promote_result(
                 "prompt": row.params.get("prompt", "") if isinstance(row.params, dict) else "",
             },
             error_message="",
-            is_selected=False,
+            is_selected=bool(body.select),
         )
         db.add(version)
         await db.flush()
@@ -394,6 +503,7 @@ async def promote_result(
             shot_video_id=version.id,
             media_object_id=copied_video.id,
             poster_object_id=copied_poster_id,
+            is_selected=bool(body.select),
         )
         await db.commit()
         return out
@@ -457,7 +567,7 @@ async def duplicate_node(
     copied_poster_id: str | None = None
 
     try:
-        if cur_result is not None and cur_result.kind in ("image", "video") and cur_result.media_object_id:
+        if cur_result is not None and cur_result.kind in ("image", "video", "audio") and cur_result.media_object_id:
             src_media = await videos.require_object(
                 db, series.project_id, cur_result.media_object_id, cur_result.kind
             )
@@ -511,7 +621,7 @@ async def duplicate_node(
             cloned_res = DramaCanvasResult(
                 node_id=clone.id,
                 kind=cur_result.kind,
-                text=cur_result.text if cur_result.kind == "text" else "",
+                text=cur_result.text if cur_result.kind in ("text", "script") else "",
                 media_object_id=copied_media_id,
                 poster_object_id=copied_poster_id,
                 duration_ms=cur_result.duration_ms,
@@ -533,3 +643,187 @@ async def duplicate_node(
         if copied_ids:
             await _cleanup_unlinked_objects(db, series.project_id, owner_user_id, copied_ids)
         raise
+
+
+def _build_continuation_prompt(prev_prompt: str) -> str:
+    cleaned = prev_prompt.strip()
+    if not cleaned:
+        return "承接上一镜头尾帧画面，自然推进后续 3 秒的人物动作、神态变化与连贯运镜"
+    snippet = cleaned[:1800]
+    return (
+        "【承接上镜尾帧续拍（+3秒剧情推演）】保持首帧画面中的人物外貌、服装与场景光影完全一致，"
+        f"自然延续动作与镜头推进。\n上镜参考：{snippet}"
+    )
+
+
+async def extract_video_frame(
+    db: AsyncSession,
+    actor: int,
+    canvas_id: int,
+    node_id: str,
+    body: CanvasExtractFrameRequest,
+    *,
+    settings,
+) -> CanvasExtractFrameOut:
+    """从就绪视频节点抽取尾帧/首帧/指定时刻帧，生成图片节点并可选自动连接至下一镜头视频节点。"""
+    series, canvas, src = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
+    if src.type != "video":
+        raise BadRequestError("仅视频节点支持抽帧续拍")
+    needed = 2 if body.spawn_next_video else 1
+    node_count = await db.scalar(
+        select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
+    )
+    if (node_count or 0) + needed > canvas_svc.MAX_NODES_PER_CANVAS:
+        raise BadRequestError(
+            f"单块画布最多包含 {canvas_svc.MAX_NODES_PER_CANVAS} 个节点", extra={"code": "canvas_node_limit"}
+        )
+
+    video_object_id: str | None = None
+    prev_prompt = src.text or ""
+    if src.ref_type == "shot":
+        refs = await canvas_refs.resolve_nodes(db, series, [src])
+        ref = refs.get(src.id)
+        if ref is None or ref.deleted or not ref.media_object_id:
+            raise BadRequestError("该分镜引用尚无可用视频，无法抽帧")
+        video_object_id = ref.media_object_id
+        prev_prompt = ref.prompt or prev_prompt
+    else:
+        if src.current_result_id is None:
+            raise BadRequestError("该视频节点尚无已完成的视频结果")
+        res = await db.get(DramaCanvasResult, src.current_result_id, populate_existing=True)
+        if res is None or res.node_id != src.id or res.status != "ready" or not res.media_object_id:
+            raise BadRequestError("该视频节点尚无已完成的视频结果")
+        video_object_id = res.media_object_id
+        if isinstance(res.params, dict) and isinstance(res.params.get("prompt"), str) and res.params["prompt"].strip():
+            prev_prompt = res.params["prompt"]
+
+    owner_user_id = await db.scalar(select(Project.user_id).where(Project.id == series.project_id))
+    src_video_obj = await videos.require_object(db, series.project_id, video_object_id, "video")
+    frame_object_id = str(uuid4())
+
+    with TemporaryDirectory(prefix="ainovel-canvas-frame-") as directory:
+        video_path = Path(directory) / "source.mp4"
+        frame_path = Path(directory) / "frame.jpg"
+        with video_path.open("wb") as handle:
+            async with aclosing(await service.open_range(db, src_video_obj)) as chunks:
+                async for chunk in chunks:
+                    await asyncio.to_thread(handle.write, chunk)
+        at_seconds = await ffmpeg.extract_frame(
+            video_path, frame_path, position=body.position, settings=settings
+        )
+        if not frame_path.exists() or frame_path.stat().st_size == 0:
+            raise BadRequestError("抽帧失败，请检查视频文件是否完整")
+
+        async def frame_chunks():
+            with frame_path.open("rb") as handle:
+                while part := await asyncio.to_thread(handle.read, 256 * 1024):
+                    yield part
+
+        async def guard(session: AsyncSession) -> None:
+            await plugin_state.require_enabled(session, "drama")
+            await canvas_svc.get_canvas_node(session, actor, canvas_id, node_id, write=True)
+
+        try:
+            await service.store(
+                db,
+                owner_id=owner_user_id,
+                scope="project",
+                project_id=series.project_id,
+                plugin_id="drama",
+                kind="image",
+                mime="image/jpeg",
+                source=frame_chunks(),
+                max_bytes=MAX_COVER_BYTES,
+                origin="generated",
+                object_id=frame_object_id,
+                write_guard=guard,
+            )
+            series, canvas, src = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
+            node_count = await db.scalar(
+                select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
+            )
+            if (node_count or 0) + needed > canvas_svc.MAX_NODES_PER_CANVAS:
+                raise BadRequestError(
+                    f"单块画布最多包含 {canvas_svc.MAX_NODES_PER_CANVAS} 个节点",
+                    extra={"code": "canvas_node_limit"},
+                )
+
+            label_pos = (
+                "尾帧" if body.position == "last" else ("首帧" if body.position == "first" else f"{at_seconds:.1f}s帧")
+            )
+            img_node_id = str(uuid4())
+            img_node = DramaCanvasNode(
+                id=img_node_id,
+                canvas_id=canvas.id,
+                group_id=src.group_id,
+                type="image",
+                x=src.x + (src.width or 280.0) + 70.0,
+                y=src.y,
+                text=f"抽取自上镜{label_pos}",
+                settings={},
+            )
+            db.add(img_node)
+            await db.flush()
+            img_result = DramaCanvasResult(
+                node_id=img_node_id,
+                kind="image",
+                media_object_id=frame_object_id,
+                status="ready",
+                source="extracted",
+                params={
+                    "from_video_node_id": src.id,
+                    "from_video_object_id": video_object_id,
+                    "position": body.position,
+                    "at_seconds": round(at_seconds, 3),
+                },
+            )
+            db.add(img_result)
+            await db.flush()
+            img_node.current_result_id = img_result.id
+
+            video_node_id: str | None = None
+            predicted_prompt = _build_continuation_prompt(prev_prompt) if body.predict_next_prompt else ""
+            if body.spawn_next_video:
+                video_node_id = str(uuid4())
+                inherited = {
+                    k: v
+                    for k, v in (src.settings or {}).items()
+                    if k in ("aspect_ratio", "duration_seconds", "resolution", "ai_config_id", "generate_audio")
+                }
+                vid_node = DramaCanvasNode(
+                    id=video_node_id,
+                    canvas_id=canvas.id,
+                    group_id=src.group_id,
+                    type="video",
+                    x=img_node.x + 340.0,
+                    y=src.y,
+                    text=predicted_prompt,
+                    settings=inherited,
+                )
+                db.add(vid_node)
+                await db.flush()
+                db.add(
+                    DramaCanvasEdge(
+                        canvas_id=canvas.id,
+                        source_id=img_node_id,
+                        target_id=video_node_id,
+                        role="first_frame",
+                    )
+                )
+
+            canvas.revision += 1
+            await db.flush()
+            await db.refresh(canvas)
+            detail = await canvas_svc.build_canvas_detail(db, series, canvas)
+            await db.commit()
+            return CanvasExtractFrameOut(
+                image_node_id=img_node_id,
+                video_node_id=video_node_id,
+                media_object_id=frame_object_id,
+                predicted_prompt=predicted_prompt,
+                canvas=detail,
+            )
+        except BaseException:
+            await db.rollback()
+            await _cleanup_unlinked_objects(db, series.project_id, owner_user_id, [frame_object_id])
+            raise

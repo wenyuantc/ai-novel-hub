@@ -175,7 +175,7 @@ async def test_canvas_ops_all_types_rollback_and_conflict(app, client, system_ad
     t_node = next(n for n in d2["nodes"] if n["id"] == n_text)
     assert t_node["x"] == 50 and t_node["text"] == "改后提示"
     assert t_node["current_result"]["id"] == r1_id and t_node["current_result"]["text"] == "扩写版A"
-    assert d2["edges"] == [{"source_id": n_text, "target_id": n_img}]
+    assert d2["edges"] == [{"source_id": n_text, "target_id": n_img, "role": "default"}]
 
     # 5. 删除节点带走连线与结果
     del_node = await client.post(

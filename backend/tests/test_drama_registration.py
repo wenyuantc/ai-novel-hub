@@ -9,12 +9,16 @@ def test_drama_registers_text_image_video_and_merge_tasks():
     kinds = {kind for handler in manifest.task_handlers for kind in handler.kinds}
     assert kinds == {
         "drama.rewrite", "drama.extract", "drama.storyboard", "drama.prompts", "drama.image", "drama.video",
-        "drama.merge", "drama.canvas",
+        "drama.merge", "drama.canvas", "drama.canvas_export",
     }
     assert all(registry.plugin_of_kind(kind) == "drama" for kind in kinds)
     assert registry.handler("drama.video").admission_model_type == "video"
     assert registry.handler("drama.merge").non_ai_admission is True
-    assert {"drama_asset_images", "drama_shot_videos", "drama_exports"} <= manifest.not_exported.keys()
+    assert registry.handler("drama.canvas_export").non_ai_admission is True
+    assert {
+        "drama_asset_images", "drama_shot_videos", "drama_exports", "drama_canvas_exports",
+    } <= manifest.not_exported.keys()
+    assert len(manifest.agent_tools) == 7
 
 
 async def test_drama_switch_preserves_series(client, system_admin):
