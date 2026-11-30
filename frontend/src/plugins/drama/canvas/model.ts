@@ -11,6 +11,8 @@ import type {
   CanvasRef,
   CanvasReplayResult,
   CanvasSources,
+  CanvasTimelineClip,
+  EdgeRole,
   NodeType,
   RefType,
 } from './types'
@@ -18,14 +20,15 @@ import type {
 export const MAX_CANVASES_PER_SERIES = 10
 export const MAX_NODES_PER_CANVAS = 300
 export const MAX_GROUPS_PER_CANVAS = 50
-export const MAX_RESULTS_PER_NODE = 10
+export const MAX_RESULTS_PER_NODE = 24
 
 export type MinimalNode = Pick<CanvasNode, 'id' | 'type' | 'ref_type'>
 
-export function outputKind(node: Pick<MinimalNode, 'type' | 'ref_type'>): 'text' | 'image' | null {
+export function outputKind(node: Pick<MinimalNode, 'type' | 'ref_type'>): 'text' | 'image' | 'audio' | null {
   if (node.ref_type === 'shot') return 'text'
-  if (node.type === 'text') return 'text'
+  if (node.type === 'text' || node.type === 'script') return 'text'
   if (node.type === 'image') return 'image'
+  if (node.type === 'audio') return 'audio'
   return null
 }
 
@@ -37,12 +40,58 @@ export function edgeKey(sourceId: string, targetId: string): string {
   return `${sourceId}->${targetId}`
 }
 
+export function edgeRoleLabel(role?: EdgeRole | null): string {
+  if (role === 'first_frame') return '首帧'
+  if (role === 'last_frame') return '尾帧'
+  if (role === 'reference') return '参考图'
+  if (role === 'audio') return '音轨'
+  return '默认'
+}
+
+/** 校验边角色是否符合两端节点类型及单目标首尾帧唯一性约束。 */
+export function validateEdgeRole(
+  source: MinimalNode,
+  target: MinimalNode,
+  role: EdgeRole,
+  edges: readonly CanvasEdge[],
+  excludePair?: { sourceId: string; targetId: string },
+): { ok: true } | { ok: false; reason: string } {
+  const kind = outputKind(source)
+  if (role === 'first_frame' || role === 'last_frame') {
+    if (kind !== 'image' || target.type !== 'video') {
+      return { ok: false, reason: '首帧/尾帧角色仅可用于图片指向视频节点的连线' }
+    }
+    const conflict = edges.some(
+      (e) =>
+        e.target_id === target.id &&
+        (e.role ?? 'default') === role &&
+        !(excludePair && e.source_id === excludePair.sourceId && e.target_id === excludePair.targetId),
+    )
+    if (conflict) {
+      return {
+        ok: false,
+        reason: role === 'first_frame' ? '该视频节点已存在首帧连线' : '该视频节点已存在尾帧连线',
+      }
+    }
+  } else if (role === 'reference') {
+    if (kind !== 'image' || (target.type !== 'image' && target.type !== 'video')) {
+      return { ok: false, reason: '参考图角色仅可用于图片指向图片或视频节点的连线' }
+    }
+  } else if (role === 'audio') {
+    if (kind !== 'audio' || target.type !== 'video') {
+      return { ok: false, reason: '参考音轨角色仅可用于音频指向视频节点的连线' }
+    }
+  }
+  return { ok: true }
+}
+
 /** 校验在当前图上新增 sourceId -> targetId 是否合法，与后端 canvas.validate_connection 保持一致。 */
 export function validateConnection(
   nodes: readonly MinimalNode[],
   edges: readonly CanvasEdge[],
   sourceId: string,
   targetId: string,
+  role: EdgeRole = 'default',
 ): { ok: true } | { ok: false; reason: string } {
   const byId = new Map<string, MinimalNode>()
   for (const n of nodes) byId.set(n.id, n)
@@ -56,9 +105,14 @@ export function validateConnection(
   }
   const kind = outputKind(source)
   if (kind === null) return { ok: false, reason: '普通视频节点不能连出到其他节点' }
-  if (kind === 'image' && target.type === 'text') {
-    return { ok: false, reason: '图片节点不能连入文本节点' }
+  if (kind === 'image' && (target.type === 'text' || target.type === 'script' || target.type === 'audio')) {
+    return { ok: false, reason: '图片节点不能连入文本、剧本或音频节点' }
   }
+  if (kind === 'audio' && target.type !== 'video') {
+    return { ok: false, reason: '音频节点仅能连入视频节点作为参考音轨' }
+  }
+  const roleCheck = validateEdgeRole(source, target, role, edges)
+  if (!roleCheck.ok) return roleCheck
   // 成环检查：若 target 可达 source，则增加 source -> target 将成环
   const adj = new Map<string, string[]>()
   for (const e of edges) {
@@ -86,6 +140,8 @@ export function validateConnection(
 export function nodeTypeLabel(type: NodeType): string {
   if (type === 'text') return '文本'
   if (type === 'image') return '图片'
+  if (type === 'script') return '剧本分镜'
+  if (type === 'audio') return '音频'
   return '视频'
 }
 
@@ -133,10 +189,14 @@ export function opSummary(op: CanvasOp, nodeMap?: ReadonlyMap<string, CanvasNode
       return `删除 ${nameOf(op.id)}`
     case 'add_edge':
       return `连线 ${nameOf(op.source_id)} → ${nameOf(op.target_id)}`
+    case 'update_edge':
+      return `设置连线角色为「${edgeRoleLabel(op.role)}」`
     case 'delete_edge':
       return `断开 ${nameOf(op.source_id)} → ${nameOf(op.target_id)}`
     case 'set_viewport':
       return '调整画布视角'
+    case 'set_timeline':
+      return '更新成片时间轴'
     case 'set_current_result':
       return `${nameOf(op.node_id)}：切换展示结果`
   }
@@ -212,15 +272,22 @@ export function cloneCanvas(canvas: CanvasDetail): CanvasDetail {
   return {
     ...canvas,
     viewport: { ...canvas.viewport },
+    timeline: canvas.timeline
+      ? {
+          clips: (canvas.timeline.clips ?? []).map((c) => ({ ...c })),
+          audio_tracks: (canvas.timeline.audio_tracks ?? []).map((a) => ({ ...a })),
+        }
+      : { clips: [], audio_tracks: [] },
     groups: (canvas.groups ?? []).map((group) => ({ ...group })),
     nodes: canvas.nodes.map((node) => ({
       ...node,
       settings: { ...node.settings },
       current_result: node.current_result ? { ...node.current_result, params: { ...node.current_result.params } } : null,
       latest_result: node.latest_result ? { ...node.latest_result, params: { ...node.latest_result.params } } : null,
+      batch_results: (node.batch_results ?? []).map((r) => ({ ...r, params: { ...r.params } })),
       reference: node.reference ? { ...node.reference } : null,
     })),
-    edges: canvas.edges.map((edge) => ({ ...edge })),
+    edges: canvas.edges.map((edge) => ({ ...edge, role: edge.role ?? 'default' })),
   }
 }
 
@@ -339,8 +406,21 @@ export function applyOpLocally(
       }
       return {
         ...canvas,
-        edges: [...canvas.edges, { source_id: op.source_id, target_id: op.target_id }],
+        edges: [
+          ...canvas.edges,
+          { source_id: op.source_id, target_id: op.target_id, role: op.role ?? 'default' },
+        ],
       }
+    }
+    case 'update_edge': {
+      let changed = false
+      const edges = canvas.edges.map((e) => {
+        if (e.source_id !== op.source_id || e.target_id !== op.target_id) return e
+        if ((e.role ?? 'default') === op.role) return e
+        changed = true
+        return { ...e, role: op.role }
+      })
+      return changed ? { ...canvas, edges } : canvas
     }
     case 'delete_edge': {
       return {
@@ -354,17 +434,29 @@ export function applyOpLocally(
         viewport: { x: op.x, y: op.y, zoom: op.zoom },
       }
     }
+    case 'set_timeline': {
+      return {
+        ...canvas,
+        timeline: {
+          clips: (op.timeline.clips ?? []).map((c) => ({ ...c })),
+          audio_tracks: (op.timeline.audio_tracks ?? []).map((a) => ({ ...a })),
+        },
+      }
+    }
     case 'set_current_result': {
       const nodes = canvas.nodes.map((node) => {
         if (node.id !== op.node_id) return node
+        const fromBatch =
+          op.result_id === null ? null : (node.batch_results ?? []).find((r) => r.id === op.result_id) ?? null
         const current =
           op.result_id === null
             ? null
-            : node.current_result?.id === op.result_id
-              ? node.current_result
-              : node.latest_result?.id === op.result_id
-                ? node.latest_result
-                : node.current_result
+            : fromBatch ??
+              (node.current_result?.id === op.result_id
+                ? node.current_result
+                : node.latest_result?.id === op.result_id
+                  ? node.latest_result
+                  : node.current_result)
         return { ...node, current_result_id: op.result_id, current_result: current }
       })
       return { ...canvas, nodes }
@@ -394,6 +486,12 @@ export function coalesceOps(existing: readonly CanvasOp[], incoming: CanvasOp): 
 
   if (incoming.op === 'set_viewport') {
     const filtered: CanvasOp[] = next.filter((item) => item.op !== 'set_viewport')
+    filtered.push({ ...incoming })
+    return filtered
+  }
+
+  if (incoming.op === 'set_timeline') {
+    const filtered: CanvasOp[] = next.filter((item) => item.op !== 'set_timeline')
     filtered.push({ ...incoming })
     return filtered
   }
@@ -495,7 +593,7 @@ export function coalesceOps(existing: readonly CanvasOp[], incoming: CanvasOp): 
       if ((item.op === 'add_node' || item.op === 'update_node') && item.id === incoming.id) return false
       if (item.op === 'set_current_result' && item.node_id === incoming.id) return false
       if (
-        (item.op === 'add_edge' || item.op === 'delete_edge') &&
+        (item.op === 'add_edge' || item.op === 'update_edge' || item.op === 'delete_edge') &&
         (item.source_id === incoming.id || item.target_id === incoming.id)
       ) {
         return false
@@ -513,31 +611,69 @@ export function coalesceOps(existing: readonly CanvasOp[], incoming: CanvasOp): 
     )
     if (delIdx >= 0) {
       next.splice(delIdx, 1)
+      if (incoming.role && incoming.role !== 'default') {
+        next.push({
+          op: 'update_edge',
+          source_id: incoming.source_id,
+          target_id: incoming.target_id,
+          role: incoming.role,
+        })
+      }
       return next
     }
-    const dup = next.some(
+    const dupIdx = next.findIndex(
       (item) =>
         item.op === 'add_edge' && item.source_id === incoming.source_id && item.target_id === incoming.target_id,
     )
-    if (!dup) next.push({ ...incoming })
+    if (dupIdx < 0) next.push({ ...incoming })
+    else if (incoming.role) {
+      const prev = next[dupIdx] as Extract<CanvasOp, { op: 'add_edge' }>
+      next[dupIdx] = { ...prev, role: incoming.role }
+    }
     return next
   }
 
-  if (incoming.op === 'delete_edge') {
+  if (incoming.op === 'update_edge') {
     const addIdx = next.findIndex(
       (item) =>
         item.op === 'add_edge' && item.source_id === incoming.source_id && item.target_id === incoming.target_id,
     )
     if (addIdx >= 0) {
-      next.splice(addIdx, 1)
+      const prev = next[addIdx] as Extract<CanvasOp, { op: 'add_edge' }>
+      next[addIdx] = { ...prev, role: incoming.role }
       return next
     }
-    const dup = next.some(
+    const updIdx = next.findIndex(
+      (item) =>
+        item.op === 'update_edge' && item.source_id === incoming.source_id && item.target_id === incoming.target_id,
+    )
+    if (updIdx >= 0) {
+      next[updIdx] = { ...incoming }
+      return next
+    }
+    next.push({ ...incoming })
+    return next
+  }
+
+  if (incoming.op === 'delete_edge') {
+    const cleaned = next.filter(
+      (item) =>
+        !(item.op === 'update_edge' && item.source_id === incoming.source_id && item.target_id === incoming.target_id),
+    )
+    const addIdx = cleaned.findIndex(
+      (item) =>
+        item.op === 'add_edge' && item.source_id === incoming.source_id && item.target_id === incoming.target_id,
+    )
+    if (addIdx >= 0) {
+      cleaned.splice(addIdx, 1)
+      return cleaned
+    }
+    const dup = cleaned.some(
       (item) =>
         item.op === 'delete_edge' && item.source_id === incoming.source_id && item.target_id === incoming.target_id,
     )
-    if (!dup) next.push({ ...incoming })
-    return next
+    if (!dup) cleaned.push({ ...incoming })
+    return cleaned
   }
 
   if (incoming.op === 'set_current_result') {
@@ -694,7 +830,37 @@ export function replayOpsOnServer(
           redundantCount += 1
           continue
         }
-        const check = validateConnection(working.nodes, working.edges, op.source_id, op.target_id)
+        const check = validateConnection(
+          working.nodes,
+          working.edges,
+          op.source_id,
+          op.target_id,
+          op.role ?? 'default',
+        )
+        if (!check.ok) {
+          droppedOps.push({ op, reason: check.reason, kind: 'dropped' })
+          continue
+        }
+        working = applyOpLocally(working, op, sources)
+        validOps.push(op)
+        break
+      }
+      case 'update_edge': {
+        const edgeExists = working.edges.some((e) => e.source_id === op.source_id && e.target_id === op.target_id)
+        if (!edgeExists) {
+          droppedOps.push({ op, reason: '目标连线已在最新画布中被删除', kind: 'dropped' })
+          continue
+        }
+        const src = working.nodes.find((n) => n.id === op.source_id)
+        const dst = working.nodes.find((n) => n.id === op.target_id)
+        if (!src || !dst) {
+          droppedOps.push({ op, reason: '连线端点节点不存在', kind: 'dropped' })
+          continue
+        }
+        const check = validateEdgeRole(src, dst, op.role, working.edges, {
+          sourceId: op.source_id,
+          targetId: op.target_id,
+        })
         if (!check.ok) {
           droppedOps.push({ op, reason: check.reason, kind: 'dropped' })
           continue
@@ -713,6 +879,11 @@ export function replayOpsOnServer(
         break
       }
       case 'set_viewport': {
+        working = applyOpLocally(working, op, sources)
+        validOps.push(op)
+        break
+      }
+      case 'set_timeline': {
         working = applyOpLocally(working, op, sources)
         validOps.push(op)
         break
@@ -865,14 +1036,40 @@ export function buildForceOverwriteOps(serverCanvas: CanvasDetail, localCanvas: 
     }
   }
 
-  // 5. 补加本地有但服务端没有的边
+  // 5. 补加本地有但服务端没有的边，以及同步已有边的角色变更
+  const serverEdgeByKey = new Map(serverCanvas.edges.map((e) => [edgeKey(e.source_id, e.target_id), e]))
+  // 先降级为非唯一角色，再升级唯一角色，防止同一视频节点首尾帧互换时临时撞车
   for (const lEdge of localCanvas.edges) {
-    if (!serverEdgeKeys.has(edgeKey(lEdge.source_id, lEdge.target_id))) {
-      ops.push({ op: 'add_edge', source_id: lEdge.source_id, target_id: lEdge.target_id })
+    const sEdge = serverEdgeByKey.get(edgeKey(lEdge.source_id, lEdge.target_id))
+    const lRole = lEdge.role ?? 'default'
+    if (sEdge && (sEdge.role ?? 'default') !== lRole && lRole !== 'first_frame' && lRole !== 'last_frame') {
+      ops.push({ op: 'update_edge', source_id: lEdge.source_id, target_id: lEdge.target_id, role: lRole })
+    }
+  }
+  for (const lEdge of localCanvas.edges) {
+    const k = edgeKey(lEdge.source_id, lEdge.target_id)
+    const lRole = lEdge.role ?? 'default'
+    if (!serverEdgeKeys.has(k)) {
+      ops.push({
+        op: 'add_edge',
+        source_id: lEdge.source_id,
+        target_id: lEdge.target_id,
+        ...(lRole !== 'default' ? { role: lRole } : {}),
+      })
+    } else {
+      const sEdge = serverEdgeByKey.get(k)!
+      if ((sEdge.role ?? 'default') !== lRole && (lRole === 'first_frame' || lRole === 'last_frame')) {
+        ops.push({ op: 'update_edge', source_id: lEdge.source_id, target_id: lEdge.target_id, role: lRole })
+      }
     }
   }
 
-  // 6. 视角
+  // 6. 时间轴与视角
+  const st = JSON.stringify(serverCanvas.timeline ?? { clips: [], audio_tracks: [] })
+  const lt = JSON.stringify(localCanvas.timeline ?? { clips: [], audio_tracks: [] })
+  if (st !== lt && localCanvas.timeline) {
+    ops.push({ op: 'set_timeline', timeline: localCanvas.timeline })
+  }
   const sv = serverCanvas.viewport
   const lv = localCanvas.viewport
   if (sv.x !== lv.x || sv.y !== lv.y || sv.zoom !== lv.zoom) {
@@ -889,4 +1086,168 @@ export function createNodeId(): string {
   const hex = (n: number) =>
     Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join('')
   return `${hex(8)}-${hex(4)}-4${hex(3)}-${((Math.floor(Math.random() * 4) + 8).toString(16))}${hex(3)}-${hex(12)}`
+}
+
+const SHOT_SIZE_LABELS: Record<string, string> = {
+  extreme_wide: '大远景',
+  wide: '全景',
+  medium: '中景',
+  close_up: '近景特写',
+  extreme_close_up: '大特写',
+}
+
+/** 纯函数：将 3D 导演机位台参数映射为中文机位摘要。 */
+export function describeCameraRig(
+  yaw: number,
+  pitch: number,
+  shotSize: string,
+  focal: string,
+): string {
+  const yawText =
+    Math.abs(yaw) <= 20
+      ? '正面'
+      : yaw > 20 && yaw <= 65
+        ? '右前 3/4'
+        : yaw > 65 && yaw <= 115
+          ? '右侧 90°'
+          : yaw > 115 && yaw < 160
+            ? '右后过肩'
+            : yaw < -20 && yaw >= -65
+              ? '左前 3/4'
+              : yaw < -65 && yaw >= -115
+                ? '左侧 90°'
+                : yaw < -115 && yaw > -160
+                  ? '左后过肩'
+                  : '背面跟拍'
+  const pitchText = pitch <= -18 ? '低角仰拍' : pitch < 12 ? '平视机位' : pitch < 32 ? '轻度俯拍' : '高空俯拍'
+  const sizeLabel = SHOT_SIZE_LABELS[shotSize] ?? '中景'
+  return `${yawText} (${yaw > 0 ? `+${yaw}` : yaw}°) · ${pitchText} (${pitch > 0 ? `+${pitch}` : pitch}°) · ${sizeLabel} · ${focal}`
+}
+
+/** 读取节点当前可用视频媒体信息（支持普通视频节点与分镜引用节点）。 */
+export function resolveVideoNodeMedia(node: CanvasNode): {
+  mediaObjectId: string
+  posterObjectId: string | null
+  durationMs: number
+  label: string
+} | null {
+  if (node.type !== 'video') return null
+  if (node.ref_type === 'shot') {
+    if (!node.reference || node.reference.deleted || !node.reference.media_object_id) return null
+    return {
+      mediaObjectId: node.reference.media_object_id,
+      posterObjectId: node.reference.poster_object_id,
+      durationMs: node.reference.duration_ms ?? 5000,
+      label: node.reference.title || `分镜 ${node.id.slice(0, 6)}`,
+    }
+  }
+  const cur = node.current_result
+  if (!cur || cur.status !== 'ready' || !cur.media_object_id) return null
+  return {
+    mediaObjectId: cur.media_object_id,
+    posterObjectId: cur.poster_object_id,
+    durationMs: cur.duration_ms ?? 5000,
+    label: node.text.trim().slice(0, 18) || `镜头 ${node.id.slice(0, 6)}`,
+  }
+}
+
+/** 读取节点当前可用音频媒体信息。 */
+export function resolveAudioNodeMedia(node: CanvasNode): {
+  mediaObjectId: string
+  durationMs: number
+  label: string
+} | null {
+  if (node.type !== 'audio' || node.ref_type != null) return null
+  const cur = node.current_result
+  if (!cur || cur.status !== 'ready' || !cur.media_object_id) return null
+  const filename = typeof cur.params?.filename === 'string' && cur.params.filename.trim() ? cur.params.filename.trim() : ''
+  return {
+    mediaObjectId: cur.media_object_id,
+    durationMs: cur.duration_ms ?? 3000,
+    label: node.text.trim().slice(0, 18) || filename || `音频 ${node.id.slice(0, 6)}`,
+  }
+}
+
+/** 按坐标与拓扑顺序收集画布内全部就绪的视频节点，生成时间线片段列表。 */
+export function collectReadyVideoClips(
+  nodes: readonly CanvasNode[],
+  edges: readonly CanvasEdge[],
+): CanvasTimelineClip[] {
+  const readyVideos = nodes.filter((n) => resolveVideoNodeMedia(n) !== null)
+  if (readyVideos.length === 0) return []
+  const rank = new Map<string, number>()
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  const indeg = new Map<string, number>()
+  const nexts = new Map<string, string[]>()
+  for (const n of nodes) {
+    indeg.set(n.id, 0)
+    nexts.set(n.id, [])
+  }
+  for (const e of edges) {
+    if (!byId.has(e.source_id) || !byId.has(e.target_id)) continue
+    nexts.get(e.source_id)!.push(e.target_id)
+    indeg.set(e.target_id, (indeg.get(e.target_id) ?? 0) + 1)
+  }
+  const q: string[] = []
+  for (const [id, deg] of indeg) {
+    if (deg === 0) {
+      rank.set(id, 0)
+      q.push(id)
+    }
+  }
+  let head = 0
+  while (head < q.length) {
+    const cur = q[head++]
+    const curR = rank.get(cur) ?? 0
+    for (const nxt of nexts.get(cur) ?? []) {
+      rank.set(nxt, Math.max(rank.get(nxt) ?? 0, curR + 1))
+      const d = (indeg.get(nxt) ?? 1) - 1
+      indeg.set(nxt, d)
+      if (d === 0) q.push(nxt)
+    }
+  }
+  const ordered = [...readyVideos].sort((a, b) => {
+    const ra = rank.get(a.id) ?? 0
+    const rb = rank.get(b.id) ?? 0
+    if (ra !== rb) return ra - rb
+    if (Math.abs(a.y - b.y) > 40) return a.y - b.y
+    if (a.x !== b.x) return a.x - b.x
+    return a.id.localeCompare(b.id)
+  })
+  return ordered.map((n, idx) => ({
+    id: `clip-${idx + 1}-${n.id.slice(0, 6)}`,
+    node_id: n.id,
+    trim_start_ms: 0,
+    trim_end_ms: null,
+    mute: false,
+    transition: 'cut',
+    transition_ms: 400,
+  }))
+}
+
+/** 计算时间线成片总时长（毫秒），计入单段裁剪与转场叠化时长。 */
+export function computeTimelineDurationMs(
+  timeline: { clips?: readonly CanvasTimelineClip[] } | undefined,
+  nodes: readonly CanvasNode[],
+): number {
+  const clips = timeline?.clips ?? []
+  if (clips.length === 0) return 0
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  let total = 0
+  for (let i = 0; i < clips.length; i++) {
+    const clip = clips[i]
+    const node = byId.get(clip.node_id)
+    const media = node ? resolveVideoNodeMedia(node) : null
+    const rawDur = media?.durationMs ?? 5000
+    const start = Math.max(0, clip.trim_start_ms ?? 0)
+    const end = clip.trim_end_ms != null && clip.trim_end_ms > 0 ? Math.min(rawDur, clip.trim_end_ms) : rawDur
+    const seg = Math.max(100, end - start)
+    if (i > 0 && (clip.transition === 'fade' || clip.transition === 'dissolve')) {
+      const tr = Math.min(clip.transition_ms ?? 400, Math.floor(total * 0.4), Math.floor(seg * 0.4))
+      total = Math.max(100, total + seg - Math.max(0, tr))
+    } else {
+      total += seg
+    }
+  }
+  return total
 }

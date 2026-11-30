@@ -6,6 +6,7 @@ import { currentRequestGeneration, watchRequestGeneration } from '../../api/clie
 import AgentDock from '../../components/agent/AgentDock'
 import MemberPanel from '../../components/collaboration/MemberPanel'
 import ProjectManagementNotice from '../../components/project/ProjectManagementNotice'
+import { PROJECT_AGENT_OPEN_EVENT } from '../../utils/agent'
 import { readAgentPreferences, writeAgentPreferences } from '../../utils/agentPreferences'
 import { startCollaboratorAccessPolling } from '../../utils/visiblePolling'
 import { useIsMobile } from '../../hooks/useIsMobile'
@@ -32,6 +33,14 @@ export default function ProjectLayout() {
   const [dismissedAgentRequest, setDismissedAgentRequest] = useState<string | null>(null)
   const agentOpen = agentPrefs.open || (agentRequested && dismissedAgentRequest !== location.key)
   useEffect(() => writeAgentPreferences(agentPrefs), [agentPrefs])
+  useEffect(() => {
+    if (!canViewAgent) return
+    const handleOpen = () => {
+      setAgentPrefs((prev) => (prev.open ? prev : { ...prev, open: true }))
+    }
+    window.addEventListener(PROJECT_AGENT_OPEN_EVENT, handleOpen)
+    return () => window.removeEventListener(PROJECT_AGENT_OPEN_EVENT, handleOpen)
+  }, [canViewAgent])
   useEffect(() => { if (Number.isFinite(pid)) void load(pid) }, [pid, load])
   // 作者单独关闭作者模型授权等变化不会让本页请求失败；协作者在前台时定期复核权限快照。
   useEffect(() => startCollaboratorAccessPolling(isCollaborator, () => { void useProjectStore.getState().refresh() }, document, window),

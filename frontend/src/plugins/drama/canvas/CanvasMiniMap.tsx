@@ -7,7 +7,7 @@ import { usePalette } from '../../../theme/usePalette'
 import type { CanvasFlowNode } from './nodeContext'
 import type { CanvasGroup, CanvasNode, GroupColor } from './types'
 
-type MiniMapNodeKind = 'group' | 'text' | 'image' | 'ref' | 'video'
+type MiniMapNodeKind = 'group' | 'text' | 'image' | 'ref' | 'video' | 'script' | 'audio'
 
 interface MiniMapNodeMeta {
   kind: MiniMapNodeKind

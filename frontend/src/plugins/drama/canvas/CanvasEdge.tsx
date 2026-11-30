@@ -1,9 +1,17 @@
 import { CloseOutlined } from '@ant-design/icons'
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, type EdgeProps } from '@xyflow/react'
 import { memo, useState } from 'react'
+import { edgeRoleLabel } from './model'
 import type { CanvasFlowEdge } from './nodeContext'
+import type { EdgeRole } from './types'
 
-/** 自定义画布连线：加宽点击/悬浮热区、选中高亮、运行中流动动效，以及中点一键断开按钮。 */
+const IMAGE_TO_VIDEO_ROLES: ReadonlyArray<{ role: EdgeRole; shortLabel: string; title: string }> = [
+  { role: 'first_frame', shortLabel: '首帧', title: '设为视频首帧' },
+  { role: 'last_frame', shortLabel: '尾帧', title: '设为视频尾帧' },
+  { role: 'reference', shortLabel: '参考', title: '设为参考图' },
+]
+
+/** 自定义画布连线：加宽点击/悬浮热区、语义角色标签、选中高亮、运行中流动动效，以及中点快捷切换与断开。 */
 export const DramaCanvasEdge = memo(function DramaCanvasEdge({
   id,
   source,
@@ -32,10 +40,14 @@ export const DramaCanvasEdge = memo(function DramaCanvasEdge({
   const active = Boolean(selected || hovered)
   const canEdit = Boolean(data?.canEdit)
   const targetRunning = Boolean(data?.targetRunning)
+  const role: EdgeRole = data?.role ?? 'default'
+  const canSwitchFrameRole = data?.sourceKind === 'image' && data?.targetType === 'video'
+  const showPersistentBadge = role !== 'default'
+  const showInteractiveBar = canEdit && active
 
   return (
     <g
-      className={`drama-canvas-edge-group${active ? ' is-active' : ''}${selected ? ' is-selected' : ''}${targetRunning ? ' is-running' : ''}`}
+      className={`drama-canvas-edge-group${active ? ' is-active' : ''}${selected ? ' is-selected' : ''}${targetRunning ? ' is-running' : ''}${role !== 'default' ? ` is-role-${role}` : ''}`}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
@@ -47,10 +59,10 @@ export const DramaCanvasEdge = memo(function DramaCanvasEdge({
         className="drama-canvas-edge-path"
         style={{
           ...style,
-          strokeWidth: active ? 2.8 : 2,
+          strokeWidth: active ? 2.8 : role !== 'default' ? 2.4 : 2,
         }}
       />
-      {canEdit && active && (
+      {(showPersistentBadge || showInteractiveBar) && (
         <EdgeLabelRenderer>
           <div
             className="drama-canvas-edge-label nodrag nopan"
@@ -60,18 +72,48 @@ export const DramaCanvasEdge = memo(function DramaCanvasEdge({
             onMouseEnter={() => setHovered(true)}
             onMouseLeave={() => setHovered(false)}
           >
-            <button
-              type="button"
-              className="drama-canvas-edge-delete-btn"
-              title="断开连线（Delete）"
-              aria-label="断开连线"
-              onClick={(event) => {
-                event.stopPropagation()
-                data?.onDeleteEdge(source, target)
-              }}
-            >
-              <CloseOutlined />
-            </button>
+            {showInteractiveBar ? (
+              <div className="drama-canvas-edge-toolbar">
+                {canSwitchFrameRole && (
+                  <div className="drama-canvas-edge-role-switch" role="group" aria-label="切换连线角色">
+                    {IMAGE_TO_VIDEO_ROLES.map((item) => {
+                      const isCur = role === item.role
+                      return (
+                        <button
+                          key={item.role}
+                          type="button"
+                          className={`drama-canvas-edge-role-btn is-${item.role}${isCur ? ' is-active' : ''}`}
+                          title={isCur ? `点击取消${item.shortLabel}角色` : item.title}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            data?.onChangeEdgeRole(source, target, isCur ? 'default' : item.role)
+                          }}
+                        >
+                          {item.shortLabel}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+                {!canSwitchFrameRole && showPersistentBadge && (
+                  <span className={`drama-canvas-edge-role-badge is-${role}`}>{edgeRoleLabel(role)}</span>
+                )}
+                <button
+                  type="button"
+                  className="drama-canvas-edge-delete-btn"
+                  title="断开连线（Delete）"
+                  aria-label="断开连线"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    data?.onDeleteEdge(source, target)
+                  }}
+                >
+                  <CloseOutlined />
+                </button>
+              </div>
+            ) : (
+              <span className={`drama-canvas-edge-role-badge is-${role}`}>{edgeRoleLabel(role)}</span>
+            )}
           </div>
         </EdgeLabelRenderer>
       )}

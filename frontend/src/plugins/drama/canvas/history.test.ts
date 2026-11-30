@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { CanvasUndoRedoHistory, buildInverseOps, filterExecutableHistoryOps } from './history'
 import { applyOpsLocally } from './model'
-import type { CanvasDetail, CanvasGroup, CanvasNode, CanvasOp } from './types'
+import type { CanvasDetail, CanvasEdge, CanvasGroup, CanvasNode, CanvasOp } from './types'
 
 function makeNode(id: string, overrides: Partial<CanvasNode> = {}): CanvasNode {
   return {
@@ -46,7 +46,7 @@ function makeGroup(id: string, overrides: Partial<CanvasGroup> = {}): CanvasGrou
 
 function makeCanvas(
   nodes: CanvasNode[],
-  edges: Array<{ source_id: string; target_id: string }> = [],
+  edges: CanvasEdge[] = [],
   groups: CanvasGroup[] = [],
 ): CanvasDetail {
   return {
@@ -86,7 +86,7 @@ describe('CanvasUndoRedoHistory 逆向推导与跨保存撤销/重做', () => {
       { id: 'n2', group_id: 'g1', text: '' },
       { id: 'n1', group_id: 'g1', text: '提示词' },
     ])
-    expect(restored.edges).toEqual([{ source_id: 'n1', target_id: 'n2' }])
+    expect(restored.edges).toEqual([{ source_id: 'n1', target_id: 'n2', role: 'default' }])
   })
 
   it('删除分组后逆向恢复分组框及所有成员的 group_id', () => {
@@ -138,5 +138,23 @@ describe('CanvasUndoRedoHistory 逆向推导与跨保存撤销/重做', () => {
     )
     expect(blockedRunning).toBe(true)
     expect(ops).toEqual([{ op: 'delete_node', id: 'n2' }])
+  })
+
+  it('切换连线角色与删除首帧连线后撤销可完整恢复原角色', () => {
+    const base = makeCanvas(
+      [makeNode('i1', { type: 'image' }), makeNode('v1', { type: 'video' })],
+      [{ source_id: 'i1', target_id: 'v1', role: 'first_frame' }],
+    )
+    const forwardRole: CanvasOp[] = [{ op: 'update_edge', source_id: 'i1', target_id: 'v1', role: 'last_frame' }]
+    const afterRole = applyOpsLocally(base, forwardRole)
+    expect(afterRole.edges[0].role).toBe('last_frame')
+    const restoredRole = applyOpsLocally(afterRole, buildInverseOps(base, forwardRole))
+    expect(restoredRole.edges[0].role).toBe('first_frame')
+
+    const forwardDel: CanvasOp[] = [{ op: 'delete_edge', source_id: 'i1', target_id: 'v1' }]
+    const afterDel = applyOpsLocally(base, forwardDel)
+    expect(afterDel.edges).toHaveLength(0)
+    const restoredDel = applyOpsLocally(afterDel, buildInverseOps(base, forwardDel))
+    expect(restoredDel.edges).toEqual([{ source_id: 'i1', target_id: 'v1', role: 'first_frame' }])
   })
 })

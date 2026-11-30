@@ -1,15 +1,20 @@
 import {
+  AppstoreOutlined,
   BgColorsOutlined,
+  CameraOutlined,
+  CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
   EyeOutlined,
+  HighlightOutlined,
   HistoryOutlined,
   PictureOutlined,
   PlayCircleOutlined,
   PlusOutlined,
   SaveOutlined,
   SendOutlined,
+  StepForwardOutlined,
   StopOutlined,
   ThunderboltOutlined,
   UngroupOutlined,
@@ -30,7 +35,9 @@ import {
   type GroupFlowNode,
 } from './nodeContext'
 import type { NodeTaskState } from './taskState'
-import type { CanvasNode, GroupColor } from './types'
+import type { CandidateCount, CanvasNode, GroupColor } from './types'
+
+const CANDIDATE_COUNTS: readonly CandidateCount[] = [1, 2, 4]
 
 const GROUP_COLORS: Array<{ key: GroupColor; label: string }> = [
   { key: 'default', label: '默认' },
@@ -100,6 +107,13 @@ function NodeHeader({
           <Tag color="error" style={{ marginInlineEnd: 0 }}>
             失败
           </Tag>
+        )}
+        {!isRef && !isRunning && node.is_stale && (
+          <Tooltip title={node.stale_reason || '上游节点或提示词已更新，建议重新生成'}>
+            <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+              已过期
+            </Tag>
+          </Tooltip>
         )}
       </div>
       <div className="drama-canvas-node-actions nodrag">
@@ -286,14 +300,18 @@ function NodeStatusFooter({
   node,
   incomingTextCount,
   incomingImageCount,
+  incomingAudioCount = 0,
   inlinePromptOpen,
   onTogglePrompt,
+  extra,
 }: {
   node: CanvasNode
   incomingTextCount: number
   incomingImageCount: number
+  incomingAudioCount?: number
   inlinePromptOpen: boolean
   onTogglePrompt: () => void
+  extra?: React.ReactNode
 }) {
   const isRef = node.ref_type != null
   if (isRef) return null
@@ -301,6 +319,7 @@ function NodeStatusFooter({
   const inputParts: string[] = []
   if (incomingTextCount > 0) inputParts.push(`${incomingTextCount} 文本`)
   if (incomingImageCount > 0) inputParts.push(`${incomingImageCount} 图`)
+  if (incomingAudioCount > 0) inputParts.push(`${incomingAudioCount} 音轨`)
 
   const settingParts: string[] = []
   if (node.settings.aspect_ratio) settingParts.push(node.settings.aspect_ratio)
@@ -319,20 +338,23 @@ function NodeStatusFooter({
           </span>
         ))}
       </div>
-      {(node.type === 'image' || node.type === 'video') && (
-        <Tooltip title={inlinePromptOpen ? '收起补充提示词' : '直接编辑补充提示词'}>
-          <Button
-            size="small"
-            type={inlinePromptOpen || node.text.trim() ? 'link' : 'text'}
-            icon={<EditOutlined />}
-            aria-label="编辑补充提示词"
-            style={{ paddingInline: 4 }}
-            onClick={onTogglePrompt}
-          >
-            {node.text.trim() ? '提示词' : ''}
-          </Button>
-        </Tooltip>
-      )}
+      <div className="drama-canvas-node-footer-actions">
+        {extra}
+        {(node.type === 'image' || node.type === 'video') && (
+          <Tooltip title={inlinePromptOpen ? '收起补充提示词' : '直接编辑补充提示词'}>
+            <Button
+              size="small"
+              type={inlinePromptOpen || node.text.trim() ? 'link' : 'text'}
+              icon={<EditOutlined />}
+              aria-label="编辑补充提示词"
+              style={{ paddingInline: 4 }}
+              onClick={onTogglePrompt}
+            >
+              {node.text.trim() ? '提示词' : ''}
+            </Button>
+          </Tooltip>
+        )}
+      </div>
     </div>
   )
 }
@@ -348,6 +370,7 @@ function areBusinessNodePropsEqual(
     prev.data.submitting === next.data.submitting &&
     prev.data.incomingTextCount === next.data.incomingTextCount &&
     prev.data.incomingImageCount === next.data.incomingImageCount &&
+    prev.data.incomingAudioCount === next.data.incomingAudioCount &&
     prev.data.outgoingCount === next.data.outgoingCount
   )
 }
@@ -362,9 +385,11 @@ export const TextCanvasNode = memo(function TextCanvasNode({ data, selected }: N
   const showError = !isRunning && latest?.status === 'failed' && latest.error_message
   const streamOrResult = taskState?.streamText || node.current_result?.text || ''
 
+  const isStale = !isRunning && Boolean(node.is_stale)
+
   return (
     <div
-      className={`drama-canvas-node${selected ? ' is-selected' : ''}${connState.isDimmed ? ' is-dimmed-target' : ''}`}
+      className={`drama-canvas-node${selected ? ' is-selected' : ''}${isStale ? ' is-stale' : ''}${connState.isDimmed ? ' is-dimmed-target' : ''}`}
       data-testid={`canvas-node-${node.id}`}
     >
       {actions.capabilities.canEdit && (
@@ -431,12 +456,17 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
     : node.current_result?.media_object_id ?? null
   const latest = node.latest_result
   const isRunning = Boolean(taskState) || latest?.status === 'pending' || latest?.status === 'generating'
+  const isStale = !isRef && !isRunning && Boolean(node.is_stale)
   const showError = !isRef && !isRunning && latest?.status === 'failed' && latest.error_message
   const previewTitle = isRef ? (node.reference?.title ?? '引用素材图') : '画布图片'
+  const candidateCount: CandidateCount = node.settings.candidate_count ?? 1
+  const batchCandidates = !isRef
+    ? (node.batch_results ?? []).filter((r) => r.status === 'ready' && Boolean(r.media_object_id))
+    : []
 
   return (
     <div
-      className={`drama-canvas-node${selected ? ' is-selected' : ''}${isRef ? ' is-ref' : ''}${refDeleted ? ' is-deleted-ref' : ''}${connState.isDimmed ? ' is-dimmed-target' : ''}`}
+      className={`drama-canvas-node${selected ? ' is-selected' : ''}${isRef ? ' is-ref' : ''}${refDeleted ? ' is-deleted-ref' : ''}${isStale ? ' is-stale' : ''}${connState.isDimmed ? ' is-dimmed-target' : ''}`}
       data-testid={`canvas-node-${node.id}`}
     >
       {actions.capabilities.canEdit && (
@@ -483,6 +513,38 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
               >
                 <EyeOutlined />
               </button>
+              {actions.capabilities.canGenerate && !isRunning && (
+                <div className="drama-canvas-image-hover-bar nodrag nopan">
+                  <Tooltip title="图像精修（局部重绘 / 扩图 / 2x 放大 / 透明抠图）">
+                    <button
+                      type="button"
+                      className="drama-canvas-image-mini-btn"
+                      aria-label="图像精修"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        actions.onOpenImageStudio(node.id, mediaId)
+                      }}
+                    >
+                      <HighlightOutlined />
+                      <span>精修</span>
+                    </button>
+                  </Tooltip>
+                  <Tooltip title="3D 导演机位台（环绕角度 / 俯仰 / 景别 / 焦段重拍）">
+                    <button
+                      type="button"
+                      className="drama-canvas-image-mini-btn"
+                      aria-label="3D 导演机位台"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        actions.onOpenDirectorRig(node.id)
+                      }}
+                    >
+                      <CameraOutlined />
+                      <span>机位</span>
+                    </button>
+                  </Tooltip>
+                </div>
+              )}
             </>
           ) : (
             <div className="drama-canvas-media-empty">
@@ -496,6 +558,35 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
           )}
         </div>
         {taskState && <Progress size="small" percent={taskState.task.progress ?? 0} status="active" />}
+        {batchCandidates.length > 1 && (
+          <div className="drama-canvas-batch-strip nodrag nopan" aria-label="同批次候选图快速切换">
+            {batchCandidates.map((item, idx) => {
+              const isCurrent = item.id === node.current_result_id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`drama-canvas-batch-thumb${isCurrent ? ' is-active' : ''}`}
+                  title={isCurrent ? `当前选中：候选 #${idx + 1}` : `切换为候选 #${idx + 1}`}
+                  disabled={!actions.capabilities.canEdit}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    if (!isCurrent) actions.onSetCurrentResult(node.id, item.id)
+                  }}
+                >
+                  <MediaImage
+                    objectId={item.media_object_id!}
+                    variant="thumb"
+                    loading="lazy"
+                    alt={`候选 ${idx + 1}`}
+                    className="drama-canvas-batch-thumb-img"
+                  />
+                  <span className="drama-canvas-batch-index">{isCurrent ? <CheckOutlined /> : idx + 1}</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
         {!isRef && inlinePromptOpen && (
           <textarea
             className="drama-canvas-textarea drama-canvas-inline-prompt nodrag nowheel"
@@ -519,6 +610,62 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
           incomingImageCount={incomingImageCount}
           inlinePromptOpen={inlinePromptOpen}
           onTogglePrompt={() => setInlinePromptOpen((v) => !v)}
+          extra={
+            actions.capabilities.canEdit ? (
+              <>
+                {mediaId && !isRunning && (
+                  <Dropdown
+                    trigger={['click']}
+                    menu={{
+                      items: [
+                        {
+                          key: '3x3',
+                          label: '3×3 切图展开为 9 镜',
+                          onClick: () => actions.onSplitGrid(node.id, 3, 3),
+                        },
+                        {
+                          key: '2x2',
+                          label: '2×2 切图展开为 4 镜',
+                          onClick: () => actions.onSplitGrid(node.id, 2, 2),
+                        },
+                      ],
+                    }}
+                  >
+                    <Tooltip title="将宫格分镜接触表切图并展开为独立镜头流">
+                      <Button
+                        size="small"
+                        type={node.settings.grid_cols ? 'link' : 'text'}
+                        icon={<AppstoreOutlined />}
+                        aria-label="宫格切图"
+                        style={{ paddingInline: 4 }}
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        {node.settings.grid_cols ? '切图' : ''}
+                      </Button>
+                    </Tooltip>
+                  </Dropdown>
+                )}
+                <div className="drama-canvas-candidate-pills" role="group" aria-label="生图候选张数">
+                  {CANDIDATE_COUNTS.map((cnt) => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      className={`drama-canvas-candidate-pill${candidateCount === cnt ? ' is-active' : ''}`}
+                      title={`每次并发生成 ${cnt} 张候选图`}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        if (candidateCount !== cnt) {
+                          actions.onSettingsChange(node.id, { ...node.settings, candidate_count: cnt })
+                        }
+                      }}
+                    >
+                      {cnt}张
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null
+          }
         />
       </div>
     </div>
@@ -527,7 +674,7 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
 
 export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }: NodeProps<BusinessFlowNode>) {
   const actions = useContext(CanvasNodeActionContext)
-  const { node, taskState, submitting, incomingTextCount, incomingImageCount } = data
+  const { node, taskState, submitting, incomingTextCount, incomingImageCount, incomingAudioCount } = data
   const connState = useConnectionTargetState(node.id, actions)
   const [inlinePromptOpen, setInlinePromptOpen] = useState(false)
 
@@ -542,6 +689,7 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
   const durationMs = isRef ? node.reference?.duration_ms : node.current_result?.duration_ms
   const latest = node.latest_result
   const isRunning = Boolean(taskState) || latest?.status === 'pending' || latest?.status === 'generating'
+  const isStale = !isRef && !isRunning && Boolean(node.is_stale)
   const showError = !isRef && !isRunning && latest?.status === 'failed' && latest.error_message
 
   // 性能关键：默认仅展示海报帧缩略图，点击播放按钮后才挂载 <video> 播放器
@@ -550,7 +698,7 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
 
   return (
     <div
-      className={`drama-canvas-node${selected ? ' is-selected' : ''}${isRef ? ' is-ref' : ''}${refDeleted ? ' is-deleted-ref' : ''}${connState.isDimmed ? ' is-dimmed-target' : ''}`}
+      className={`drama-canvas-node${selected ? ' is-selected' : ''}${isRef ? ' is-ref' : ''}${refDeleted ? ' is-deleted-ref' : ''}${isStale ? ' is-stale' : ''}${connState.isDimmed ? ' is-dimmed-target' : ''}`}
       data-testid={`canvas-node-${node.id}`}
     >
       {actions.capabilities.canEdit && (
@@ -646,12 +794,50 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
           <div className="drama-canvas-node-caption">{node.text}</div>
         )}
         {showError && <div className="drama-canvas-node-error">{latest.error_message}</div>}
+        {isRef && mediaId && actions.capabilities.canEdit && (
+          <div className="drama-canvas-node-footer nodrag">
+            <span className="drama-canvas-meta-chip">分镜视频</span>
+            <Tooltip title="抽取当前视频尾帧并自动连出下一镜头视频节点">
+              <Button
+                size="small"
+                type="link"
+                icon={<StepForwardOutlined />}
+                style={{ paddingInline: 4 }}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  actions.onExtractFrame(node.id, 'last', true)
+                }}
+              >
+                抽尾帧续拍
+              </Button>
+            </Tooltip>
+          </div>
+        )}
         <NodeStatusFooter
           node={node}
           incomingTextCount={incomingTextCount}
           incomingImageCount={incomingImageCount}
+          incomingAudioCount={incomingAudioCount}
           inlinePromptOpen={inlinePromptOpen}
           onTogglePrompt={() => setInlinePromptOpen((v) => !v)}
+          extra={
+            mediaId && !isRunning && actions.capabilities.canEdit ? (
+              <Tooltip title="抽取当前视频尾帧为图片节点，并自动以首帧连接下一镜头视频节点">
+                <Button
+                  size="small"
+                  type="link"
+                  icon={<StepForwardOutlined />}
+                  style={{ paddingInline: 4 }}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    actions.onExtractFrame(node.id, 'last', true)
+                  }}
+                >
+                  抽尾帧续拍
+                </Button>
+              </Tooltip>
+            ) : null
+          }
         />
       </div>
     </div>

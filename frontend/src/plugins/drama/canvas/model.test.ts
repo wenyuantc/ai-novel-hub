@@ -5,11 +5,13 @@ import {
   buildForceOverwriteOps,
   coalesceOpList,
   coalesceOps,
+  collectReadyVideoClips,
+  computeTimelineDurationMs,
   outputKind,
   replayOpsOnServer,
   validateConnection,
 } from './model'
-import type { CanvasDetail, CanvasNode, CanvasOp, NodeType, RefType } from './types'
+import type { CanvasDetail, CanvasEdge, CanvasNode, CanvasOp, NodeType, RefType } from './types'
 
 function makeNode(
   id: string,
@@ -40,7 +42,7 @@ function makeNode(
   }
 }
 
-function makeCanvas(nodes: CanvasNode[], edges: Array<{ source_id: string; target_id: string }> = [], revision = 1): CanvasDetail {
+function makeCanvas(nodes: CanvasNode[], edges: CanvasEdge[] = [], revision = 1): CanvasDetail {
   return {
     id: 1,
     series_id: 1,
@@ -197,7 +199,108 @@ describe('409 冲突重放与整图覆盖差量', () => {
       { id: 'n1', x: 50, y: 60, text: '本地稿' },
       { id: 'n3', x: 300, y: 90, text: '电影感' },
     ])
-    expect(applied.edges).toEqual([{ source_id: 'n1', target_id: 'n3' }])
+    expect(applied.edges).toEqual([{ source_id: 'n1', target_id: 'n3', role: 'default' }])
     expect(applied.viewport).toEqual({ x: 12, y: -34, zoom: 1.25 })
+  })
+
+  it('首尾帧边角色校验、单视频目标唯一性、合并与时间轴操作', () => {
+    const nodes = [
+      makeNode('i1', 'image'),
+      makeNode('i2', 'image'),
+      makeNode('v1', 'video'),
+      makeNode('a1', 'audio'),
+      makeNode('s1', 'script'),
+    ]
+    expect(outputKind({ type: 'script', ref_type: null })).toBe('text')
+    expect(outputKind({ type: 'audio', ref_type: null })).toBe('audio')
+
+    expect(validateConnection(nodes, [], 'i1', 'v1', 'first_frame')).toEqual({ ok: true })
+    expect(
+      validateConnection(nodes, [{ source_id: 'i1', target_id: 'v1', role: 'first_frame' }], 'i2', 'v1', 'first_frame')
+        .ok,
+    ).toBe(false)
+    expect(validateConnection(nodes, [], 'a1', 'v1', 'audio')).toEqual({ ok: true })
+    expect(validateConnection(nodes, [], 'a1', 'i1').ok).toBe(false)
+
+    // update_edge 合入同批 add_edge；delete_edge 清除同边 update_edge
+    let ops: CanvasOp[] = []
+    ops = coalesceOps(ops, { op: 'add_edge', source_id: 'i1', target_id: 'v1' })
+    ops = coalesceOps(ops, { op: 'update_edge', source_id: 'i1', target_id: 'v1', role: 'first_frame' })
+    expect(ops).toEqual([{ op: 'add_edge', source_id: 'i1', target_id: 'v1', role: 'first_frame' }])
+
+    ops = coalesceOps(ops, { op: 'delete_edge', source_id: 'i1', target_id: 'v1' })
+    expect(ops).toEqual([])
+
+    const base = makeCanvas(nodes, [{ source_id: 'i1', target_id: 'v1', role: 'first_frame' }])
+    const updated = applyOpsLocally(base, [
+      { op: 'update_edge', source_id: 'i1', target_id: 'v1', role: 'last_frame' },
+      { op: 'set_timeline', timeline: { clips: [{ id: 'c1', node_id: 'v1' }], audio_tracks: [] } },
+    ])
+    expect(updated.edges[0].role).toBe('last_frame')
+    expect(updated.timeline?.clips).toHaveLength(1)
+  })
+
+  it('M5 时间线纯函数：拓扑收集就绪视频节点并准确计算含裁剪与转场的总时长', () => {
+    const v1 = makeNode('v1', 'video', {
+      x: 400,
+      y: 0,
+      current_result: {
+        id: 1,
+        node_id: 'v1',
+        kind: 'video',
+        text: '',
+        media_object_id: 'm1',
+        poster_object_id: null,
+        duration_ms: 4000,
+        job_id: null,
+        task_id: null,
+        status: 'ready',
+        params: {},
+        error_message: '',
+        source: 'generated',
+        created_at: '',
+        updated_at: '',
+      },
+    })
+    const v2 = makeNode('v2', 'video', {
+      x: 0,
+      y: 0,
+      current_result: {
+        id: 2,
+        node_id: 'v2',
+        kind: 'video',
+        text: '',
+        media_object_id: 'm2',
+        poster_object_id: null,
+        duration_ms: 5000,
+        job_id: null,
+        task_id: null,
+        status: 'ready',
+        params: {},
+        error_message: '',
+        source: 'generated',
+        created_at: '',
+        updated_at: '',
+      },
+    })
+    const img = makeNode('i1', 'image', { x: 200, y: 0 })
+    // v1 -> i1 -> v2 的拓扑顺序应把 v1 排在 v2 之前
+    const clips = collectReadyVideoClips([v2, img, v1], [
+      { source_id: 'v1', target_id: 'i1' },
+      { source_id: 'i1', target_id: 'v2' },
+    ])
+    expect(clips.map((c) => c.node_id)).toEqual(['v1', 'v2'])
+
+    const totalMs = computeTimelineDurationMs(
+      {
+        clips: [
+          { id: 'c1', node_id: 'v1', trim_start_ms: 500, trim_end_ms: 3500, transition: 'cut' },
+          { id: 'c2', node_id: 'v2', trim_start_ms: 0, trim_end_ms: 4000, transition: 'fade', transition_ms: 500 },
+        ],
+      },
+      [v1, v2],
+    )
+    // 3000 + 4000 - 500 = 6500
+    expect(totalMs).toBe(6500)
   })
 })

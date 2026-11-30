@@ -65,7 +65,23 @@ export default function AgentConversationView({ pid, cid, onUpdated, onCreate, c
   const persisted = detail.messages.filter((m) => m.role === 'assistant' && m.turn_task_id === stream.task?.id
     && !!m.turn_task_key && m.turn_task_key === stream.task?.task_key).map((m) => m.content).join('')
   const liveText = persisted && stream.text.startsWith(persisted) ? stream.text.slice(persisted.length) : stream.text
-  const contextLabel = context.chapter_id ? `当前章节 #${context.chapter_id}` : context.outline_id ? `当前大纲 #${context.outline_id}` : context.character_id ? `当前角色 #${context.character_id}` : '当前项目页面'
+  const contextLabel = context.drama_canvas_id
+    ? `当前短剧画布 #${context.drama_canvas_id}${context.selected_node_ids?.length ? ` · 已选 ${context.selected_node_ids.length} 个节点` : ''}`
+    : context.chapter_id
+      ? `当前章节 #${context.chapter_id}`
+      : context.outline_id
+        ? `当前大纲 #${context.outline_id}`
+        : context.character_id
+          ? `当前角色 #${context.character_id}`
+          : '当前项目页面'
+  const dramaQuickPrompts = context.drama_canvas_id
+    ? [
+        '按当前短剧设定搭建 6 镜分镜生图转视频流',
+        '在画布中套用音画同步单镜工作流并写好首帧与台词',
+        '检查当前画布节点提示词与连线角色并给出优化提案',
+        ...(context.selected_node_ids?.length ? ['按上下游顺序运行我当前选中的画布节点'] : []),
+      ]
+    : []
   return <>
     {historySealed && <Alert type="warning" showIcon message="此会话仅供查看"
       description={`设定 AI 可见策略已收紧。旧消息和工具记录仍保留，但不会再作为模型上下文${agent.canCreate ? '；请新开会话继续' : ''}。`}
@@ -108,6 +124,15 @@ export default function AgentConversationView({ pid, cid, onUpdated, onCreate, c
         <AIConfigSelect value={configId} onChange={setConfigId} disabled={blocked} />
         {costNotice && <Typography.Text type="secondary" style={{ fontSize: 12 }}>{costNotice}</Typography.Text>}
         <SkillChoiceField aria-label="本轮启用的 Skill" choice={skillChoice} disabled={blocked} placeholder="Skill（可选，或输入 / 选择触发词）" />
+        {dramaQuickPrompts.length > 0 && detail.messages.length === 0 && (
+          <Space wrap size={[6, 6]} aria-label="短剧画布导演快捷指令">
+            {dramaQuickPrompts.map((prompt) => (
+              <Button key={prompt} size="small" disabled={blocked} onClick={() => setInput(prompt)}>
+                {prompt}
+              </Button>
+            ))}
+          </Space>
+        )}
         <AutoComplete
           value={input}
           onChange={(value: string) => setInput(value.slice(0, 8000))}

@@ -89,6 +89,8 @@ export interface CanvasMiniMapPalette {
     image: CanvasMiniMapNodeTone
     ref: CanvasMiniMapNodeTone
     video: CanvasMiniMapNodeTone
+    script: CanvasMiniMapNodeTone
+    audio: CanvasMiniMapNodeTone
   }
 }
 
@@ -143,6 +145,8 @@ const LIGHT: ChartPalette = {
       image: { fill: '#f7fbf9', header: '#3b7865', body: '#daeae3', stroke: '#b1cdc1' },
       ref: { fill: '#f6f9fc', header: '#537da4', body: '#dce7f2', stroke: '#b7cce0' },
       video: { fill: '#fcf9f2', header: '#b5803d', body: '#efe3cf', stroke: '#d8c4a4' },
+      script: { fill: '#f9f6fc', header: '#7c5ca8', body: '#e8dff3', stroke: '#c8b8df' },
+      audio: { fill: '#f4fafb', header: '#357f8c', body: '#d8ecef', stroke: '#add0d6' },
     },
   },
   canvasGroups: {
@@ -180,6 +184,8 @@ const DARK: ChartPalette = {
       image: { fill: '#263630', header: '#5da086', body: '#344c42', stroke: '#4c7263' },
       ref: { fill: '#26323d', header: '#6f9ac4', body: '#344656', stroke: '#4c6780' },
       video: { fill: '#363026', header: '#c99a5b', body: '#4a4132', stroke: '#6e5e44' },
+      script: { fill: '#30293a', header: '#a282cf', body: '#413751', stroke: '#63537a' },
+      audio: { fill: '#243538', header: '#5ea7b3', body: '#324a4f', stroke: '#4c7178' },
     },
   },
   canvasGroups: {

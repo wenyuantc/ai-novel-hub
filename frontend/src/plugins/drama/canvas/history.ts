@@ -1,6 +1,6 @@
 /** 画布会话级撤销/重做历史栈（跨越 450ms 自动防抖提交，通过逆向 CanvasOp 实现完整可逆编辑）。 */
 
-import { applyOpLocally, coalesceOpList, edgeKey, validateConnection } from './model'
+import { applyOpLocally, coalesceOpList, edgeKey, validateConnection, validateEdgeRole } from './model'
 import type { CanvasDetail, CanvasOp, CanvasSources } from './types'
 
 export interface HistoryEntry {
@@ -132,7 +132,12 @@ export function buildInverseOps(
             const k = edgeKey(edge.source_id, edge.target_id)
             if (!addedEdgeKeys.has(k)) {
               addedEdgeKeys.add(k)
-              undoAddEdges.push({ op: 'add_edge', source_id: edge.source_id, target_id: edge.target_id })
+              undoAddEdges.push({
+                op: 'add_edge',
+                source_id: edge.source_id,
+                target_id: edge.target_id,
+                ...(edge.role && edge.role !== 'default' ? { role: edge.role } : {}),
+              })
             }
           }
         }
@@ -144,14 +149,44 @@ export function buildInverseOps(
         }
         break
       }
+      case 'update_edge': {
+        const prevEdge = before.edges.find((e) => e.source_id === op.source_id && e.target_id === op.target_id)
+        if (prevEdge && (prevEdge.role ?? 'default') !== op.role) {
+          undoUpdates.push({
+            op: 'update_edge',
+            source_id: op.source_id,
+            target_id: op.target_id,
+            role: prevEdge.role ?? 'default',
+          })
+        }
+        break
+      }
       case 'delete_edge': {
-        if (before.edges.some((e) => e.source_id === op.source_id && e.target_id === op.target_id)) {
+        const prevEdge = before.edges.find((e) => e.source_id === op.source_id && e.target_id === op.target_id)
+        if (prevEdge) {
           const k = edgeKey(op.source_id, op.target_id)
           if (!addedEdgeKeys.has(k)) {
             addedEdgeKeys.add(k)
-            undoAddEdges.push({ op: 'add_edge', source_id: op.source_id, target_id: op.target_id })
+            undoAddEdges.push({
+              op: 'add_edge',
+              source_id: op.source_id,
+              target_id: op.target_id,
+              ...(prevEdge.role && prevEdge.role !== 'default' ? { role: prevEdge.role } : {}),
+            })
           }
         }
+        break
+      }
+      case 'set_timeline': {
+        undoUpdates.push({
+          op: 'set_timeline',
+          timeline: before.timeline
+            ? {
+                clips: (before.timeline.clips ?? []).map((c) => ({ ...c })),
+                audio_tracks: (before.timeline.audio_tracks ?? []).map((a) => ({ ...a })),
+              }
+            : { clips: [], audio_tracks: [] },
+        })
         break
       }
       case 'set_current_result': {
@@ -235,13 +270,38 @@ export function filterExecutableHistoryOps(
         break
       }
       case 'add_edge': {
-        if (!validateConnection(working.nodes, working.edges, op.source_id, op.target_id).ok) continue
+        if (!validateConnection(working.nodes, working.edges, op.source_id, op.target_id, op.role ?? 'default').ok) {
+          continue
+        }
+        working = applyOpLocally(working, op, sources)
+        safe.push(op)
+        break
+      }
+      case 'update_edge': {
+        if (!working.edges.some((e) => e.source_id === op.source_id && e.target_id === op.target_id)) continue
+        const src = working.nodes.find((n) => n.id === op.source_id)
+        const dst = working.nodes.find((n) => n.id === op.target_id)
+        if (
+          !src ||
+          !dst ||
+          !validateEdgeRole(src, dst, op.role, working.edges, {
+            sourceId: op.source_id,
+            targetId: op.target_id,
+          }).ok
+        ) {
+          continue
+        }
         working = applyOpLocally(working, op, sources)
         safe.push(op)
         break
       }
       case 'delete_edge': {
         if (!working.edges.some((e) => e.source_id === op.source_id && e.target_id === op.target_id)) continue
+        working = applyOpLocally(working, op, sources)
+        safe.push(op)
+        break
+      }
+      case 'set_timeline': {
         working = applyOpLocally(working, op, sources)
         safe.push(op)
         break

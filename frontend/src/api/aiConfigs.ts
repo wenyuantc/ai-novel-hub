@@ -35,14 +35,15 @@ export const MODEL_TYPE_LABELS: Record<ModelType, string> = {
   image: '图片模型',
   embedding: '向量模型',
   video: '视频模型',
+  audio: '音频 / 配音',
 }
 
 const PROVIDER_MODEL_TYPES: Record<AIConfig['provider'], readonly ModelType[]> = {
-  openai_compat: ['text', 'image', 'embedding', 'video'],
+  openai_compat: ['text', 'image', 'embedding', 'video', 'audio'],
   anthropic: ['text', 'image'],
   gemini: ['text', 'image', 'embedding'],
   volcengine: ['video'],
-  minimax: ['video'],
+  minimax: ['video', 'audio'],
   aliyun_wan: ['video'],
 }
 
@@ -55,6 +56,7 @@ export function providersFor(type: ModelType) {
 }
 
 export const EMBEDDING_HELP = '用于知识库与剧情记忆的语义检索，不配置时使用关键词检索'
+export const AUDIO_HELP = '用于短剧画布配音与旁白合成，支持 OpenAI 兼容 /v1/audio/speech 及 MiniMax T2A'
 
 /** 从向量模型连通性测试的 message（「连接成功，向量维度 1536」）读出维度；没有时为 null */
 export function embeddingDimension(message: string): number | null {

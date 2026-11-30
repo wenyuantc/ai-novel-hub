@@ -1,10 +1,15 @@
 /** 短剧无限创作画布前端类型定义，与后端 canvas_schemas.py 一一对应。 */
 
-export type NodeType = 'text' | 'image' | 'video'
+export type NodeType = 'text' | 'image' | 'video' | 'audio' | 'script'
 export type RefType = 'look' | 'scene' | 'prop' | 'shot'
+export type EdgeRole = 'default' | 'first_frame' | 'last_frame' | 'reference' | 'audio'
 export type GroupColor = 'default' | 'blue' | 'green' | 'amber' | 'purple' | 'rose'
 export type ResultStatus = 'pending' | 'generating' | 'ready' | 'failed' | 'cancelled'
-export type ResultSource = 'generated' | 'uploaded'
+export type ResultSource = 'generated' | 'uploaded' | 'extracted' | 'edited'
+export type CandidateCount = 1 | 2 | 4
+export type ImageEditMode = 'inpaint' | 'outpaint' | 'upscale' | 'remove_bg' | 'camera_angle'
+export type ShotSizeKey = 'extreme_wide' | 'wide' | 'medium' | 'close_up' | 'extreme_close_up'
+export type FocalLengthKey = '24mm' | '35mm' | '50mm' | '85mm'
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4'
 export type VideoAspectRatio = '16:9' | '9:16' | '1:1'
 export type VideoResolution = '480p' | '720p' | '1080p'
@@ -20,6 +25,40 @@ export interface CanvasNodeSettings {
   duration_seconds?: number
   resolution?: VideoResolution
   ai_config_id?: number
+  candidate_count?: CandidateCount
+  grid_cols?: 2 | 3
+  grid_rows?: 2 | 3
+  voice?: string
+  speed?: number
+  emotion?: string
+  shot_count?: number
+  generate_audio?: boolean
+}
+
+export interface CanvasTimelineClip {
+  id: string
+  node_id: string
+  trim_start_ms?: number
+  trim_end_ms?: number | null
+  mute?: boolean
+  transition?: 'cut' | 'fade' | 'dissolve'
+  transition_ms?: number
+}
+
+export interface CanvasTimelineAudioTrack {
+  id: string
+  node_id: string
+  track_type?: 'voiceover' | 'bgm' | 'sfx'
+  offset_ms?: number
+  volume?: number
+  fade_in_ms?: number
+  fade_out_ms?: number
+  loop?: boolean
+}
+
+export interface CanvasTimeline {
+  clips: CanvasTimelineClip[]
+  audio_tracks: CanvasTimelineAudioTrack[]
 }
 
 export interface CanvasSummary {
@@ -92,7 +131,10 @@ export interface CanvasNode {
   current_result_id: number | null
   current_result: CanvasResult | null
   latest_result: CanvasResult | null
+  batch_results?: CanvasResult[]
   result_count: number
+  is_stale?: boolean
+  stale_reason?: string
   reference: CanvasRef | null
   created_at: string
   updated_at: string
@@ -101,6 +143,7 @@ export interface CanvasNode {
 export interface CanvasEdge {
   source_id: string
   target_id: string
+  role?: EdgeRole
 }
 
 export interface CanvasDetail {
@@ -109,6 +152,7 @@ export interface CanvasDetail {
   project_id: number
   name: string
   viewport: CanvasViewport
+  timeline?: CanvasTimeline
   revision: number
   groups: CanvasGroup[]
   nodes: CanvasNode[]
@@ -165,9 +209,11 @@ export type CanvasOp =
       settings?: CanvasNodeSettings
     }
   | { op: 'delete_node'; id: string }
-  | { op: 'add_edge'; source_id: string; target_id: string }
+  | { op: 'add_edge'; source_id: string; target_id: string; role?: EdgeRole }
+  | { op: 'update_edge'; source_id: string; target_id: string; role: EdgeRole }
   | { op: 'delete_edge'; source_id: string; target_id: string }
   | { op: 'set_viewport'; x: number; y: number; zoom: number }
+  | { op: 'set_timeline'; timeline: CanvasTimeline }
   | { op: 'set_current_result'; node_id: string; result_id: number | null }
 
 export interface CanvasSourceLook {
@@ -209,11 +255,96 @@ export interface CanvasSourceShot {
   duration_ms: number | null
 }
 
+export interface CanvasSourceEpisode {
+  id: number
+  number: number
+  title: string
+  shot_count: number
+  text: string
+}
+
+export interface CanvasSourceChapter {
+  id: number
+  chapter_no: number
+  title: string
+  text: string
+}
+
 export interface CanvasSources {
   looks: CanvasSourceLook[]
   scenes: CanvasSourceScene[]
   props: CanvasSourceProp[]
   shots: CanvasSourceShot[]
+  episodes?: CanvasSourceEpisode[]
+  chapters?: CanvasSourceChapter[]
+}
+
+export interface ScriptShotItem {
+  index: number
+  title: string
+  shot_size: string
+  camera_move: string
+  visual_prompt: string
+  video_prompt: string
+  dialogue: string
+  duration_seconds: number
+}
+
+export interface CanvasGenerateGridOut {
+  grid_node_id: string
+  cols: number
+  rows: number
+  prompt: string
+  task_id: number | null
+  task_key: string | null
+  canvas: CanvasDetail
+}
+
+export interface CanvasSplitGridOut {
+  group_id: string
+  image_node_ids: string[]
+  video_node_ids: string[]
+  canvas: CanvasDetail
+}
+
+export interface CanvasExpandShotsOut {
+  group_id: string
+  created_node_ids: string[]
+  canvas: CanvasDetail
+}
+
+export interface CanvasWritebackEpisodeShotsOut {
+  episode_id: number
+  created_shot_ids: number[]
+  total_shots: number
+}
+
+export interface CanvasImageEditRequest {
+  mode: ImageEditMode
+  prompt?: string
+  result_id?: number | null
+  output_mode?: 'new_version' | 'new_node'
+  ai_config_id?: number | null
+  expected_config_instance_key?: string | null
+  aspect_ratio?: ImageAspectRatio
+  mask_data_url?: string
+  pad_left?: number
+  pad_right?: number
+  pad_top?: number
+  pad_bottom?: number
+  yaw?: number
+  pitch?: number
+  shot_size?: ShotSizeKey
+  focal?: FocalLengthKey
+  keep_subject?: boolean
+}
+
+export interface CanvasImageEditOut {
+  node_id: string
+  task_id: number
+  task_key: string
+  mode: ImageEditMode
+  canvas: CanvasDetail | null
 }
 
 export interface CanvasUpstreamImageItem {
@@ -229,16 +360,34 @@ export interface CanvasUnreadyNodeItem {
   reason: string
 }
 
+export interface CanvasUpstreamAudioItem {
+  node_id: string
+  media_object_id: string
+  duration_ms: number | null
+  title: string
+}
+
 export interface CanvasInputsPreview {
   node_id: string
   node_type: NodeType
   upstream_texts: string[]
   instruction: string
   prompt: string
+  first_frame_node?: CanvasUpstreamImageItem | null
+  last_frame_node?: CanvasUpstreamImageItem | null
   image_nodes: CanvasUpstreamImageItem[]
   dropped_image_nodes: CanvasUpstreamImageItem[]
+  audio_nodes?: CanvasUpstreamAudioItem[]
   unready_nodes: CanvasUnreadyNodeItem[]
   max_reference_images: number | null
+}
+
+export interface CanvasExtractFrameOut {
+  image_node_id: string
+  video_node_id: string | null
+  media_object_id: string
+  predicted_prompt: string
+  canvas: CanvasDetail
 }
 
 export interface CanvasPromoteResult {
@@ -248,6 +397,7 @@ export interface CanvasPromoteResult {
   shot_video_id: number | null
   media_object_id: string
   poster_object_id: string | null
+  is_selected?: boolean
 }
 
 export interface CanvasOpIssue {
@@ -297,6 +447,7 @@ export interface CanvasWorkflowNodeItem {
 export interface CanvasWorkflowEdgeItem {
   source_key: string
   target_key: string
+  role?: EdgeRole
 }
 
 export interface CanvasWorkflowGraph {
@@ -322,4 +473,24 @@ export interface CanvasWorkflowPreset {
   name: string
   description: string
   graph: CanvasWorkflowGraph
+}
+
+export interface CanvasExportRecord {
+  id: number
+  canvas_id: number
+  task_id: number | null
+  status: 'pending' | 'processing' | 'ready' | 'failed'
+  params: Record<string, unknown>
+  media_object_id: string | null
+  duration_ms: number | null
+  error_message: string
+  created_at: string
+  updated_at: string
+}
+
+export interface CanvasExportCreateRequest {
+  clips?: CanvasTimelineClip[]
+  audio_tracks?: CanvasTimelineAudioTrack[]
+  resolution?: VideoResolution
+  aspect_ratio?: VideoAspectRatio
 }

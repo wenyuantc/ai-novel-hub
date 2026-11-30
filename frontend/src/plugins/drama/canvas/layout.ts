@@ -13,6 +13,7 @@ import type {
   CanvasNode,
   CanvasOp,
   CanvasWorkflowGraph,
+  EdgeRole,
   NodeType,
   RefType,
 } from './types'
@@ -58,7 +59,7 @@ export interface SubgraphClipboard {
     settings: CanvasNode['settings']
     group_key: string | null
   }>
-  edges: Array<{ source_key: string; target_key: string }>
+  edges: Array<{ source_key: string; target_key: string; role?: EdgeRole }>
   groups: Array<{
     key: string
     title: string
@@ -76,8 +77,18 @@ export function estimateNodeSize(
   measured?: MeasuredSizeMap,
 ): { width: number; height: number } {
   const m = measured?.[node.id]
-  const width = m?.width && m.width > 0 ? m.width : (node.width ?? DEFAULT_NODE_WIDTH)
-  const fallbackHeight = node.type === 'text' ? 196 : node.type === 'image' ? 250 : 260
+  const fallbackWidth = node.type === 'script' ? 340 : node.type === 'audio' ? 300 : DEFAULT_NODE_WIDTH
+  const width = m?.width && m.width > 0 ? m.width : (node.width ?? fallbackWidth)
+  const fallbackHeight =
+    node.type === 'text'
+      ? 196
+      : node.type === 'script'
+        ? 320
+        : node.type === 'audio'
+          ? 248
+          : node.type === 'image'
+            ? 250
+            : 260
   const height = m?.height && m.height > 0 ? m.height : (node.height ?? fallbackHeight)
   return { width, height }
 }
@@ -89,13 +100,15 @@ export function allowedTypesForPort(
 ): NodeType[] {
   if (handleType === 'source') {
     const out = outputKind(node)
-    if (out === 'text') return ['image', 'video', 'text']
+    if (out === 'text') return ['image', 'video', 'text', 'script', 'audio']
     if (out === 'image') return ['video', 'image']
+    if (out === 'audio') return ['video']
     return []
   }
   if (!canAcceptIncoming(node)) return []
-  if (node.type === 'text') return ['text']
-  return ['text', 'image']
+  if (node.type === 'text' || node.type === 'script' || node.type === 'audio') return ['text', 'script']
+  if (node.type === 'video') return ['text', 'image', 'script', 'audio']
+  return ['text', 'image', 'script']
 }
 
 /** 计算点击端口「+」衍生新节点时的防重叠坐标。 */
@@ -452,6 +465,7 @@ export function buildSubgraphClipboard(
     .map((e) => ({
       source_key: nodeKeyMap.get(e.source_id)!,
       target_key: nodeKeyMap.get(e.target_id)!,
+      ...(e.role && e.role !== 'default' ? { role: e.role } : {}),
     }))
 
   return { nodes: clipNodes, edges: clipEdges, groups: clipGroups }
@@ -521,7 +535,12 @@ export function buildPasteClipboardOps(
     const src = nodeIdMap.get(e.source_key)
     const dst = nodeIdMap.get(e.target_key)
     if (src && dst) {
-      ops.push({ op: 'add_edge', source_id: src, target_id: dst })
+      ops.push({
+        op: 'add_edge',
+        source_id: src,
+        target_id: dst,
+        ...(e.role && e.role !== 'default' ? { role: e.role } : {}),
+      })
     }
   }
 
@@ -614,6 +633,7 @@ export function extractWorkflowGraph(
     .map((e) => ({
       source_key: nodeKeyMap.get(e.source_id)!,
       target_key: nodeKeyMap.get(e.target_id)!,
+      ...(e.role && e.role !== 'default' ? { role: e.role } : {}),
     }))
 
   return {

@@ -1,23 +1,32 @@
 import {
   AimOutlined,
   AppstoreAddOutlined,
+  AppstoreOutlined,
   BorderOuterOutlined,
+  CameraOutlined,
   CopyOutlined,
   DeleteOutlined,
   DisconnectOutlined,
+  ExportOutlined,
   EyeOutlined,
   FileTextOutlined,
   FolderAddOutlined,
   GroupOutlined,
+  HighlightOutlined,
   InfoCircleOutlined,
+  OrderedListOutlined,
   PartitionOutlined,
   PictureOutlined,
   PlayCircleOutlined,
   RedoOutlined,
   SaveOutlined,
   ScissorOutlined,
+  SendOutlined,
   SnippetsOutlined,
+  SoundOutlined,
+  StepForwardOutlined,
   StopOutlined,
+  SwapOutlined,
   ThunderboltOutlined,
   UndoOutlined,
   UngroupOutlined,
@@ -26,9 +35,9 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePalette } from '../../../theme/usePalette'
 import { allowedTypesForPort } from './layout'
-import { nodeTypeLabel } from './model'
+import { nodeTypeLabel, outputKind } from './model'
 import type { CanvasCapabilities } from './taskState'
-import type { CanvasEdge, CanvasGroup, CanvasNode, GroupColor, NodeType } from './types'
+import type { CanvasEdge, CanvasGroup, CanvasNode, EdgeRole, GroupColor, NodeType } from './types'
 
 export type CanvasMenuState =
   | { kind: 'pane'; clientX: number; clientY: number; flowX: number; flowY: number }
@@ -55,7 +64,9 @@ const GROUP_COLOR_OPTIONS: Array<{ key: GroupColor; label: string }> = [
 
 function typeIcon(type: NodeType) {
   if (type === 'text') return <FileTextOutlined />
+  if (type === 'script') return <OrderedListOutlined />
   if (type === 'image') return <PictureOutlined />
+  if (type === 'audio') return <SoundOutlined />
   return <VideoCameraOutlined />
 }
 
@@ -88,6 +99,13 @@ export interface CanvasContextMenuProps {
   onDuplicateNode: (nodeId: string) => void
   onDeleteNodes: (nodeIds: string[]) => void
   onDeleteEdge: (sourceId: string, targetId: string) => void
+  onChangeEdgeRole: (sourceId: string, targetId: string, role: EdgeRole) => void
+  onExtractFrame: (nodeId: string, position: 'first' | 'last', spawnNextVideo: boolean) => void
+  onSplitGrid: (nodeId: string, cols: 2 | 3, rows: 2 | 3) => void
+  onOpenImageStudio: (nodeId: string, mediaObjectId: string) => void
+  onOpenDirectorRig: (nodeId: string) => void
+  onOpenPromote: (nodeId: string) => void
+  onOpenEpisodeWriteback: (nodeId: string) => void
   onDisconnectNodeEdges: (nodeId: string, direction: 'in' | 'out' | 'all') => void
   onFocusNode: (nodeId: string) => void
   onGroupSelected: (nodeIds: string[]) => void
@@ -156,7 +174,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     const types: NodeType[] =
       sourceNode && menu.connectFrom
         ? allowedTypesForPort(sourceNode, menu.connectFrom.handleType)
-        : ['text', 'image', 'video']
+        : ['text', 'script', 'image', 'audio', 'video']
     const directionHint =
       menu.connectFrom?.handleType === 'target'
         ? '新建上游节点并自动连入'
@@ -188,7 +206,15 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
                 <span>新建{nodeTypeLabel(t)}节点</span>
               </span>
               <span className="drama-canvas-menu-shortcut">
-                {t === 'text' ? '提示词/改写' : t === 'image' ? '生图/上传' : '生视频/上传'}
+                {t === 'text'
+                  ? '提示词/改写'
+                  : t === 'script'
+                    ? '拆镜/9宫格'
+                    : t === 'image'
+                      ? '生图/上传'
+                      : t === 'audio'
+                        ? '配音/上传'
+                        : '生视频/上传'}
               </span>
             </button>
           ))
@@ -213,6 +239,12 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
   }
 
   if (menu.kind === 'edge') {
+    const edgeObj = props.edges.find((e) => e.source_id === menu.sourceId && e.target_id === menu.targetId)
+    const curRole: EdgeRole = edgeObj?.role ?? 'default'
+    const srcNode = props.nodes.find((n) => n.id === menu.sourceId)
+    const dstNode = props.nodes.find((n) => n.id === menu.targetId)
+    const isImageToVideo = Boolean(srcNode && dstNode && outputKind(srcNode) === 'image' && dstNode.type === 'video')
+
     return (
       <div
         ref={ref}
@@ -222,6 +254,33 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
         aria-label="连线右键菜单"
       >
         <div className="drama-canvas-menu-section-title">连线操作</div>
+        {capabilities.canEdit && isImageToVideo && (
+          <>
+            {(
+              [
+                { role: 'first_frame', label: '设为视频首帧' },
+                { role: 'last_frame', label: '设为视频尾帧' },
+                { role: 'reference', label: '设为参考图' },
+                { role: 'default', label: '恢复默认角色' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.role}
+                type="button"
+                className="drama-canvas-menu-item"
+                disabled={curRole === opt.role}
+                onClick={() => run(() => props.onChangeEdgeRole(menu.sourceId, menu.targetId, opt.role))}
+              >
+                <span className="drama-canvas-menu-item-main">
+                  <SwapOutlined />
+                  <span>{opt.label}</span>
+                </span>
+                {curRole === opt.role && <span className="drama-canvas-menu-shortcut">当前</span>}
+              </button>
+            ))}
+            <div className="drama-canvas-menu-divider" />
+          </>
+        )}
         {capabilities.canEdit && (
           <button
             type="button"
@@ -420,6 +479,120 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
             </span>
           </button>
         )}
+        {!isMulti && capabilities.canGenerate && node.type === 'image' && !isRunning && previewImgId && (
+          <>
+            <button
+              type="button"
+              className="drama-canvas-menu-item"
+              onClick={() => run(() => props.onOpenImageStudio(node.id, previewImgId))}
+            >
+              <span className="drama-canvas-menu-item-main">
+                <HighlightOutlined />
+                <span>图像精修（重绘 / 扩图 / 放大 / 抠图）</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="drama-canvas-menu-item"
+              onClick={() => run(() => props.onOpenDirectorRig(node.id))}
+            >
+              <span className="drama-canvas-menu-item-main">
+                <CameraOutlined />
+                <span>3D 导演机位台重拍</span>
+              </span>
+            </button>
+          </>
+        )}
+        {!isMulti && !isRef && capabilities.canEdit && node.type === 'image' && !isRunning && previewImgId && (
+          <>
+            <button
+              type="button"
+              className="drama-canvas-menu-item"
+              onClick={() => run(() => props.onSplitGrid(node.id, 3, 3))}
+            >
+              <span className="drama-canvas-menu-item-main">
+                <AppstoreOutlined />
+                <span>3×3 宫格切图展开（9 镜）</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="drama-canvas-menu-item"
+              onClick={() => run(() => props.onSplitGrid(node.id, 2, 2))}
+            >
+              <span className="drama-canvas-menu-item-main">
+                <AppstoreOutlined />
+                <span>2×2 宫格切图展开（4 镜）</span>
+              </span>
+            </button>
+          </>
+        )}
+        {!isMulti &&
+          !isRef &&
+          capabilities.canPromote &&
+          (node.type === 'image' || node.type === 'video') &&
+          node.current_result?.status === 'ready' &&
+          Boolean(node.current_result.media_object_id) && (
+            <button
+              type="button"
+              className="drama-canvas-menu-item"
+              onClick={() => run(() => props.onOpenPromote(node.id))}
+            >
+              <span className="drama-canvas-menu-item-main">
+                <SendOutlined />
+                <span>回写至剧内{node.type === 'image' ? '资产' : '分镜'}</span>
+              </span>
+            </button>
+          )}
+        {!isMulti &&
+          !isRef &&
+          capabilities.canEdit &&
+          node.type === 'script' &&
+          Array.isArray(node.current_result?.params?.shots) &&
+          node.current_result.params.shots.length > 0 && (
+            <button
+              type="button"
+              className="drama-canvas-menu-item"
+              onClick={() => run(() => props.onOpenEpisodeWriteback(node.id))}
+            >
+              <span className="drama-canvas-menu-item-main">
+                <ExportOutlined />
+                <span>批量写入剧集分镜表</span>
+              </span>
+            </button>
+          )}
+        {!isMulti &&
+          capabilities.canEdit &&
+          node.type === 'video' &&
+          !isRunning &&
+          Boolean(
+            isRef
+              ? !node.reference?.deleted && node.reference?.media_object_id
+              : node.current_result?.status === 'ready' && node.current_result.media_object_id,
+          ) && (
+            <>
+              <button
+                type="button"
+                className="drama-canvas-menu-item"
+                onClick={() => run(() => props.onExtractFrame(node.id, 'last', true))}
+              >
+                <span className="drama-canvas-menu-item-main">
+                  <StepForwardOutlined />
+                  <span>抽尾帧并续拍下一镜</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="drama-canvas-menu-item"
+                onClick={() => run(() => props.onExtractFrame(node.id, 'last', false))}
+              >
+                <span className="drama-canvas-menu-item-main">
+                  <PictureOutlined />
+                  <span>仅抽取尾帧为图片节点</span>
+                </span>
+              </button>
+            </>
+          )}
         {capabilities.canEdit && !isMulti && downstreamTypes.length > 0 && (
           <>
             <div className="drama-canvas-menu-divider" />
@@ -558,7 +731,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
       {capabilities.canEdit && (
         <>
           <div className="drama-canvas-menu-section-title">在此处新建</div>
-          {(['text', 'image', 'video'] as NodeType[]).map((t) => (
+          {(['text', 'script', 'image', 'audio', 'video'] as NodeType[]).map((t) => (
             <button
               key={t}
               type="button"

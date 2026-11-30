@@ -27,10 +27,12 @@ import {
 } from 'react'
 import { useResolvedTheme } from '../../../theme/themeStore'
 import { usePalette } from '../../../theme/usePalette'
+import { AudioCanvasNode } from './CanvasAudioNode'
 import CanvasContextMenu, { type CanvasMenuState } from './CanvasContextMenu'
 import { DramaCanvasEdge } from './CanvasEdge'
 import { CanvasMiniMap } from './CanvasMiniMap'
 import { GroupCanvasNode, ImageCanvasNode, TextCanvasNode, VideoCanvasNode } from './CanvasNodes'
+import { ScriptCanvasNode } from './CanvasScriptNode'
 import { CanvasBottomControls, CanvasMultiSelectBar } from './CanvasToolbarOverlays'
 import {
   parseDragRefPayload,
@@ -52,11 +54,13 @@ import {
   type CanvasNodeActions,
 } from './nodeContext'
 import type { NodeTaskState } from './taskState'
-import type { CanvasDetail, CanvasViewport, NodeType } from './types'
+import type { CanvasDetail, CanvasViewport, EdgeRole, NodeType } from './types'
 
 const CANVAS_NODE_TYPES = {
   text: TextCanvasNode,
+  script: ScriptCanvasNode,
   image: ImageCanvasNode,
+  audio: AudioCanvasNode,
   video: VideoCanvasNode,
   group: GroupCanvasNode,
 }
@@ -106,6 +110,7 @@ export interface CanvasGraphProps {
     groupIds: string[],
   ) => void
   onDeleteEdge: (sourceId: string, targetId: string) => void
+  onChangeEdgeRole: (sourceId: string, targetId: string, role: EdgeRole) => void
   onDisconnectNodeEdges: (nodeId: string, direction: 'in' | 'out' | 'all') => void
   onViewportCommit: (viewport: CanvasViewport) => void
   onDropRef: (payload: DragRefPayload, position: { x: number; y: number }) => void
@@ -163,6 +168,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     onInvalidConnect,
     onDeleteElements,
     onDeleteEdge,
+    onChangeEdgeRole,
     onViewportCommit,
     onDropRef,
     onDropWorkflow,
@@ -282,11 +288,11 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     }
   }, [graphHandleRef, rf, onSelectionChange])
 
-  // 预计算每个节点的入参统计（按输出类型区分文本/参考图）与出边数
+  // 预计算每个节点的入参统计（按输出类型区分文本/参考图/音轨）与出边数
   const portStats = useMemo(() => {
     const nodeById = new Map(canvas.nodes.map((n) => [n.id, n]))
-    const stats = new Map<string, { inText: number; inImage: number; out: number }>()
-    for (const n of canvas.nodes) stats.set(n.id, { inText: 0, inImage: 0, out: 0 })
+    const stats = new Map<string, { inText: number; inImage: number; inAudio: number; out: number }>()
+    for (const n of canvas.nodes) stats.set(n.id, { inText: 0, inImage: 0, inAudio: 0, out: 0 })
     for (const e of canvas.edges) {
       const src = nodeById.get(e.source_id)
       const dstStat = stats.get(e.target_id)
@@ -296,6 +302,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
         const kind = outputKind(src)
         if (kind === 'text') dstStat.inText += 1
         else if (kind === 'image') dstStat.inImage += 1
+        else if (kind === 'audio') dstStat.inAudio += 1
       }
     }
     return stats
@@ -340,14 +347,24 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     const businessNodes: CanvasFlowNode[] = canvas.nodes.map((node) => {
       const stat = portStats.get(node.id)
       const measured = measuredSizes[node.id]
-      const fallbackH = node.type === 'text' ? 196 : node.type === 'image' ? 250 : 260
+      const fallbackW = node.type === 'script' ? 340 : node.type === 'audio' ? 300 : DEFAULT_NODE_WIDTH
+      const fallbackH =
+        node.type === 'text'
+          ? 196
+          : node.type === 'script'
+            ? 320
+            : node.type === 'audio'
+              ? 248
+              : node.type === 'image'
+                ? 250
+                : 260
       return {
         id: node.id,
         type: node.type,
         position: dragPositions[node.id] ?? { x: node.x, y: node.y },
         ...(node.width != null ? { width: node.width } : {}),
         ...(node.height != null ? { height: node.height } : {}),
-        initialWidth: node.width ?? measured?.width ?? DEFAULT_NODE_WIDTH,
+        initialWidth: node.width ?? measured?.width ?? fallbackW,
         initialHeight: node.height ?? measured?.height ?? fallbackH,
         zIndex: 1,
         selected: selectedNodeIds.has(node.id),
@@ -358,6 +375,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           submitting: submittingNodes.has(node.id),
           incomingTextCount: stat?.inText ?? 0,
           incomingImageCount: stat?.inImage ?? 0,
+          incomingAudioCount: stat?.inAudio ?? 0,
           outgoingCount: stat?.out ?? 0,
         },
       }
@@ -379,6 +397,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   ])
 
   const rfEdges = useMemo<CanvasFlowEdge[]>(() => {
+    const nodeById = new Map(canvas.nodes.map((n) => [n.id, n]))
     const runningTargetIds = new Set<string>(Object.keys(tasksByNode))
     for (const n of canvas.nodes) {
       if (n.latest_result?.status === 'pending' || n.latest_result?.status === 'generating') {
@@ -388,7 +407,18 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     return canvas.edges.map((edge) => {
       const id = edgeKey(edge.source_id, edge.target_id)
       const isSelected = selectedEdgeIds.has(id)
-      const stroke = isSelected ? palette.danger : palette.primary
+      const role: EdgeRole = edge.role ?? 'default'
+      const srcNode = nodeById.get(edge.source_id)
+      const dstNode = nodeById.get(edge.target_id)
+      const stroke = isSelected
+        ? palette.danger
+        : role === 'first_frame'
+          ? palette.success
+          : role === 'last_frame'
+            ? palette.warning
+            : role === 'audio'
+              ? palette.series.coherence
+              : palette.primary
       return {
         id,
         type: 'drama',
@@ -401,11 +431,15 @@ function CanvasGraphInner(props: CanvasGraphProps) {
         data: {
           canEdit,
           targetRunning: runningTargetIds.has(edge.target_id),
+          role,
+          sourceKind: srcNode ? outputKind(srcNode) : null,
+          targetType: dstNode?.type ?? 'video',
           onDeleteEdge,
+          onChangeEdgeRole,
         },
       }
     })
-  }, [canvas.edges, canvas.nodes, tasksByNode, selectedEdgeIds, palette, canEdit, onDeleteEdge])
+  }, [canvas.edges, canvas.nodes, tasksByNode, selectedEdgeIds, palette, canEdit, onDeleteEdge, onChangeEdgeRole])
 
   const onNodesChange = useCallback(
     (changes: NodeChange<CanvasFlowNode>[]) => {
@@ -755,12 +789,12 @@ function CanvasGraphInner(props: CanvasGraphProps) {
       }
       if (event.dataTransfer.files && event.dataTransfer.files.length > 0) {
         const mediaFiles = Array.from(event.dataTransfer.files).filter(
-          (f) => f.type.startsWith('image/') || f.type.startsWith('video/'),
+          (f) => f.type.startsWith('image/') || f.type.startsWith('video/') || f.type.startsWith('audio/'),
         )
         if (mediaFiles.length > 0) {
           onDropLocalFiles(mediaFiles, rounded)
         } else {
-          onInvalidConnect('仅支持拖入图片或视频文件')
+          onInvalidConnect('仅支持拖入图片、视频或音频文件')
         }
       }
     },
@@ -1026,6 +1060,13 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           onDuplicateNode={actions.onDuplicateNode}
           onDeleteNodes={(ids) => props.onDeleteElements(ids, [], [])}
           onDeleteEdge={onDeleteEdge}
+          onChangeEdgeRole={onChangeEdgeRole}
+          onExtractFrame={actions.onExtractFrame}
+          onSplitGrid={actions.onSplitGrid}
+          onOpenImageStudio={actions.onOpenImageStudio}
+          onOpenDirectorRig={actions.onOpenDirectorRig}
+          onOpenPromote={actions.onOpenPromote}
+          onOpenEpisodeWriteback={actions.onOpenEpisodeWriteback}
           onDisconnectNodeEdges={props.onDisconnectNodeEdges}
           onFocusNode={(nid) => graphHandleRef.current?.focusNode(nid)}
           onGroupSelected={props.onGroupSelected}

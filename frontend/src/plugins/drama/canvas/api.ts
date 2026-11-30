@@ -2,16 +2,28 @@ import { ApiError, api } from '../../../api/client'
 import type { Task } from '../../../api/types'
 import { dramaWrite } from '../write'
 import type {
+  CandidateCount,
   CanvasDetail,
+  CanvasExpandShotsOut,
+  CanvasExportCreateRequest,
+  CanvasExportRecord,
+  CanvasExtractFrameOut,
+  CanvasGenerateGridOut,
+  CanvasImageEditOut,
+  CanvasImageEditRequest,
   CanvasInputsPreview,
   CanvasOp,
   CanvasPromoteResult,
   CanvasResult,
   CanvasSources,
+  CanvasSplitGridOut,
   CanvasSummary,
   CanvasWorkflow,
   CanvasWorkflowGraph,
+  CanvasWritebackEpisodeShotsOut,
+  ImageAspectRatio,
   RefType,
+  ScriptShotItem,
 } from './types'
 
 const BASE = '/plugins/drama'
@@ -60,12 +72,32 @@ export const canvasApi = {
   runNode: (
     canvasId: number,
     nodeId: string,
-    body?: { ai_config_id?: number | null; expected_config_instance_key?: string | null },
+    body?: {
+      ai_config_id?: number | null
+      expected_config_instance_key?: string | null
+      count?: CandidateCount
+    },
     isCurrent?: () => boolean,
   ) =>
     dramaWrite<Task>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/run`, {
       method: 'POST',
       body: body ?? {},
+      isCurrent,
+    }),
+
+  extractFrame: (
+    canvasId: number,
+    nodeId: string,
+    body?: {
+      position?: 'first' | 'last' | number
+      spawn_next_video?: boolean
+      predict_next_prompt?: boolean
+    },
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasExtractFrameOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/extract-frame`, {
+      method: 'POST',
+      body: body ?? { position: 'last', spawn_next_video: true, predict_next_prompt: true },
       isCurrent,
     }),
 
@@ -88,10 +120,124 @@ export const canvasApi = {
   promoteResult: (
     canvasId: number,
     nodeId: string,
-    body: { target_type: RefType; target_id: number; result_id?: number | null },
+    body: { target_type: RefType; target_id: number; result_id?: number | null; select?: boolean },
     isCurrent?: () => boolean,
   ) =>
     dramaWrite<CanvasPromoteResult>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/promote`, {
+      method: 'POST',
+      body,
+      isCurrent,
+    }),
+
+  writebackAsset: (
+    canvasId: number,
+    nodeId: string,
+    body: { target_type: 'look' | 'scene' | 'prop'; target_id: number; result_id?: number | null; select?: boolean },
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasPromoteResult>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/writeback-asset`, {
+      method: 'POST',
+      body,
+      isCurrent,
+    }),
+
+  writebackShot: (
+    canvasId: number,
+    nodeId: string,
+    body: { target_type: 'shot'; target_id: number; result_id?: number | null; select?: boolean },
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasPromoteResult>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/writeback-shot`, {
+      method: 'POST',
+      body,
+      isCurrent,
+    }),
+
+  writebackEpisodeShots: (
+    canvasId: number,
+    nodeId: string,
+    body: { episode_id: number; mode?: 'append' | 'replace'; shots?: ScriptShotItem[] },
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasWritebackEpisodeShotsOut>(
+      `${BASE}/canvases/${canvasId}/nodes/${nodeId}/writeback-episode-shots`,
+      {
+        method: 'POST',
+        body,
+        isCurrent,
+      },
+    ),
+
+  updateScriptShots: (
+    canvasId: number,
+    nodeId: string,
+    shots: ScriptShotItem[],
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasDetail>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/script-shots`, {
+      method: 'PATCH',
+      body: { shots },
+      isCurrent,
+    }),
+
+  generateGrid: (
+    canvasId: number,
+    nodeId: string,
+    body?: {
+      cols?: 2 | 3
+      rows?: 2 | 3
+      aspect_ratio?: ImageAspectRatio
+      ai_config_id?: number | null
+      expected_config_instance_key?: string | null
+      ref_node_ids?: string[]
+      auto_run?: boolean
+    },
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasGenerateGridOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/generate-grid`, {
+      method: 'POST',
+      body: body ?? { cols: 3, rows: 3, auto_run: true },
+      isCurrent,
+    }),
+
+  splitGrid: (
+    canvasId: number,
+    nodeId: string,
+    body?: {
+      cols?: 2 | 3
+      rows?: 2 | 3
+      trim_margin_ratio?: number
+      spawn_videos?: boolean
+      script_node_id?: string | null
+      group_title?: string
+    },
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasSplitGridOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/split-grid`, {
+      method: 'POST',
+      body: body ?? { cols: 3, rows: 3, spawn_videos: true },
+      isCurrent,
+    }),
+
+  expandShots: (
+    canvasId: number,
+    nodeId: string,
+    body?: { ref_node_ids?: string[]; include_audio?: boolean; group_title?: string },
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasExpandShotsOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/expand-shots`, {
+      method: 'POST',
+      body: body ?? { include_audio: false },
+      isCurrent,
+    }),
+
+  editImage: (
+    canvasId: number,
+    nodeId: string,
+    body: CanvasImageEditRequest,
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasImageEditOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/edit-image`, {
       method: 'POST',
       body,
       isCurrent,
@@ -126,5 +272,20 @@ export const canvasApi = {
   deleteWorkflow: (workflowId: number) =>
     dramaWrite<void>(`${BASE}/canvas-workflows/${workflowId}`, {
       method: 'DELETE',
+    }),
+
+  listExports: (canvasId: number) => api.get<CanvasExportRecord[]>(`${BASE}/canvases/${canvasId}/exports`),
+
+  createExport: (canvasId: number, body: CanvasExportCreateRequest, isCurrent?: () => boolean) =>
+    dramaWrite<Task>(`${BASE}/canvases/${canvasId}/exports`, {
+      method: 'POST',
+      body,
+      isCurrent,
+    }),
+
+  deleteExport: (canvasId: number, exportId: number, isCurrent?: () => boolean) =>
+    dramaWrite<void>(`${BASE}/canvases/${canvasId}/exports/${exportId}`, {
+      method: 'DELETE',
+      isCurrent,
     }),
 }

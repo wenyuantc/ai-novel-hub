@@ -22,6 +22,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   aiConfigApi,
+  AUDIO_HELP,
   EMBEDDING_HELP,
   embeddingDimension,
   MODEL_TYPE_LABELS,
@@ -94,9 +95,19 @@ const MODEL_HINTS: Record<ModelType, Partial<Record<ProviderName, string>>> = {
     anthropic: 'Anthropic 不提供向量模型',
     gemini: '例如：gemini-embedding-001、text-embedding-004',
   },
+  audio: {
+    openai_compat: '例如：tts-1、tts-1-hd、gpt-4o-mini-tts',
+    minimax: '例如：speech-02-hd、speech-02-turbo',
+  },
 }
 
-const MODEL_TYPE_COLORS: Record<ModelType, string> = { text: 'green', image: 'purple', embedding: 'cyan', video: 'blue' }
+const MODEL_TYPE_COLORS: Record<ModelType, string> = {
+  text: 'green',
+  image: 'purple',
+  embedding: 'cyan',
+  video: 'blue',
+  audio: 'magenta',
+}
 
 export default function AIConfigPage() {
   const { message } = App.useApp()
@@ -378,9 +389,11 @@ export default function AIConfigPage() {
                   <Button type="link" size="small" onClick={() => openEdit(r)}>
                     编辑
                   </Button>
-                  {usageSession && <Button type="link" size="small" onClick={() => setPriceTarget({ identity: usageSession.key, config: r })}>
-                    设置单价
-                  </Button>}
+                  {usageSession && r.model_type !== 'audio' && (
+                    <Button type="link" size="small" onClick={() => setPriceTarget({ identity: usageSession.key, config: r })}>
+                      设置单价
+                    </Button>
+                  )}
                   {!r.is_default && (
                     <Button
                       type="link"
@@ -431,7 +444,7 @@ export default function AIConfigPage() {
             name="model_type"
             label="模型类型"
             rules={[{ required: true }]}
-            extra={modelType === 'embedding' ? EMBEDDING_HELP : undefined}
+            extra={modelType === 'embedding' ? EMBEDDING_HELP : modelType === 'audio' ? AUDIO_HELP : undefined}
           >
             <Radio.Group
               optionType="button"

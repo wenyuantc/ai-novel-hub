@@ -125,12 +125,12 @@ export function canvasCapabilities(access: { canEdit: boolean; canUseAI: boolean
   }
 }
 
-/** 按节点类型筛选合法的存回目标：图片→造型/场景/道具，视频→分镜，文本不可存回。 */
+/** 按节点类型筛选合法的存回目标：图片→造型/场景/道具，视频→分镜，其他节点不可直接存回。 */
 export function promoteTargetsForNode(
   nodeType: NodeType,
   sources: CanvasSources | null,
 ): PromoteTargetGroup[] {
-  if (!sources || nodeType === 'text') return []
+  if (!sources || (nodeType !== 'image' && nodeType !== 'video')) return []
   if (nodeType === 'image') {
     const groups: PromoteTargetGroup[] = [
       {

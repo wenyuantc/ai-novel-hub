@@ -68,7 +68,15 @@ export default function AgentChangeCard({ change, busy, acting, confirmationRead
         {canUndoChange(change) && <Popconfirm disabled={!canWrite} title="撤销这项修改？" description="若数据之后又被修改，将提示冲突并保留当前内容。"
           onOpenChange={(open) => { if (open) undoSnapshot.current = { change: { ...change }, scope: captureProjectScope(change.project_id) } }}
           onConfirm={() => { const captured = undoSnapshot.current; if (captured && isProjectScopeCurrent(captured.scope, 'canUseAgent')) onAction(captured.change, 'undo') }}><Button size="small" loading={loading} disabled={!canWrite || !identified || (busy && !loading)}>撤销</Button></Popconfirm>}
-        {change.kind === 'task' && change.status === 'executed' && <Typography.Text type="secondary">此记录未保存可验证的子任务身份，请从任务列表查看。</Typography.Text>}
+        {change.kind === 'task' && change.status === 'executed' && (
+          change.tool_name === 'drama_canvas_run_nodes' ? (
+            <Typography.Text type="secondary">
+              已确认画布拓扑运行计划（{Array.isArray(change.result?.node_ids) ? change.result.node_ids.length : Number(change.result?.node_count ?? 0)} 个节点），当前画布页将自动按上下游顺序启动生成。
+            </Typography.Text>
+          ) : (
+            <Typography.Text type="secondary">此记录未保存可验证的子任务身份，请从任务列表查看。</Typography.Text>
+          )
+        )}
       </Space>
     </Space>
   </Card>

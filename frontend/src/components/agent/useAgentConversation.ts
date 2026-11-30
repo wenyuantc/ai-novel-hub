@@ -10,7 +10,7 @@ import { useProjectRefresh } from '../../hooks/useProjectRefresh'
 import { captureProjectScope, isProjectScopeCurrent, useProjectStore } from '../../stores/project'
 import { useTasksStore } from '../../stores/tasks'
 import {
-  AGENT_RETRY_REJECTED_HINT, agentReadOnlyNotice, agentRetryState, changedResources, mergeToolStep, upsertAgentChange,
+  AGENT_RETRY_REJECTED_HINT, agentReadOnlyNotice, agentRetryState, changedResources, emitDramaCanvasAgentChanges, mergeToolStep, upsertAgentChange,
   type AgentToolStep,
 } from '../../utils/agent'
 import { invalidateProject } from '../../utils/projectRefresh'
@@ -259,7 +259,7 @@ export function useAgentConversation(pid: number, cid: number, onUpdated: () => 
       onToolStart: (e) => setSteps((prev) => mergeToolStep(prev, { ...e, turn_task_id: active.id, turn_task_key: active.task_key })),
       onToolEnd: (e) => setSteps((prev) => mergeToolStep(prev, { ...e, turn_task_id: active.id, turn_task_key: active.task_key })),
       onProposal: (change) => { updateChange(change); refreshSafe() },
-      onExecuted: (change) => { updateChange(change); refreshSafe(); invalidate([change]) },
+      onExecuted: (change) => { updateChange(change); refreshSafe(); invalidate([change]); emitDramaCanvasAgentChanges(pid, [change]) },
     }).then(async (end) => {
       if (end.status === 'detached' || !alive.current) return
       if (end.status === 'lost') {
@@ -282,7 +282,7 @@ export function useAgentConversation(pid: number, cid: number, onUpdated: () => 
       }
       finally { if (following.current === identity) following.current = null }
     })
-  }, [active, canStream, collaborator, lost, follow, refreshSafe, refresh, updateChange, invalidate, onUpdated, accessLost])
+  }, [pid, active, canStream, collaborator, lost, follow, refreshSafe, refresh, updateChange, invalidate, onUpdated, accessLost])
 
   // 兜底轮询发现本轮结束（如网络断流后由可见轮询观察到完成）：失效已执行修改涉及的资源并刷新会话列表。
   useEffect(() => {
@@ -355,7 +355,8 @@ export function useAgentConversation(pid: number, cid: number, onUpdated: () => 
     setActingKey(item.change_key)
     try {
       return await run(async () => {
-        await agentApi.change(pid, item, action)
+        const updated = await agentApi.change(pid, item, action)
+        if (action === 'confirm' || action === 'undo') emitDramaCanvasAgentChanges(pid, [updated])
       }, action === 'undo' ? '已撤销修改' : undefined)
     } finally { if (alive.current) setActingKey(null) }
   }
@@ -363,6 +364,7 @@ export function useAgentConversation(pid: number, cid: number, onUpdated: () => 
     const scope = captureProjectScope(pid)
     const result = await agentApi.turn(pid, task, action, shown)
     if (!isProjectScopeCurrent(scope, 'canUseAgent')) return
+    if (action === 'confirm-all' || action === 'undo') emitDramaCanvasAgentChanges(pid, result.changes)
     if (result.error) message.warning(result.error)
     if (result.notice) message.info(result.notice)
   })

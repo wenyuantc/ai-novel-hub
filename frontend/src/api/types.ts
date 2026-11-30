@@ -339,8 +339,8 @@ export interface ApiKeyRevealed {
 export type ProviderName = 'openai_compat' | 'anthropic' | 'gemini' | 'volcengine' | 'minimax' | 'aliyun_wan'
 
 /** off = 不发送思考参数 */
-/** embedding = 向量模型（知识库与剧情记忆的语义检索；Anthropic 不支持） */
-export type ModelType = 'text' | 'image' | 'embedding' | 'video'
+/** embedding = 向量模型（知识库与剧情记忆的语义检索；Anthropic 不支持）；audio = 音频配音（TTS）模型 */
+export type ModelType = 'text' | 'image' | 'embedding' | 'video' | 'audio'
 
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
@@ -3304,6 +3304,9 @@ export interface AgentPageContext {
   outline_id?: number
   character_id?: number
   selection?: string
+  drama_series_id?: number
+  drama_canvas_id?: number
+  selected_node_ids?: string[]
 }
 
 export interface AgentToolCall { id: string; name: string; arguments: string }

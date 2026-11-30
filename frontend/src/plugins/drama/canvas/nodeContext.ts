@@ -1,7 +1,16 @@
 import { createContext } from 'react'
 import type { Edge, Node } from '@xyflow/react'
 import type { CanvasCapabilities, NodeTaskState } from './taskState'
-import type { CanvasGroup, CanvasNode, GroupColor } from './types'
+import type {
+  CanvasGroup,
+  CanvasNode,
+  CanvasNodeSettings,
+  CanvasSources,
+  EdgeRole,
+  GroupColor,
+  NodeType,
+  ScriptShotItem,
+} from './types'
 
 export interface FlowNodeData extends Record<string, unknown> {
   node: CanvasNode
@@ -9,6 +18,7 @@ export interface FlowNodeData extends Record<string, unknown> {
   submitting: boolean
   incomingTextCount: number
   incomingImageCount: number
+  incomingAudioCount?: number
   outgoingCount: number
 }
 
@@ -20,21 +30,36 @@ export interface GroupFlowNodeData extends Record<string, unknown> {
   runProgressText: string
 }
 
-export type BusinessFlowNode = Node<FlowNodeData, 'text' | 'image' | 'video'>
+export type BusinessFlowNode = Node<FlowNodeData, NodeType>
 export type GroupFlowNode = Node<GroupFlowNodeData, 'group'>
 export type CanvasFlowNode = BusinessFlowNode | GroupFlowNode
 
 export interface DramaEdgeData extends Record<string, unknown> {
   canEdit: boolean
   targetRunning: boolean
+  role: EdgeRole
+  sourceKind: 'text' | 'image' | 'audio' | null
+  targetType: NodeType
   onDeleteEdge: (sourceId: string, targetId: string) => void
+  onChangeEdgeRole: (sourceId: string, targetId: string, role: EdgeRole) => void
 }
 
 export type CanvasFlowEdge = Edge<DramaEdgeData, 'drama'>
 
 export interface CanvasNodeActions {
   capabilities: CanvasCapabilities
+  sources?: CanvasSources | null
   onTextChange: (nodeId: string, text: string) => void
+  onSettingsChange: (nodeId: string, settings: CanvasNodeSettings) => void
+  onSetCurrentResult: (nodeId: string, resultId: number | null) => void
+  onExtractFrame: (nodeId: string, position: 'first' | 'last', spawnNextVideo: boolean) => void
+  onUpdateScriptShots: (nodeId: string, shots: ScriptShotItem[]) => Promise<void>
+  onGenerateGrid: (nodeId: string, cols: 2 | 3, rows: 2 | 3) => void
+  onSplitGrid: (nodeId: string, cols: 2 | 3, rows: 2 | 3) => void
+  onExpandShots: (nodeId: string, includeAudio: boolean) => void
+  onOpenEpisodeWriteback: (nodeId: string) => void
+  onOpenImageStudio: (nodeId: string, mediaObjectId: string) => void
+  onOpenDirectorRig: (nodeId: string) => void
   onRunNode: (nodeId: string) => void
   onCancelNode: (nodeId: string) => void
   onOpenInspector: (nodeId: string) => void
@@ -72,6 +97,16 @@ export const CanvasNodeActionContext = createContext<CanvasNodeActions>({
     canPromote: false,
   },
   onTextChange: noop,
+  onSettingsChange: noop,
+  onSetCurrentResult: noop,
+  onExtractFrame: noop,
+  onUpdateScriptShots: async () => {},
+  onGenerateGrid: noop,
+  onSplitGrid: noop,
+  onExpandShots: noop,
+  onOpenEpisodeWriteback: noop,
+  onOpenImageStudio: noop,
+  onOpenDirectorRig: noop,
   onRunNode: noop,
   onCancelNode: noop,
   onOpenInspector: noop,

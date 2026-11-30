@@ -4,7 +4,7 @@ import { renderToString } from 'react-dom/server'
 import { StaticRouter } from 'react-router-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from '../../stores/auth'
-import { AGENT_RETRY_REJECTED_HINT, AGENT_MODEL_CHANGED_HINT, AGENT_VOIDED_ERROR } from '../../utils/agent'
+import { AGENT_RETRY_REJECTED_HINT, AGENT_MODEL_CHANGED_HINT, AGENT_VOIDED_ERROR, canUndoChange, toolLabel } from '../../utils/agent'
 import { AGENT_OWNER_MODEL_COST, AGENT_OWNER_MODEL_VECTOR_COST, AGENT_OWNER_VECTOR_COST } from '../../utils/kb'
 import AgentTimeline from './AgentTimeline'
 import { changeFixture } from '../../utils/agent.test'
@@ -273,5 +273,44 @@ describe('智能体 UI', () => {
     expect(desktop).toContain('aria-valuemax="720"')
     expect(desktop).toContain('tabindex="0"')
     expect(renderToString(createElement(AgentDock, { ...props, open: false, mobile: false }))).toBe('')
+  })
+  it('短剧画布上下文：显示当前画布标签、导演快捷指令、拓扑运行确认文案，且画布提案不走核心撤销', () => {
+    view.conversation = conversation({
+      detail: { auto_execute: false, mcp_plugin_ids: [], active_task: null, messages: [], changes: [] },
+    })
+    const html = renderToString(
+      createElement(
+        App,
+        null,
+        createElement(
+          StaticRouter,
+          { location: '/projects/3/drama/11/canvas/22' },
+          createElement(AgentConversationView, { pid: 3, cid: 2, onUpdated: () => {}, onCreate: () => {}, creating: false }),
+        ),
+      ),
+    ).replaceAll('<!-- -->', '')
+    expect(html).toContain('当前短剧画布 #22')
+    expect(html).toContain('按当前短剧设定搭建 6 镜分镜生图转视频流')
+
+    const runCard = renderToString(
+      createElement(
+        App,
+        null,
+        createElement(AgentChangeCard, {
+          change: changeFixture({
+            kind: 'task',
+            tool_name: 'drama_canvas_run_nodes',
+            status: 'executed',
+            result: { ok: true, canvas_id: 22, node_ids: ['n1', 'n2'], node_count: 2 },
+          }),
+          onAction: () => {},
+        }),
+      ),
+    ).replaceAll('<!-- -->', '')
+    expect(runCard).toContain('已确认画布拓扑运行计划（2 个节点）')
+    expect(runCard).not.toContain('此记录未保存可验证的子任务身份')
+    expect(toolLabel('drama_canvas_build_graph')).toBe('编排画布节点流')
+    expect(toolLabel('drama_canvas_run_nodes')).toBe('按拓扑运行画布节点')
+    expect(canUndoChange(changeFixture({ tool_name: 'drama_canvas_build_graph', status: 'executed' }))).toBe(false)
   })
 })

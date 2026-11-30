@@ -58,13 +58,41 @@ function makeGroup(id: string, overrides: Partial<CanvasGroup> = {}): CanvasGrou
 
 describe('画布排版、端口规则、对齐与工作流抽取纯逻辑', () => {
   it('allowedTypesForPort 与 DAG 连线规则严格一致', () => {
-    expect(allowedTypesForPort({ type: 'text', ref_type: null }, 'source')).toEqual(['image', 'video', 'text'])
+    expect(allowedTypesForPort({ type: 'text', ref_type: null }, 'source')).toEqual([
+      'image',
+      'video',
+      'text',
+      'script',
+      'audio',
+    ])
+    expect(allowedTypesForPort({ type: 'script', ref_type: null }, 'source')).toEqual([
+      'image',
+      'video',
+      'text',
+      'script',
+      'audio',
+    ])
     expect(allowedTypesForPort({ type: 'image', ref_type: null }, 'source')).toEqual(['video', 'image'])
     expect(allowedTypesForPort({ type: 'image', ref_type: 'look' }, 'source')).toEqual(['video', 'image'])
+    expect(allowedTypesForPort({ type: 'audio', ref_type: null }, 'source')).toEqual(['video'])
     expect(allowedTypesForPort({ type: 'video', ref_type: null }, 'source')).toEqual([])
-    expect(allowedTypesForPort({ type: 'video', ref_type: 'shot' }, 'source')).toEqual(['image', 'video', 'text'])
-    expect(allowedTypesForPort({ type: 'text', ref_type: null }, 'target')).toEqual(['text'])
-    expect(allowedTypesForPort({ type: 'video', ref_type: null }, 'target')).toEqual(['text', 'image'])
+    expect(allowedTypesForPort({ type: 'video', ref_type: 'shot' }, 'source')).toEqual([
+      'image',
+      'video',
+      'text',
+      'script',
+      'audio',
+    ])
+    expect(allowedTypesForPort({ type: 'text', ref_type: null }, 'target')).toEqual(['text', 'script'])
+    expect(allowedTypesForPort({ type: 'script', ref_type: null }, 'target')).toEqual(['text', 'script'])
+    expect(allowedTypesForPort({ type: 'audio', ref_type: null }, 'target')).toEqual(['text', 'script'])
+    expect(allowedTypesForPort({ type: 'image', ref_type: null }, 'target')).toEqual(['text', 'image', 'script'])
+    expect(allowedTypesForPort({ type: 'video', ref_type: null }, 'target')).toEqual([
+      'text',
+      'image',
+      'script',
+      'audio',
+    ])
     expect(allowedTypesForPort({ type: 'image', ref_type: 'scene' }, 'target')).toEqual([])
   })
 

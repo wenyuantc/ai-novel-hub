@@ -3,10 +3,15 @@ import {
   ArrowLeftOutlined,
   EditOutlined,
   FileTextOutlined,
+  OrderedListOutlined,
   PartitionOutlined,
   PictureOutlined,
   RedoOutlined,
+  RobotOutlined,
   SaveOutlined,
+  ScissorOutlined,
+  SoundOutlined,
+  SyncOutlined,
   UndoOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons'
@@ -28,12 +33,19 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { errorMessage } from '../../../api/client'
+import { usePublishAgentContext } from '../../../hooks/useAgentPageContext'
 import { useLoader } from '../../../hooks/useLoader'
 import { useAIConfigStore } from '../../../stores/aiConfigs'
+import {
+  DRAMA_CANVAS_AGENT_EVENT,
+  requestOpenProjectAgent,
+  type DramaCanvasAgentExecutedDetail,
+} from '../../../utils/agent'
 import PageScope, { LoadError, type Access } from '../components/PageScope'
 import { canvasApi } from './api'
 import CanvasGraph, { type CanvasGraphHandle } from './CanvasGraph'
 import CanvasSourcesPanel, { type CanvasSidebarTab } from './CanvasSources'
+import CanvasTimelineDock from './CanvasTimelineDock'
 import { ImageLightboxModal, SaveWorkflowModal, ShortcutsModal } from './CanvasToolbarOverlays'
 import { CanvasSyncController, type CanvasControllerSnapshot } from './controller'
 import type { DragRefPayload, DragWorkflowPayload } from './dragRef'
@@ -54,20 +66,28 @@ import {
   MAX_GROUPS_PER_CANVAS,
   MAX_NODES_PER_CANVAS,
   createNodeId,
+  edgeRoleLabel,
   opSummary,
   validateConnection,
+  validateEdgeRole,
 } from './model'
 import type { CanvasNodeActions } from './nodeContext'
-import NodeDetailsPanel, { PromoteModal } from './NodeDetails'
+import CanvasDirectorRigModal from './CanvasDirectorRigModal'
+import CanvasImageStudioModal from './CanvasImageStudioModal'
+import CanvasWritebackModal from './CanvasWritebackModal'
+import NodeDetailsPanel from './NodeDetails'
 import { canvasCapabilities } from './taskState'
 import type {
   CanvasDetail,
+  CanvasImageEditRequest,
   CanvasNodeSettings,
   CanvasOp,
   CanvasViewport,
   CanvasWorkflowGraph,
+  EdgeRole,
   GroupColor,
   NodeType,
+  ScriptShotItem,
 } from './types'
 import { useCanvasTasks } from './useCanvasTasks'
 import { BUILTIN_WORKFLOW_PRESETS } from './workflowPresets'
@@ -148,13 +168,20 @@ function CanvasWorkspace({
   const [renameForm] = Form.useForm<{ name: string }>()
   const [sidebarOpen, setSidebarOpen] = useState(!isCompact)
   const [sidebarTab, setSidebarTab] = useState<CanvasSidebarTab>('sources')
+  const [timelineOpen, setTimelineOpen] = useState(false)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [selectedNodeIds, setSelectedNodeIds] = useState<ReadonlySet<string>>(() => new Set())
   // 方案 A：单击节点仅高亮选中，点击「详情/历史」/ 双击节点头 / 右键「打开详情」再展开右侧详情栏
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [selectionMode, setSelectionMode] = useState(false)
-  const [promoteTarget, setPromoteTarget] = useState<{ nodeId: string; resultId: number | null } | null>(null)
+  const [promoteTarget, setPromoteTarget] = useState<{
+    nodeId: string
+    resultId: number | null
+    mode: 'media' | 'episode_shots'
+  } | null>(null)
   const [previewTarget, setPreviewTarget] = useState<{ objectId: string; title: string } | null>(null)
+  const [imageStudioTarget, setImageStudioTarget] = useState<{ nodeId: string; mediaObjectId: string } | null>(null)
+  const [directorRigNodeId, setDirectorRigNodeId] = useState<string | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [saveWfDraft, setSaveWfDraft] = useState<{
     graph: CanvasWorkflowGraph
@@ -249,8 +276,12 @@ function CanvasWorkspace({
     [snapshot.serverCanvas.nodes, selectedNodeId],
   )
   const edgeVersion = useMemo(
-    () => canvas.edges.map((e) => `${e.source_id}->${e.target_id}`).sort().join('|'),
+    () => canvas.edges.map((e) => `${e.source_id}->${e.target_id}:${e.role ?? 'default'}`).sort().join('|'),
     [canvas.edges],
+  )
+  const staleNodeIds = useMemo(
+    () => canvas.nodes.filter((n) => n.ref_type == null && Boolean(n.is_stale)).map((n) => n.id),
+    [canvas.nodes],
   )
   const nodeMap = useMemo(() => new Map(canvas.nodes.map((n) => [n.id, n])), [canvas.nodes])
 
@@ -406,6 +437,48 @@ function CanvasWorkspace({
       controller.enqueue({ op: 'delete_edge', source_id: sourceId, target_id: targetId }, { label: '断开连线' })
     },
     [canEditNow, controller],
+  )
+
+  const handleChangeEdgeRole = useCallback(
+    (sourceId: string, targetId: string, role: EdgeRole) => {
+      if (!canEditNow()) return
+      const cur = controller.getSnapshot().localCanvas
+      const src = cur.nodes.find((n) => n.id === sourceId)
+      const dst = cur.nodes.find((n) => n.id === targetId)
+      if (!src || !dst) return
+
+      const ops: CanvasOp[] = []
+      let effectiveEdges = cur.edges
+      if (role === 'first_frame' || role === 'last_frame') {
+        const existing = cur.edges.find(
+          (e) =>
+            e.target_id === targetId &&
+            (e.role ?? 'default') === role &&
+            !(e.source_id === sourceId && e.target_id === targetId),
+        )
+        if (existing) {
+          ops.push({
+            op: 'update_edge',
+            source_id: existing.source_id,
+            target_id: existing.target_id,
+            role: 'reference',
+          })
+          effectiveEdges = cur.edges.map((e) =>
+            e.source_id === existing.source_id && e.target_id === existing.target_id
+              ? { ...e, role: 'reference' as EdgeRole }
+              : e,
+          )
+        }
+      }
+      const check = validateEdgeRole(src, dst, role, effectiveEdges, { sourceId, targetId })
+      if (!check.ok) {
+        message.warning(check.reason)
+        return
+      }
+      ops.push({ op: 'update_edge', source_id: sourceId, target_id: targetId, role })
+      controller.enqueue(ops, { label: `连线设为${edgeRoleLabel(role)}` })
+    },
+    [canEditNow, controller, message],
   )
 
   const handleDisconnectNodeEdges = useCallback(
@@ -850,10 +923,11 @@ function CanvasWorkspace({
       const latestNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nodeId)
       if (!latestNode || latestNode.ref_type != null) return 'detached' as const
       const chosenId = latestNode.settings.ai_config_id ?? null
+      const expectedModelType = latestNode.type === 'script' ? 'text' : latestNode.type
       const seen = aiConfigs.find(
         (cfg) =>
           (chosenId != null && cfg.id === chosenId) ||
-          (chosenId == null && cfg.model_type === latestNode.type && cfg.is_default),
+          (chosenId == null && cfg.model_type === expectedModelType && cfg.is_default),
       )
       return startNodeRun(
         nodeId,
@@ -864,6 +938,7 @@ function CanvasWorkspace({
             {
               ai_config_id: chosenId ?? undefined,
               expected_config_instance_key: seen?.instance_key ?? undefined,
+              count: latestNode.type === 'image' ? (latestNode.settings.candidate_count ?? 1) : undefined,
             },
             canEditNow,
           ),
@@ -1010,6 +1085,186 @@ function CanvasWorkspace({
     void runNodesTopologically('__selection__', selectedNodeIds, '所选节点')
   }, [runNodesTopologically, selectedNodeIds])
 
+  const handleRerunStale = useCallback(() => {
+    if (staleNodeIds.length === 0) return
+    void runNodesTopologically('__stale__', new Set(staleNodeIds), '过期节点')
+  }, [runNodesTopologically, staleNodeIds])
+
+  // M6: 向项目智能体实时同步当前画布上下文与选中节点
+  const publishedSelectedNodeIds = useMemo(
+    () => (selectedNodeIds.size > 0 ? Array.from(selectedNodeIds) : selectedNodeId ? [selectedNodeId] : undefined),
+    [selectedNodeIds, selectedNodeId],
+  )
+  usePublishAgentContext(pid, {
+    drama_series_id: sid,
+    drama_canvas_id: cid,
+    selected_node_ids: publishedSelectedNodeIds,
+  })
+
+  // M6: 监听项目智能体已确认执行的画布提案，自动刷新画布 / 聚焦新节点 / 触发拓扑批量生成
+  const handledAgentChangesRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const handleAgentExecuted = (event: Event) => {
+      const detail = (event as CustomEvent<DramaCanvasAgentExecutedDetail>).detail
+      if (!detail || detail.projectId !== pid || !Array.isArray(detail.changes)) return
+      const fresh = detail.changes.filter((ch) => {
+        const key = `${ch.id}:${ch.status}`
+        if (handledAgentChangesRef.current.has(key)) return false
+        const targetCanvasId = Number(
+          (ch.result && typeof ch.result.canvas_id === 'number' ? ch.result.canvas_id : undefined)
+            ?? (ch.arguments && typeof ch.arguments.canvas_id === 'number' ? ch.arguments.canvas_id : undefined),
+        )
+        if (targetCanvasId !== cid) return false
+        handledAgentChangesRef.current.add(key)
+        return true
+      })
+      if (fresh.length === 0) return
+
+      const hasStructureEdit = fresh.some(
+        (ch) =>
+          ch.tool_name === 'drama_canvas_build_graph' ||
+          ch.tool_name === 'drama_canvas_update_nodes' ||
+          ch.tool_name === 'drama_canvas_apply_workflow' ||
+          ch.tool_name === 'drama_canvas_delete_elements',
+      )
+      const shouldFitView = fresh.some(
+        (ch) =>
+          ch.status === 'executed' &&
+          (ch.tool_name === 'drama_canvas_build_graph' || ch.tool_name === 'drama_canvas_apply_workflow'),
+      )
+      const runChanges = fresh.filter(
+        (ch) => ch.status === 'executed' && ch.tool_name === 'drama_canvas_run_nodes',
+      )
+
+      void (async () => {
+        await refreshFromServerAsync()
+        if (shouldFitView) {
+          window.setTimeout(() => graphHandleRef.current?.fitView(), 80)
+        }
+        if (hasStructureEdit) {
+          message.success('已同步智能体对画布的最新修改')
+        }
+        for (const runCh of runChanges) {
+          const rawIds = runCh.result?.node_ids
+          const nodeIds = Array.isArray(rawIds)
+            ? rawIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
+            : []
+          if (nodeIds.length > 0) {
+            void runNodesTopologically(`agent-run-${runCh.id}`, new Set(nodeIds), '智能体编排的节点')
+          }
+        }
+      })()
+    }
+    window.addEventListener(DRAMA_CANVAS_AGENT_EVENT, handleAgentExecuted)
+    return () => window.removeEventListener(DRAMA_CANVAS_AGENT_EVENT, handleAgentExecuted)
+  }, [pid, cid, refreshFromServerAsync, runNodesTopologically, message])
+
+  const handleExtractFrame = useCallback(
+    async (nodeId: string, position: 'first' | 'last', spawnNextVideo: boolean) => {
+      if (!canEditNow()) return
+      const ready = await ensureSavedBeforeNodeAction()
+      if (!ready) return
+      try {
+        const out = await canvasApi.extractFrame(
+          cid,
+          nodeId,
+          { position, spawn_next_video: spawnNextVideo, predict_next_prompt: spawnNextVideo },
+          canEditNow,
+        )
+        controller.acceptServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] })
+        const focusId = out.video_node_id ?? out.image_node_id
+        setTimeout(() => graphHandleRef.current?.focusNode(focusId), 60)
+        message.success(
+          spawnNextVideo ? '已抽取尾帧并自动连接下一镜头视频节点' : '已抽取视频帧为图片节点',
+        )
+      } catch (e) {
+        message.error(errorMessage(e))
+      }
+    },
+    [canEditNow, ensureSavedBeforeNodeAction, cid, controller, message],
+  )
+
+  const handleUpdateScriptShots = useCallback(
+    async (nodeId: string, shots: ScriptShotItem[]) => {
+      if (!canEditNow()) return
+      const ready = await ensureSavedBeforeNodeAction()
+      if (!ready) return
+      try {
+        const updated = await canvasApi.updateScriptShots(cid, nodeId, shots, canEditNow)
+        controller.acceptServerCanvas({ ...updated, groups: updated.groups ?? [] })
+        message.success(`已保存 ${shots.length} 条分镜修改`)
+      } catch (e) {
+        message.error(errorMessage(e))
+        throw e
+      }
+    },
+    [canEditNow, ensureSavedBeforeNodeAction, cid, controller, message],
+  )
+
+  const handleGenerateGrid = useCallback(
+    async (nodeId: string, cols: 2 | 3, rows: 2 | 3) => {
+      if (!canEditNow() || !canUseAINow()) return
+      const ready = await ensureSavedBeforeNodeAction()
+      if (!ready) return
+      try {
+        const seenImg = aiConfigs.find((cfg) => cfg.model_type === 'image' && cfg.is_default)
+        const out = await canvasApi.generateGrid(
+          cid,
+          nodeId,
+          {
+            cols,
+            rows,
+            ai_config_id: seenImg?.id ?? undefined,
+            expected_config_instance_key: seenImg?.instance_key ?? undefined,
+            auto_run: true,
+          },
+          canEditNow,
+        )
+        controller.acceptServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] })
+        setTimeout(() => graphHandleRef.current?.focusNode(out.grid_node_id), 80)
+        message.success(`已创建 ${rows}×${cols} 宫格分镜节点并开始生图`)
+      } catch (e) {
+        message.error(errorMessage(e))
+      }
+    },
+    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, aiConfigs, cid, controller, message],
+  )
+
+  const handleSplitGrid = useCallback(
+    async (nodeId: string, cols: 2 | 3, rows: 2 | 3) => {
+      if (!canEditNow()) return
+      const ready = await ensureSavedBeforeNodeAction()
+      if (!ready) return
+      try {
+        const out = await canvasApi.splitGrid(cid, nodeId, { cols, rows, spawn_videos: true }, canEditNow)
+        controller.acceptServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] })
+        const firstId = out.image_node_ids[0]
+        if (firstId) setTimeout(() => graphHandleRef.current?.focusNode(firstId), 80)
+        message.success(`已将宫格图切分为 ${out.image_node_ids.length} 组独立镜头流`)
+      } catch (e) {
+        message.error(errorMessage(e))
+      }
+    },
+    [canEditNow, ensureSavedBeforeNodeAction, cid, controller, message],
+  )
+
+  const handleExpandShots = useCallback(
+    async (nodeId: string, includeAudio: boolean) => {
+      if (!canEditNow()) return
+      const ready = await ensureSavedBeforeNodeAction()
+      if (!ready) return
+      try {
+        const out = await canvasApi.expandShots(cid, nodeId, { include_audio: includeAudio }, canEditNow)
+        controller.acceptServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] })
+        setTimeout(() => graphHandleRef.current?.fitView(), 80)
+        message.success(`已展开分镜流水线（共创建 ${out.created_node_ids.length} 个节点）`)
+      } catch (e) {
+        message.error(errorMessage(e))
+      }
+    },
+    [canEditNow, ensureSavedBeforeNodeAction, cid, controller, message],
+  )
+
   const handleTriggerUpload = useCallback(
     (nodeId: string) => {
       if (!canEditNow()) return
@@ -1018,7 +1273,7 @@ function CanvasWorkspace({
       uploadNodeIdRef.current = nodeId
       const input = fileInputRef.current
       if (!input) return
-      input.accept = node.type === 'image' ? 'image/*' : 'video/*'
+      input.accept = node.type === 'image' ? 'image/*' : node.type === 'audio' ? 'audio/*' : 'video/*'
       input.value = ''
       input.click()
     },
@@ -1055,7 +1310,11 @@ function CanvasWorkspace({
       const created: Array<{ id: string; file: File }> = []
       const ops: CanvasOp[] = []
       picked.forEach((file, idx) => {
-        const type: NodeType = file.type.startsWith('video/') ? 'video' : 'image'
+        const type: NodeType = file.type.startsWith('video/')
+          ? 'video'
+          : file.type.startsWith('audio/')
+            ? 'audio'
+            : 'image'
         const id = createNodeId()
         created.push({ id, file })
         ops.push({
@@ -1159,7 +1418,15 @@ function CanvasWorkspace({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isEditableElement(event.target)) return
-      if (renameOpen || shortcutsOpen || Boolean(saveWfDraft) || Boolean(promoteTarget) || Boolean(previewTarget)) {
+      if (
+        renameOpen ||
+        shortcutsOpen ||
+        Boolean(saveWfDraft) ||
+        Boolean(promoteTarget) ||
+        Boolean(previewTarget) ||
+        Boolean(imageStudioTarget) ||
+        Boolean(directorRigNodeId)
+      ) {
         return
       }
       const mod = event.metaKey || event.ctrlKey
@@ -1273,6 +1540,8 @@ function CanvasWorkspace({
     saveWfDraft,
     promoteTarget,
     previewTarget,
+    imageStudioTarget,
+    directorRigNodeId,
     selectedNodeIds,
     clipboard,
     controller,
@@ -1294,16 +1563,62 @@ function CanvasWorkspace({
     [controller],
   )
 
+  const handleSubmitImageEdit = useCallback(
+    async (sourceNodeId: string, req: CanvasImageEditRequest) => {
+      if (!canEditNow() || !canUseAINow()) return
+      const ready = await ensureSavedBeforeNodeAction()
+      if (!ready) return
+      const curNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === sourceNodeId)
+      const chosenId = curNode?.settings.ai_config_id ?? null
+      const seenImg = aiConfigs.find(
+        (cfg) =>
+          (chosenId != null && cfg.id === chosenId) ||
+          (chosenId == null && cfg.model_type === 'image' && cfg.is_default),
+      )
+      const out = await canvasApi.editImage(
+        cid,
+        sourceNodeId,
+        {
+          ...req,
+          ai_config_id: seenImg?.id ?? undefined,
+          expected_config_instance_key: seenImg?.instance_key ?? undefined,
+        },
+        canEditNow,
+      )
+      if (out.canvas) {
+        controller.acceptServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] })
+      } else {
+        refreshFromServer()
+      }
+      if (out.node_id !== sourceNodeId) {
+        setTimeout(() => graphHandleRef.current?.focusNode(out.node_id), 80)
+      }
+      message.success('图像精修任务已发起，完成后将自动刷新结果')
+    },
+    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, controller, aiConfigs, cid, refreshFromServer, message],
+  )
+
   const nodeActions = useMemo<CanvasNodeActions>(
     () => ({
       capabilities,
+      sources: sourcesLoader.data ?? null,
       onTextChange: handleTextChange,
+      onSettingsChange: handleSettingsChange,
+      onSetCurrentResult: handleSetCurrentResult,
+      onExtractFrame: (nid, pos, spawn) => void handleExtractFrame(nid, pos, spawn),
+      onUpdateScriptShots: handleUpdateScriptShots,
+      onGenerateGrid: (nid, cols, rows) => void handleGenerateGrid(nid, cols, rows),
+      onSplitGrid: (nid, cols, rows) => void handleSplitGrid(nid, cols, rows),
+      onExpandShots: (nid, includeAudio) => void handleExpandShots(nid, includeAudio),
+      onOpenEpisodeWriteback: (nid) => setPromoteTarget({ nodeId: nid, resultId: null, mode: 'episode_shots' }),
+      onOpenImageStudio: (nid, mediaObjectId) => setImageStudioTarget({ nodeId: nid, mediaObjectId }),
+      onOpenDirectorRig: (nid) => setDirectorRigNodeId(nid),
       onRunNode: (nid) => void handleRunNode(nid),
       onCancelNode: handleCancelNode,
       onOpenInspector: handleOpenInspector,
       onOpenPromote: (nid) => {
         const cur = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nid)
-        setPromoteTarget({ nodeId: nid, resultId: cur?.current_result_id ?? null })
+        setPromoteTarget({ nodeId: nid, resultId: cur?.current_result_id ?? null, mode: 'media' })
       },
       onTriggerUpload: handleTriggerUpload,
       onDuplicateNode: (nid) => void handleDuplicateNode(nid),
@@ -1323,8 +1638,16 @@ function CanvasWorkspace({
     }),
     [
       capabilities,
+      sourcesLoader.data,
       controller,
       handleTextChange,
+      handleSettingsChange,
+      handleSetCurrentResult,
+      handleExtractFrame,
+      handleUpdateScriptShots,
+      handleGenerateGrid,
+      handleSplitGrid,
+      handleExpandShots,
       handleRunNode,
       handleCancelNode,
       handleOpenInspector,
@@ -1344,6 +1667,12 @@ function CanvasWorkspace({
 
   const saveMeta = SAVE_STATUS_META[snapshot.saveStatus]
   const promoteNode = promoteTarget ? canvas.nodes.find((n) => n.id === promoteTarget.nodeId) ?? null : null
+  const imageStudioNode = imageStudioTarget
+    ? canvas.nodes.find((n) => n.id === imageStudioTarget.nodeId) ?? null
+    : null
+  const directorRigNode = directorRigNodeId
+    ? canvas.nodes.find((n) => n.id === directorRigNodeId) ?? null
+    : null
   const conflict = snapshot.conflict
   const showInspector = inspectorOpen && Boolean(selectedNode)
 
@@ -1396,8 +1725,14 @@ function CanvasWorkspace({
               <Button size="small" icon={<FileTextOutlined />} onClick={() => addNodeAt('text')}>
                 + 文本
               </Button>
+              <Button size="small" icon={<OrderedListOutlined />} onClick={() => addNodeAt('script')}>
+                + 剧本分镜
+              </Button>
               <Button size="small" icon={<PictureOutlined />} onClick={() => addNodeAt('image')}>
                 + 图片
+              </Button>
+              <Button size="small" icon={<SoundOutlined />} onClick={() => addNodeAt('audio')}>
+                + 音频
               </Button>
               <Button size="small" icon={<VideoCameraOutlined />} onClick={() => addNodeAt('video')}>
                 + 视频
@@ -1431,6 +1766,18 @@ function CanvasWorkspace({
                   自动排版
                 </Button>
               </Tooltip>
+              {staleNodeIds.length > 0 && capabilities.canGenerate && (
+                <Tooltip title="按上下游拓扑顺序一键重跑所有已过期节点">
+                  <Button
+                    size="small"
+                    className="drama-canvas-stale-rerun-btn"
+                    icon={<SyncOutlined spin={Boolean(groupRunProgress.__stale__)} />}
+                    onClick={handleRerunStale}
+                  >
+                    重跑过期 ({staleNodeIds.length})
+                  </Button>
+                </Tooltip>
+              )}
               {(snapshot.saveStatus === 'dirty' || snapshot.saveStatus === 'error') && (
                 <Button
                   size="small"
@@ -1442,6 +1789,22 @@ function CanvasWorkspace({
                 </Button>
               )}
             </>
+          )}
+          <Button
+            size="small"
+            type={timelineOpen ? 'primary' : 'default'}
+            ghost={timelineOpen}
+            icon={<ScissorOutlined />}
+            onClick={() => setTimelineOpen((open) => !open)}
+          >
+            时间线成片{(canvas.timeline?.clips?.length ?? 0) > 0 ? ` (${canvas.timeline?.clips?.length})` : ''}
+          </Button>
+          {access.canViewAgent && (
+            <Tooltip title="打开右侧项目智能体，以导演对话编排或运行当前画布">
+              <Button size="small" icon={<RobotOutlined />} onClick={requestOpenProjectAgent}>
+                AI 导演
+              </Button>
+            </Tooltip>
           )}
           <Button
             size="small"
@@ -1597,6 +1960,7 @@ function CanvasWorkspace({
           onInvalidConnect={(reason) => message.warning(reason)}
           onDeleteElements={handleDeleteElements}
           onDeleteEdge={handleDeleteEdge}
+          onChangeEdgeRole={handleChangeEdgeRole}
           onDisconnectNodeEdges={handleDisconnectNodeEdges}
           onViewportCommit={handleViewportCommit}
           onDropRef={(payload, position) =>
@@ -1652,11 +2016,27 @@ function CanvasWorkspace({
               onTriggerUpload={handleTriggerUpload}
               onDuplicateNode={(nid) => void handleDuplicateNode(nid)}
               onDeleteNode={handleDeleteSingleNode}
-              onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid })}
+              onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
             />
           </aside>
         )}
       </div>
+
+      {timelineOpen && (
+        <CanvasTimelineDock
+          canvasId={cid}
+          canvas={canvas}
+          canEdit={capabilities.canEdit}
+          isCurrent={canEditNow}
+          ensureSaved={ensureSavedBeforeNodeAction}
+          onChangeTimeline={(timeline, label) => {
+            if (!canEditNow()) return
+            controller.enqueue([{ op: 'set_timeline', timeline }], { label: label ?? '更新画布时间线' })
+          }}
+          onFocusNode={(nid) => graphHandleRef.current?.focusNode(nid)}
+          onClose={() => setTimelineOpen(false)}
+        />
+      )}
 
       {/* 小屏抽屉 */}
       {isCompact && (
@@ -1727,7 +2107,7 @@ function CanvasWorkspace({
             onTriggerUpload={handleTriggerUpload}
             onDuplicateNode={(nid) => void handleDuplicateNode(nid)}
             onDeleteNode={handleDeleteSingleNode}
-            onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid })}
+            onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
           />
         </Drawer>
       )}
@@ -1756,22 +2136,49 @@ function CanvasWorkspace({
         </Form>
       </Modal>
 
-      {/* 存回弹窗 */}
-      {promoteNode && (
-        <PromoteModal
-          key={`${promoteNode.id}-${promoteTarget?.resultId ?? 'current'}`}
+      {/* 回写资产 / 分镜 / 剧集弹窗 */}
+      {promoteNode && promoteTarget && (
+        <CanvasWritebackModal
+          key={`${promoteNode.id}-${promoteTarget.mode}-${promoteTarget.resultId ?? 'current'}`}
           open
+          mode={promoteTarget.mode}
           canvasId={cid}
           node={promoteNode}
-          resultId={promoteTarget?.resultId ?? null}
+          resultId={promoteTarget.resultId}
           sources={sourcesLoader.data ?? null}
           onClose={() => setPromoteTarget(null)}
-          onPromoted={(msg) => message.success(msg)}
+          onSuccess={(msg) => {
+            message.success(msg)
+            sourcesLoader.reload()
+          }}
         />
       )}
 
       {/* 图片高清灯箱 */}
       <ImageLightboxModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
+
+      {/* 图像精修工坊弹窗（M3） */}
+      {imageStudioNode && imageStudioTarget && (
+        <CanvasImageStudioModal
+          key={`${imageStudioNode.id}-${imageStudioTarget.mediaObjectId}`}
+          open
+          node={imageStudioNode}
+          mediaObjectId={imageStudioTarget.mediaObjectId}
+          onClose={() => setImageStudioTarget(null)}
+          onSubmit={(req) => handleSubmitImageEdit(imageStudioNode.id, req)}
+        />
+      )}
+
+      {/* 3D 导演机位台弹窗（M3） */}
+      {directorRigNode && (
+        <CanvasDirectorRigModal
+          key={directorRigNode.id}
+          open
+          node={directorRigNode}
+          onClose={() => setDirectorRigNodeId(null)}
+          onSubmit={(req) => handleSubmitImageEdit(directorRigNode.id, req)}
+        />
+      )}
 
       {/* 快捷键指南 */}
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
