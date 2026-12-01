@@ -1,5 +1,6 @@
 /** 画布纯逻辑：连线校验、本地应用、操作合并、409 重放与整图覆盖差量计算。 */
 
+import type { DramaSettings } from '../settings'
 import type {
   CanvasDetail,
   CanvasEdge,
@@ -22,6 +23,9 @@ export const MAX_CANVASES_PER_SERIES = 10
 export const MAX_NODES_PER_CANVAS = 300
 export const MAX_GROUPS_PER_CANVAS = 50
 export const MAX_RESULTS_PER_NODE = 24
+
+/** 纯逻辑默认沿用代码限额，页面可传当前运行时设置。 */
+export type CanvasLimits = Partial<Pick<DramaSettings, 'max_nodes_per_canvas' | 'max_groups_per_canvas'>>
 
 export type MinimalNode = Pick<CanvasNode, 'id' | 'type' | 'ref_type'>
 
@@ -736,7 +740,10 @@ export function replayOpsOnServer(
   pendingOps: readonly CanvasOp[],
   baseCanvas: CanvasDetail | null = null,
   sources: CanvasSources | null = null,
+  limits: CanvasLimits = {},
 ): CanvasReplayResult {
+  const maxNodes = limits.max_nodes_per_canvas ?? MAX_NODES_PER_CANVAS
+  const maxGroups = limits.max_groups_per_canvas ?? MAX_GROUPS_PER_CANVAS
   let working = cloneCanvas(serverCanvas)
   const validOps: CanvasOp[] = []
   const droppedOps: CanvasOpIssue[] = []
@@ -755,8 +762,8 @@ export function replayOpsOnServer(
           droppedOps.push({ op, reason: '画布上已存在同 ID 分组', kind: 'dropped' })
           continue
         }
-        if ((working.groups ?? []).length >= MAX_GROUPS_PER_CANVAS) {
-          droppedOps.push({ op, reason: `画布分组数已达上限（${MAX_GROUPS_PER_CANVAS}）`, kind: 'dropped' })
+        if ((working.groups ?? []).length >= maxGroups) {
+          droppedOps.push({ op, reason: `画布分组数已达上限（${maxGroups}）`, kind: 'dropped' })
           continue
         }
         working = applyOpLocally(working, op, sources)
@@ -787,8 +794,8 @@ export function replayOpsOnServer(
           droppedOps.push({ op, reason: '画布上已存在同 ID 节点', kind: 'dropped' })
           continue
         }
-        if (working.nodes.length >= MAX_NODES_PER_CANVAS) {
-          droppedOps.push({ op, reason: `画布节点数已达上限（${MAX_NODES_PER_CANVAS}）`, kind: 'dropped' })
+        if (working.nodes.length >= maxNodes) {
+          droppedOps.push({ op, reason: `画布节点数已达上限（${maxNodes}）`, kind: 'dropped' })
           continue
         }
         const safeOp: CanvasOp =

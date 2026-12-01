@@ -16,6 +16,9 @@ import {
   coalesceOpList,
   coalesceOps,
   replayOpsOnServer,
+  MAX_NODES_PER_CANVAS,
+  MAX_GROUPS_PER_CANVAS,
+  type CanvasLimits,
 } from './model'
 import type { CanvasConflictState, CanvasDetail, CanvasOp, CanvasSources } from './types'
 
@@ -40,6 +43,7 @@ export interface CanvasControllerOptions {
   initial: CanvasDetail
   sources?: CanvasSources | null
   debounceMs?: number
+  limits?: CanvasLimits
   submitOps: (revision: number, ops: CanvasOp[]) => Promise<CanvasDetail>
   onChange?: (snapshot: CanvasControllerSnapshot) => void
 }
@@ -56,6 +60,7 @@ export class CanvasSyncController {
   private notice = ''
   private conflict: CanvasConflictState | null = null
   private sources: CanvasSources | null
+  private limits: CanvasLimits
   private readonly debounceMs: number
   private submitOps: (revision: number, ops: CanvasOp[]) => Promise<CanvasDetail>
   private readonly onChange?: (snapshot: CanvasControllerSnapshot) => void
@@ -66,6 +71,7 @@ export class CanvasSyncController {
     this.serverCanvas = options.initial
     this.localCanvas = options.initial
     this.sources = options.sources ?? null
+    this.limits = options.limits ?? {}
     this.debounceMs = options.debounceMs ?? 450
     this.submitOps = options.submitOps
     this.onChange = options.onChange
@@ -73,6 +79,21 @@ export class CanvasSyncController {
 
   setSources(sources: CanvasSources | null): void {
     this.sources = sources
+  }
+
+  setLimits(limits: CanvasLimits): void {
+    const next = {
+      max_nodes_per_canvas: limits.max_nodes_per_canvas ?? MAX_NODES_PER_CANVAS,
+      max_groups_per_canvas: limits.max_groups_per_canvas ?? MAX_GROUPS_PER_CANVAS,
+    }
+    if ((this.limits.max_nodes_per_canvas ?? MAX_NODES_PER_CANVAS) === next.max_nodes_per_canvas
+      && (this.limits.max_groups_per_canvas ?? MAX_GROUPS_PER_CANVAS) === next.max_groups_per_canvas) return
+    this.limits = next
+    if (this.conflict) {
+      const replay = replayOpsOnServer(this.conflict.serverCanvas, this.conflict.pendingOps, this.serverCanvas, this.sources, this.limits)
+      this.conflict = { ...this.conflict, replay }
+      this.emit()
+    }
   }
 
   setSubmitOps(submitOps: (revision: number, ops: CanvasOp[]) => Promise<CanvasDetail>): void {
@@ -139,7 +160,7 @@ export class CanvasSyncController {
       // 处于冲突态时仍然允许继续编辑本地副本，不丢内容，但暂停自动提交直至用户确认冲突处理方式
       const merged = coalesceOpList(this.conflict.pendingOps, list)
       const localCanvas = applyOpsLocally(this.conflict.localCanvas, list, this.sources)
-      const replay = replayOpsOnServer(this.conflict.serverCanvas, merged, this.serverCanvas, this.sources)
+      const replay = replayOpsOnServer(this.conflict.serverCanvas, merged, this.serverCanvas, this.sources, this.limits)
       this.conflict = { ...this.conflict, localCanvas, pendingOps: merged, replay }
       this.localCanvas = localCanvas
       this.pendingOps = merged
@@ -245,7 +266,7 @@ export class CanvasSyncController {
       this.inFlightOps = []
       if (isStaleRevisionError(err)) {
         const latestServer = err.body.canvas
-        const replay = replayOpsOnServer(latestServer, combined, baseBeforeFlush, this.sources)
+        const replay = replayOpsOnServer(latestServer, combined, baseBeforeFlush, this.sources, this.limits)
         if (replay.canAutoReplay) {
           this.serverCanvas = latestServer
           this.pendingOps = replay.validOps
@@ -357,7 +378,7 @@ export class CanvasSyncController {
     if (this.disposed) return
     if (fresh.revision < this.serverCanvas.revision) return
     if (this.conflict !== null) {
-      const replay = replayOpsOnServer(fresh, this.conflict.pendingOps, this.serverCanvas, this.sources)
+      const replay = replayOpsOnServer(fresh, this.conflict.pendingOps, this.serverCanvas, this.sources, this.limits)
       this.conflict = { ...this.conflict, serverCanvas: fresh, replay }
       this.emit()
       return

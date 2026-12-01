@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AuditCleanupPreview, AuditSummary } from '../api/types'
+import { AUDIT_ACTION } from '../api/auditLogs'
 import { auditActorLabel, auditDateRange, auditFilterQuery, auditRangeLabel, auditSummaryRows, auditTargetLabel, auditValidPage, cleanupPreviewUsable, createAuditRequestGate } from './auditLogs'
 
 const range = { from_at: '2026-10-29T16:00:00.000Z', to_at: '2026-10-31T16:00:00.000Z' }
@@ -64,6 +65,31 @@ describe('清理确认与过期异步隔离', () => {
 })
 
 describe('只读审计摘要', () => {
+  it('展示插件字段键、各类型的前后值和恢复默认标记，保留空字符串', () => {
+    const summary: AuditSummary = {
+      changed_fields: [], changes: [], word_count_before: null, word_count_after: null,
+      body_chars_before: null, body_chars_after: null, reference_count_before: null, reference_count_after: null,
+      affected_count: null, affected_ids: [], ids_truncated: false, chapter_count: null, version_count: null,
+      from_at: null, to_at: null, expected_count: null, deleted_count: null, high_water_id: null,
+      plugin_settings_changes: [
+        { key: 'max_canvases_per_series', before: 15, after: 10, reset_to_default: true },
+        { key: 'enabled', before: true, after: false, reset_to_default: false },
+        { key: 'caption', before: '旧标题', after: '', reset_to_default: false },
+        { key: 'mode', before: 'standard', after: 'wide', reset_to_default: true },
+      ],
+    }
+    expect(AUDIT_ACTION['feature_plugin.settings_update']).toBe('更新功能插件设置')
+    expect(auditSummaryRows(summary, 'feature_plugin.settings_update')).toEqual([
+      { label: '变更字段', value: '无字段变更 / 不适用' },
+      { label: 'max_canvases_per_series', value: '15 → 10（已恢复默认）' },
+      { label: 'enabled', value: '是 → 否' },
+      { label: 'caption', value: '"旧标题" → ""' },
+      { label: 'mode', value: '"standard" → "wide"（已恢复默认）' },
+    ])
+    expect(auditSummaryRows({ ...summary, plugin_settings_changes: undefined })).toEqual([
+      { label: '变更字段', value: '无字段变更 / 不适用' },
+    ])
+  })
   it('系统actor不伪造用户ID，生命周期摘要按明确字段展示', () => {
     expect(auditActorLabel({ actor_username: '系统自动清理', actor_user_id: null })).toBe('系统自动清理（系统）')
     expect(auditActorLabel({ actor_username: '历史管理员', actor_user_id: 7 })).toBe('历史管理员 · #7')

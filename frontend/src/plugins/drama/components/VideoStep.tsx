@@ -16,6 +16,7 @@ import ReferencePreview from './ReferencePreview'
 import ShotInspector from './ShotInspector'
 import VideoConfirm from './VideoConfirm'
 import VideoVersions from './VideoVersions'
+import { useDramaSettings } from '../settings'
 
 /** 分镜选择、服务端参考预览与持久视频版本分栏展示，状态刷新不覆盖本地编辑。 */
 export default function VideoStep({
@@ -33,6 +34,7 @@ export default function VideoStep({
   reloadKey: number
   onDirty: (value: boolean) => void
 }) {
+  const { max_videos_per_shot: maxVideos, max_batch_video_shots: maxBatchVideos } = useDramaSettings()
   const source = useAIModelSource('video')
   const content = useLoader(
     useCallback(async () => {
@@ -108,7 +110,7 @@ export default function VideoStep({
   const ownVersions = allVersions.filter((row) => row.shot_id === shot.id)
   const readyFor = (item: Shot) =>
     item.video_prompt.trim() &&
-    allVersions.filter((row) => row.shot_id === item.id).length < 10 &&
+    allVersions.filter((row) => row.shot_id === item.id).length < maxVideos &&
     !allVersions.some((row) => row.shot_id === item.id && (row.status === 'pending' || row.status === 'generating'))
   const numberFor = (id: number) => shots.findIndex((item) => item.id === id) + 1
   const selected = shots.filter((item) => checked.includes(item.id))
@@ -138,7 +140,7 @@ export default function VideoStep({
             <>
               <Button
                 icon={<CheckSquareOutlined />}
-                onClick={() => setChecked(shots.filter(readyFor).slice(0, 30).map((item) => item.id))}
+                onClick={() => setChecked(shots.filter(readyFor).slice(0, maxBatchVideos).map((item) => item.id))}
                 disabled={dirty || action?.pending}
               >
                 勾选可生成分镜
@@ -146,7 +148,7 @@ export default function VideoStep({
               <Button
                 type="primary"
                 icon={<VideoCameraAddOutlined />}
-                disabled={!canGenerate || !selected.length || selected.some((item) => !readyFor(item))}
+                disabled={!canGenerate || !selected.length || selected.length > maxBatchVideos || selected.some((item) => !readyFor(item))}
                 onClick={() => setConfirm(selected)}
               >
                 生成所选（{selected.length}）
@@ -156,7 +158,7 @@ export default function VideoStep({
         </Space>
         <span className="drama-video-stats" role="status">
           {allVersions.filter((row) => row.status === 'ready').length} 个已完成版本；
-          {allVersions.filter((row) => row.status === 'failed').length} 个失败版本
+          {allVersions.filter((row) => row.status === 'failed').length} 个失败版本；单次最多 {maxBatchVideos} 条分镜
         </span>
       </div>
       <div className="drama-video-layout">
@@ -186,7 +188,7 @@ export default function VideoStep({
                   <Checkbox
                     aria-label={'勾选第 ' + numberFor(item.id) + ' 条分镜'}
                     checked={checked.includes(item.id)}
-                    disabled={!readyFor(item) || dirty || action?.pending}
+                    disabled={!readyFor(item) || dirty || action?.pending || (!checked.includes(item.id) && checked.length >= maxBatchVideos)}
                     onChange={(event) =>
                       setChecked((old) =>
                         event.target.checked ? [...old, item.id] : old.filter((id) => id !== item.id),
@@ -251,7 +253,6 @@ export default function VideoStep({
               </Button>
             )}
           </Flex>
-          {ownVersions.length >= 10 && <Alert type="info" showIcon message="已达 10 个版本上限，请先删除旧版本。" />}
           <VideoVersions
             versions={ownVersions}
             canEdit={access.canEdit}
@@ -265,7 +266,9 @@ export default function VideoStep({
           shots={confirm}
           binding={binding}
           access={access}
-          onConfirm={(ids) => action?.generate?.(ids)}
+          onConfirm={(ids) => {
+            if (ids.length <= maxBatchVideos && shots.filter((item) => ids.includes(item.id)).every(readyFor)) action?.generate?.(ids)
+          }}
           onClose={() => setConfirm(null)}
         />
       )}

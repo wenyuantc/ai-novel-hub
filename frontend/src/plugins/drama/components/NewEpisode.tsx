@@ -6,6 +6,7 @@ import { outlineProApi } from '../../../api/outlines'
 import { useLoader } from '../../../hooks/useLoader'
 import { dramaApi } from '../api'
 import { chapterSelectionError, orderedChapterIds } from '../chapters'
+import { useDramaSettings } from '../settings'
 import { LoadError } from './PageScope'
 
 export default function NewEpisode({
@@ -21,6 +22,7 @@ export default function NewEpisode({
   created: (id: number) => void
   current: () => boolean
 }) {
+  const { max_source_chapters_per_episode: maxChapters, max_episode_source_chars: maxSourceChars } = useDramaSettings()
   const { data, error, reload } = useLoader(
     useCallback(() => Promise.all([chapterApi.list(pid), outlineProApi.tree(pid)]), [pid]),
   )
@@ -49,7 +51,8 @@ export default function NewEpisode({
         label: '第 ' + chapter.chapter_no + ' 章 ' + chapter.title + '（' + chapter.word_count + ' 字）',
       })
   }
-  const invalid = mode === 'chapter' ? chapterSelectionError(chapters, selected) : null
+  const invalid = mode === 'chapter' ? chapterSelectionError(chapters, selected, maxChapters)
+    : Array.from(text).length > maxSourceChars ? `原始内容不能超过 ${maxSourceChars} 字` : null
   const save = async () => {
     if (!current() || saving || invalid || !title.trim()) return
     setSaving(true)
@@ -106,7 +109,7 @@ export default function NewEpisode({
           <Form.Item
             label="选取连续章节"
             validateStatus={invalid ? 'error' : undefined}
-            help={invalid || '建集时保存正文快照，之后可在工作台修改。'}
+            help={invalid || `每集最多关联 ${maxChapters} 章、原始内容不超过 ${maxSourceChars} 字；建集时保存正文快照。`}
           >
             {error ? (
               <LoadError error={error} reload={reload} />
@@ -115,6 +118,7 @@ export default function NewEpisode({
                 aria-label="选取连续章节"
                 placeholder="选择一段连续的小说章节"
                 mode="multiple"
+                maxCount={maxChapters}
                 showSearch
                 optionFilterProp="label"
                 loading={!data}
@@ -125,12 +129,12 @@ export default function NewEpisode({
             )}
           </Form.Item>
         ) : (
-          <Form.Item label="原始内容" htmlFor="drama-source">
+          <Form.Item label="原始内容" htmlFor="drama-source" validateStatus={invalid ? 'error' : undefined} help={invalid || `最多 ${maxSourceChars} 字`}>
             <Input.TextArea
               id="drama-source"
               placeholder="输入本集的原始剧情文本或大纲要点"
               rows={6}
-              maxLength={60000}
+              maxLength={maxSourceChars}
               value={text}
               onChange={(e) => setText(e.target.value)}
             />

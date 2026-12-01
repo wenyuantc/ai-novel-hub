@@ -5,6 +5,11 @@ import ShotInspector from './ShotInspector'
 import type { Shot } from '../shots'
 import type { DramaAssets } from '../assetTypes'
 
+vi.mock('../settings', async (original) => {
+  const actual = await original<typeof import('../settings')>()
+  return { ...actual, useDramaSettings: () => ({ ...actual.DEFAULT_DRAMA_SETTINGS, shot_duration_min_seconds: 12, shot_duration_max_seconds: 90 }) }
+})
+
 const shot: Shot = {
   id: 6,
   episode_id: 8,
@@ -71,5 +76,9 @@ describe('分镜检查器', () => {
     )
     expect(html).toContain('保存分镜')
     expect(html).toContain('生成视频提示词')
+    expect(html).toContain('min="12"')
+    expect(html).toContain('max="90"')
+    expect(html).toContain('value="8"')
+    expect(html).toContain('已有时长保留')
   })
 })

@@ -2,8 +2,9 @@ import { ReloadOutlined } from '@ant-design/icons'
 import { Button, Drawer, Select, Space, Tag, Typography } from 'antd'
 import { useMemo, useState } from 'react'
 import { CanvasCommentThreadList, CommentAnchorLabel, CommentComposer } from './CanvasCommentThreadList'
-import { countUnresolvedComments, filterCanvasComments } from './comments'
+import { countCommentsWithReplies, countUnresolvedComments, filterCanvasComments } from './comments'
 import { nodeDisplayTitle } from './model'
+import { useDramaSettings } from '../settings'
 import type { CanvasCommentAnchor, CanvasCommentControls } from './reviewTypes'
 import type { CanvasCommentStatus, CanvasCommentTargetType, CanvasCommentThread, CanvasDetail } from './types'
 
@@ -31,6 +32,8 @@ const TARGET_OPTIONS: Array<{ value: CanvasCommentTargetType | 'all'; label: str
 function DrawerContents({
   canvas, review, onJump, selectedCommentId, initialNodeId, draft, onDraftClose,
 }: Omit<CanvasCommentsDrawerProps, 'open' | 'onClose'>) {
+  const settings = useDramaSettings()
+  const totalCount = countCommentsWithReplies(review.items)
   const [status, setStatus] = useState<CanvasCommentStatus>('all')
   const [targetType, setTargetType] = useState<CanvasCommentTargetType | 'all'>('all')
   const [nodeId, setNodeId] = useState<string | null>(initialNodeId ?? null)
@@ -55,7 +58,7 @@ function DrawerContents({
   return (
     <div className="drama-canvas-comments-drawer-content">
       <div className="drama-canvas-comment-summary">
-        <Typography.Text>共 {review.items.length} 条批注</Typography.Text>
+        <Typography.Text>批注及回复 {totalCount} / {settings.max_comments_per_canvas} 条</Typography.Text>
         <Tag color="warning">{countUnresolvedComments(review.items)} 条待处理</Tag>
         <Button size="small" icon={<ReloadOutlined />} loading={review.loading} disabled={review.busy}
           onClick={() => void refresh()}>刷新</Button>
@@ -107,6 +110,7 @@ function DrawerContents({
               <CommentComposer
                 key={draftKey}
                 busy={review.busy}
+                disabled={review.canCreate === false}
                 autoFocus={Boolean(draft)}
                 onSubmit={async (body) => {
                   await review.onCreate({ ...anchor, body })
@@ -124,6 +128,7 @@ function DrawerContents({
           )}
         </div>
       ) : null}
+      {review.canCreate === false ? <Typography.Paragraph type="warning">已达批注及回复上限，可继续查看、解决或删除已有批注。</Typography.Paragraph> : null}
       <CanvasCommentThreadList
         items={items}
         canvas={canvas}

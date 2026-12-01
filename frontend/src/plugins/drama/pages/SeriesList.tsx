@@ -7,6 +7,7 @@ import { useLoader } from '../../../hooks/useLoader'
 import { dramaApi } from '../api'
 import PageScope, { LoadError, type Access } from '../components/PageScope'
 import SeriesForm from '../components/SeriesForm'
+import { useDramaSettings } from '../settings'
 
 function aspectGlyphClass(ratio: string) {
   if (ratio === '9:16') return 'drama-aspect-glyph drama-aspect-glyph-tall'
@@ -15,6 +16,7 @@ function aspectGlyphClass(ratio: string) {
 }
 
 function SeriesList({ pid, access }: { pid: number; access: Access }) {
+  const { max_series_per_project: maxSeries } = useDramaSettings()
   const { data, error, reload } = useLoader(
     useCallback(() => Promise.all([dramaApi.list(pid), dramaApi.styles()]), [pid]),
   )
@@ -27,7 +29,7 @@ function SeriesList({ pid, access }: { pid: number; access: Access }) {
       hint="基于当前作品改编短剧，统一管理剧集剧本、角色场景道具素材与无限创作画布。"
       action={
         access.canEdit && (
-          <Button type="primary" icon={<PlusOutlined />} disabled={!data} onClick={() => setCreate(true)}>
+          <Button type="primary" icon={<PlusOutlined />} disabled={!data || data[0].length >= maxSeries} onClick={() => setCreate(true)}>
             新建短剧
           </Button>
         )
@@ -45,7 +47,7 @@ function SeriesList({ pid, access }: { pid: number; access: Access }) {
             <div className="drama-section-bar-main">
               <h2 className="drama-section-bar-title">
                 全部短剧
-                <span className="drama-count-badge">{data[0].length}</span>
+                <span className="drama-count-badge">{data[0].length} / {maxSeries} 部</span>
               </h2>
             </div>
           </div>
@@ -97,7 +99,7 @@ function SeriesList({ pid, access }: { pid: number; access: Access }) {
           pid={pid}
           styles={data[1]}
           close={() => setCreate(false)}
-          current={access.canEditNow}
+          current={() => access.canEditNow() && data[0].length < maxSeries}
           saved={(row) => navigate(path + row.id)}
         />
       )}

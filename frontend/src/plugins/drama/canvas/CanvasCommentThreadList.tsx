@@ -259,6 +259,7 @@ function CommentThread({
           {review.canComment ? (
             <CommentComposer
               busy={review.busy}
+              disabled={review.canCreate === false}
               placeholder={`回复 ${comment.author_name}，最多 2000 字`}
               submitLabel="发送回复"
               onSubmit={async (body) => { await review.onReply(comment.id, body) }}

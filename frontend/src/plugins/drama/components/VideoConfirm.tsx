@@ -8,6 +8,7 @@ import { videoEstimate } from '../mediaState'
 import type { Shot } from '../shots'
 import type { EpisodeModelBinding } from '../useEpisodeModelSettings'
 import type { Access } from './PageScope'
+import { useDramaSettings } from '../settings'
 
 /** 在扣费调用前展示本次分镜数、总秒数与当前价格，提交时再核对模型实例。 */
 export default function VideoConfirm({
@@ -23,6 +24,7 @@ export default function VideoConfirm({
   onConfirm: (ids: number[]) => void
   onClose: () => void
 }) {
+  const { max_batch_video_shots: maxBatchVideos } = useDramaSettings()
   const source = useAIModelSource('video')
   const configs = useAIConfigStore((state) => state.configs)
   const [selection] = useState(() => {
@@ -57,11 +59,12 @@ export default function VideoConfirm({
       cancelText="取消"
       onCancel={onClose}
       okButtonProps={{
-        disabled: !sameModel || price.loading || !shots.length || shots.length > 30 || !!price.error,
+        disabled: !sameModel || price.loading || !shots.length || shots.length > maxBatchVideos || !!price.error,
       }}
       onOk={() => {
         if (
           sameModel &&
+          shots.length > 0 && shots.length <= maxBatchVideos && !price.loading && !price.error &&
           selection.id === binding.configFor('video') &&
           selection.instance === binding.instanceFor?.('video') &&
           access.canUseAINow() &&
@@ -102,7 +105,7 @@ export default function VideoConfirm({
         </Typography.Text>
         {price.error && <Alert type="error" showIcon message={price.error} />}
         {!sameModel && <Alert type="warning" showIcon message="模型选择已变化，请关闭确认框后重新核对。" />}
-        {shots.length > 30 && <Alert type="warning" showIcon message="一次最多生成 30 条分镜，请减少勾选数量。" />}
+        {shots.length > maxBatchVideos && <Alert type="warning" showIcon message={`一次最多生成 ${maxBatchVideos} 条分镜，请减少勾选数量。`} />}
       </Space>
     </Modal>
   )

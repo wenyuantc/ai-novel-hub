@@ -26,6 +26,7 @@ import {
 } from 'antd'
 import { useMemo, useState, type DragEvent } from 'react'
 import MediaImage from '../../../components/media/MediaImage'
+import { useDramaSettings } from '../settings'
 import {
   DRAMA_CANVAS_REF_MIME,
   DRAMA_CANVAS_WORKFLOW_MIME,
@@ -82,6 +83,7 @@ export default function CanvasSourcesPanel({
   onRenameWorkflow: (workflowId: number, name: string, description: string) => Promise<void>
   onDeleteWorkflow: (workflowId: number) => Promise<void>
 }) {
+  const settings = useDramaSettings()
   const [keyword, setKeyword] = useState('')
   const [editingWf, setEditingWf] = useState<CanvasWorkflow | null>(null)
   const [editBusy, setEditBusy] = useState(false)
@@ -221,7 +223,7 @@ export default function CanvasSourcesPanel({
             value={activeTab}
             options={[
               { label: '剧内素材', value: 'sources' },
-              { label: `工作流（${workflows.length}）`, value: 'workflows' },
+              { label: `工作流（${workflows.length}/${settings.max_workflows_per_user}）`, value: 'workflows' },
             ]}
             onChange={(val) => onTabChange(val as CanvasSidebarTab)}
           />

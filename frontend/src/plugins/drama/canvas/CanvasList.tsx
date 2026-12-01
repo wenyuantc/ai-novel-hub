@@ -14,10 +14,11 @@ import { StudioPanel } from '../../../components/StudioUI'
 import { useLoader } from '../../../hooks/useLoader'
 import type { Access } from '../components/PageScope'
 import { canvasApi } from './api'
-import { MAX_CANVASES_PER_SERIES } from './model'
+import { useDramaSettings } from '../settings'
 import type { CanvasSummary } from './types'
 
 export default function CanvasList({ pid, sid, access }: { pid: number; sid: number; access: Access }) {
+  const settings = useDramaSettings()
   const { data, error, reload } = useLoader(useCallback(() => canvasApi.list(sid), [sid]))
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState<CanvasSummary | null>(null)
@@ -40,7 +41,7 @@ export default function CanvasList({ pid, sid, access }: { pid: number; sid: num
   }
 
   const handleCreate = async () => {
-    if (!access.canEditNow() || busy) return
+    if (!access.canEditNow() || busy || (data?.length ?? 0) >= settings.max_canvases_per_series) return
     const values = await form.validateFields()
     const name = values.name.trim()
     if (!name) return
@@ -111,8 +112,8 @@ export default function CanvasList({ pid, sid, access }: { pid: number; sid: num
       </div>
     )
 
-  const reachedLimit = data.length >= MAX_CANVASES_PER_SERIES
-  const quotaPercent = Math.min(100, Math.round((data.length / MAX_CANVASES_PER_SERIES) * 100))
+  const reachedLimit = data.length >= settings.max_canvases_per_series
+  const quotaPercent = Math.min(100, Math.round((data.length / settings.max_canvases_per_series) * 100))
 
   return (
     <StudioPanel>
@@ -123,7 +124,7 @@ export default function CanvasList({ pid, sid, access }: { pid: number; sid: num
           </p>
           <div className="drama-canvas-quota">
             <span>
-              已建 {data.length} / {MAX_CANVASES_PER_SERIES} 张
+              已建 {data.length} / {settings.max_canvases_per_series} 张
             </span>
             <div className="drama-canvas-quota-bar" aria-hidden="true">
               <div className="drama-canvas-quota-fill" style={{ width: `${quotaPercent}%` }} />
@@ -132,7 +133,7 @@ export default function CanvasList({ pid, sid, access }: { pid: number; sid: num
         </div>
         {access.canEdit && (
           <Button type="primary" icon={<PlusOutlined />} disabled={reachedLimit} onClick={openCreate}>
-            {reachedLimit ? `已达上限（${MAX_CANVASES_PER_SERIES}）` : '新建画布'}
+            {reachedLimit ? `已达上限（${settings.max_canvases_per_series}）` : '新建画布'}
           </Button>
         )}
       </div>

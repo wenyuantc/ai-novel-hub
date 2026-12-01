@@ -51,6 +51,7 @@ export default function AppLayout() {
   const groups = studioNavigation(projectId, mcpEnabled, canUseAI, access.canRead && (access.role === 'owner' || isCollaborator), enabledPlugins)
   const current = navigationItem(groups, location.pathname)
   const adminSection = location.pathname.startsWith('/admin/')
+  const pluginSettingsSection = /^\/admin\/plugins\/[^/]+\/settings\/?$/.test(location.pathname)
   const pageName = location.pathname === '/admin/media-storage' ? '媒体存储' : location.pathname === '/admin/plugins' ? '功能插件' : location.pathname === '/settings/security' ? '账号安全' : location.pathname === '/admin/publication-terms' ? '全站发布词表' : location.pathname.startsWith('/admin/ai-usage') ? '全站 AI 用量与费用' : location.pathname.startsWith('/admin/backups') ? '整库备份' : location.pathname.startsWith('/admin/roles') ? '角色与权限' : location.pathname.startsWith('/admin/system-settings') ? '系统设置' : location.pathname.startsWith('/admin/tasks') ? '全站任务监控' : location.pathname.startsWith('/admin/dashboard') ? '管理员首页' : location.pathname.startsWith('/admin/recycle-bin') ? '作品回收站' : location.pathname.startsWith('/admin/audit-logs') ? '操作日志' : location.pathname.startsWith('/admin/projects') ? '作品管理' : location.pathname.startsWith('/admin/users') ? '用户管理' : current?.label ?? '创作空间'
   const initial = Array.from(user?.username ?? '').at(0) ?? '我'
 
@@ -143,7 +144,7 @@ export default function AppLayout() {
         {can(user, 'audit.read') && projectId === null && <Link className="studio-nav-action" to="/admin/audit-logs" aria-current={location.pathname.startsWith('/admin/audit-logs') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><AuditOutlined />操作日志</Link>}
         {can(user, 'backups.read') && projectId === null && <Link className="studio-nav-action" to="/admin/backups" aria-current={location.pathname.startsWith('/admin/backups') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><CloudDownloadOutlined />整库备份</Link>}
         {can(user, 'publication_terms.read') && projectId === null && <Link className="studio-nav-action" to="/admin/publication-terms" aria-current={location.pathname === '/admin/publication-terms' ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><BookOutlined />全站发布词表</Link>}
-        {can(user, 'plugins.read') && projectId === null && <Link className="studio-nav-action" to="/admin/plugins" aria-current={location.pathname === '/admin/plugins' ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><AppstoreOutlined />功能插件</Link>}
+        {can(user, 'plugins.read') && projectId === null && <Link className="studio-nav-action" to="/admin/plugins" aria-current={location.pathname === '/admin/plugins' || pluginSettingsSection ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><AppstoreOutlined />功能插件</Link>}
         {can(user, 'media_storage.read') && projectId === null && <Link className="studio-nav-action" to="/admin/media-storage" aria-current={location.pathname === '/admin/media-storage' ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><DatabaseOutlined />媒体存储</Link>}
         {can(user, 'settings.read') && projectId === null && <Link className="studio-nav-action" to="/admin/system-settings" aria-current={location.pathname.startsWith('/admin/system-settings') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><SettingOutlined />系统设置</Link>}
         {isSuperAdmin(user) && projectId === null && <Link className="studio-nav-action" to="/admin/roles" onClick={() => setNavOpenAt(null)}><TeamOutlined />角色与权限</Link>}
@@ -161,7 +162,8 @@ export default function AppLayout() {
           <nav className="studio-breadcrumb" aria-label="面包屑导航">
             <Link to={administeringOther ? '/admin/projects' : adminSection ? firstAdminPath(user) : '/projects'}>{administeringOther ? '作品管理' : adminSection ? '管理后台' : '我的作品'}</Link><RightOutlined />
             {project && <><Link to={`/projects/${project.id}/overview`} title={project.title}>{project.title}</Link><RightOutlined /></>}
-            <span aria-current="page">{pageName}</span>
+            {pluginSettingsSection && <><Link to="/admin/plugins">功能插件</Link><RightOutlined /></>}
+            <span aria-current="page">{pluginSettingsSection ? '插件设置' : pageName}</span>
           </nav>
           <div className="studio-topbar-account">
             <span className="studio-tagline">把想象，写成一页页故事。</span>

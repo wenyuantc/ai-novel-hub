@@ -10,6 +10,8 @@ export interface CanvasCommentControls {
   loading: boolean
   busy: boolean
   canComment: boolean
+  /** 达到总条数上限仅禁新增，仍可查看、解决和删除。 */
+  canCreate?: boolean
   canResolve: boolean
   canDelete: (comment: CanvasCommentReply) => boolean
   onCreate: (request: CanvasCommentCreateRequest) => Promise<void>

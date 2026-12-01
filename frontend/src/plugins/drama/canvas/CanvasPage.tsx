@@ -46,6 +46,7 @@ import {
   type DramaCanvasAgentExecutedDetail,
 } from '../../../utils/agent'
 import PageScope, { LoadError, type Access } from '../components/PageScope'
+import { useDramaSettings } from '../settings'
 import { canvasApi } from './api'
 import CanvasGraph, { type CanvasGraphHandle } from './CanvasGraph'
 import { CanvasCommentsDrawer } from './CanvasCommentsDrawer'
@@ -69,8 +70,6 @@ import {
   type SubgraphClipboard,
 } from './layout'
 import {
-  MAX_GROUPS_PER_CANVAS,
-  MAX_NODES_PER_CANVAS,
   createNodeId,
   buildNoteSettings,
   nodeDisplayTitle,
@@ -140,6 +139,7 @@ function CanvasWorkspace({
   access: Access
 }) {
   const { message } = App.useApp()
+  const settings = useDramaSettings()
   const screens = Grid.useBreakpoint()
   const isCompact = !screens.lg
   const capabilities = useMemo(
@@ -226,11 +226,16 @@ function CanvasWorkspace({
     () =>
       new CanvasSyncController({
         initial: normalizedInitial,
+        limits: settings,
         debounceMs: 450,
         submitOps: (revision, ops) => canvasApi.applyOps(cid, revision, ops, canEditNow),
         onChange: (next) => setSnapshot(next),
       }),
   )
+
+  useEffect(() => {
+    controller.setLimits(settings)
+  }, [controller, settings])
 
   useEffect(() => {
     controller.setSubmitOps((revision, ops) => canvasApi.applyOps(cid, revision, ops, canEditNow))
@@ -360,8 +365,8 @@ function CanvasWorkspace({
     ) => {
       if (!canEditNow()) return
       const cur = controller.getSnapshot().localCanvas
-      if (cur.nodes.length >= MAX_NODES_PER_CANVAS) {
-        message.warning(`画布节点数已达上限（${MAX_NODES_PER_CANVAS} 个）`)
+      if (cur.nodes.length >= settings.max_nodes_per_canvas) {
+        message.warning(`画布节点数已达上限（${settings.max_nodes_per_canvas} 个）`)
         return
       }
       const center = graphHandleRef.current?.getViewportCenter()
@@ -396,7 +401,7 @@ function CanvasWorkspace({
       setSelectedNodeIds(new Set([id]))
       setSelectedNodeId(id)
     },
-    [canEditNow, controller, message],
+    [canEditNow, controller, message, settings],
   )
 
   const handleDeriveFromNode = useCallback(
@@ -619,8 +624,8 @@ function CanvasWorkspace({
     (nodeIds: string[]) => {
       if (!canEditNow() || nodeIds.length === 0) return
       const cur = controller.getSnapshot().localCanvas
-      if ((cur.groups ?? []).length >= MAX_GROUPS_PER_CANVAS) {
-        message.warning(`单块画布最多包含 ${MAX_GROUPS_PER_CANVAS} 个分组框`)
+      if ((cur.groups ?? []).length >= settings.max_groups_per_canvas) {
+        message.warning(`单块画布最多包含 ${settings.max_groups_per_canvas} 个分组框`)
         return
       }
       const members = cur.nodes.filter((n) => nodeIds.includes(n.id))
@@ -640,15 +645,15 @@ function CanvasWorkspace({
       controller.enqueue(ops, { label: '打包分组' })
       message.success(`已将 ${members.length} 个节点打包为分组`)
     },
-    [canEditNow, controller, message],
+    [canEditNow, controller, message, settings],
   )
 
   const handleCreateEmptyGroupAt = useCallback(
     (pos: { x: number; y: number }) => {
       if (!canEditNow()) return
       const cur = controller.getSnapshot().localCanvas
-      if ((cur.groups ?? []).length >= MAX_GROUPS_PER_CANVAS) {
-        message.warning(`单块画布最多包含 ${MAX_GROUPS_PER_CANVAS} 个分组框`)
+      if ((cur.groups ?? []).length >= settings.max_groups_per_canvas) {
+        message.warning(`单块画布最多包含 ${settings.max_groups_per_canvas} 个分组框`)
         return
       }
       const gid = createNodeId()
@@ -666,7 +671,7 @@ function CanvasWorkspace({
         { label: '新建分组框' },
       )
     },
-    [canEditNow, controller, message],
+    [canEditNow, controller, message, settings],
   )
 
   const handleUpdateGroup = useCallback(
@@ -804,9 +809,9 @@ function CanvasWorkspace({
         x: center.x - 120 + pasteOffsetStepRef.current * 28,
         y: center.y - 80 + pasteOffsetStepRef.current * 28,
       }
-      const res = buildPasteClipboardOps(clipboard, targetPos, cur.nodes.length, (cur.groups ?? []).length)
+      const res = buildPasteClipboardOps(clipboard, targetPos, cur.nodes.length, (cur.groups ?? []).length, undefined, settings)
       if (res.ops.length === 0) {
-        message.warning(`画布节点数已达上限（${MAX_NODES_PER_CANVAS} 个）`)
+        message.warning(`画布节点数已达上限（${settings.max_nodes_per_canvas} 个）`)
         return
       }
       controller.enqueue(res.ops, { label: '粘贴节点' })
@@ -817,13 +822,17 @@ function CanvasWorkspace({
         message.success(`已粘贴 ${res.createdNodeIds.length} 个节点`)
       }
     },
-    [canEditNow, clipboard, controller, message],
+    [canEditNow, clipboard, controller, message, settings],
   )
 
   // 工作流模板保存与插入
   const handleSaveSelectionAsWorkflow = useCallback(
     (nodeIds: string[], groupIds: string[] = []) => {
       if (!canEditNow()) return
+      if ((workflowsLoader.data?.length ?? 0) >= settings.max_workflows_per_user) {
+        message.warning(`个人工作流模板已达上限（${settings.max_workflows_per_user}），请先删除旧模板`)
+        return
+      }
       const cur = controller.getSnapshot().localCanvas
       const extracted = extractWorkflowGraph(
         cur.nodes,
@@ -844,12 +853,16 @@ function CanvasWorkspace({
         defaultName: groupTitle || `${canvasName} 工作流`,
       })
     },
-    [canEditNow, controller, canvasName, message],
+    [canEditNow, controller, canvasName, message, workflowsLoader.data, settings],
   )
 
   const handleSaveWorkflowSubmit = useCallback(
     async (values: { name: string; description: string }) => {
       if (!saveWfDraft || !canEditNow() || saveWfBusy) return
+      if ((workflowsLoader.data?.length ?? 0) >= settings.max_workflows_per_user) {
+        message.warning(`个人工作流模板已达上限（${settings.max_workflows_per_user}），请先删除旧模板`)
+        return
+      }
       setSaveWfBusy(true)
       try {
         await canvasApi.createWorkflow({
@@ -868,7 +881,7 @@ function CanvasWorkspace({
         setSaveWfBusy(false)
       }
     },
-    [saveWfDraft, canEditNow, saveWfBusy, workflowsLoader, message],
+    [saveWfDraft, canEditNow, saveWfBusy, workflowsLoader, message, settings],
   )
 
   const handleInsertWorkflow = useCallback(
@@ -877,16 +890,16 @@ function CanvasWorkspace({
       const cur = controller.getSnapshot().localCanvas
       const center = graphHandleRef.current?.getViewportCenter() ?? { x: 140, y: 120 }
       const targetPos = anchorPos ?? { x: Math.round(center.x - 180), y: Math.round(center.y - 120) }
-      const res = buildWorkflowInsertOps(graph, targetPos, cur.nodes.length, (cur.groups ?? []).length)
+      const res = buildWorkflowInsertOps(graph, targetPos, cur.nodes.length, (cur.groups ?? []).length, undefined, settings)
       if (res.ops.length === 0) {
-        message.warning(`画布节点数已达上限（${MAX_NODES_PER_CANVAS} 个）`)
+        message.warning(`画布节点数已达上限（${settings.max_nodes_per_canvas} 个）`)
         return
       }
       controller.enqueue(res.ops, { label: `插入工作流「${name}」` })
       graphHandleRef.current?.selectNodeIds(res.createdNodeIds)
       message.success(`已插入工作流「${name}」（${res.createdNodeIds.length} 节点）`)
     },
-    [canEditNow, controller, message],
+    [canEditNow, controller, message, settings],
   )
 
   const handleDropWorkflow = useCallback(
@@ -1058,6 +1071,11 @@ function CanvasWorkspace({
       if (!ready) return 'failed' as const
       const latestNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nodeId)
       if (!latestNode || latestNode.type === 'note' || latestNode.ref_type != null) return 'detached' as const
+      const resultCount = latestNode.type === 'image' ? (latestNode.settings.candidate_count ?? 1) : 1
+      if (latestNode.result_count + resultCount > settings.max_results_per_node) {
+        message.warning(`每个节点最多保留 ${settings.max_results_per_node} 条结果，请先删除旧结果`)
+        return 'failed' as const
+      }
       const chosenId = latestNode.settings.ai_config_id ?? null
       const expectedModelType = latestNode.type === 'script' ? 'text' : latestNode.type
       const seen = aiConfigs.find(
@@ -1081,7 +1099,7 @@ function CanvasWorkspace({
         waitForCompletion,
       )
     },
-    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, aiConfigs, startNodeRun, cid, controller],
+    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, aiConfigs, startNodeRun, cid, controller, message, settings],
   )
 
   const handleRunNode = useCallback(
@@ -1406,6 +1424,10 @@ function CanvasWorkspace({
       if (!canEditNow()) return
       const node = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nodeId)
       if (!node || node.ref_type != null) return
+      if (node.result_count >= settings.max_results_per_node) {
+        message.warning(`每个节点最多保留 ${settings.max_results_per_node} 条结果，请先删除旧结果`)
+        return
+      }
       uploadNodeIdRef.current = nodeId
       const input = fileInputRef.current
       if (!input) return
@@ -1413,7 +1435,7 @@ function CanvasWorkspace({
       input.value = ''
       input.click()
     },
-    [canEditNow, controller],
+    [canEditNow, controller, message, settings],
   )
 
   const handleFilePicked = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -1437,9 +1459,9 @@ function CanvasWorkspace({
     async (files: File[], position: { x: number; y: number }) => {
       if (!canEditNow() || files.length === 0) return
       const cur = controller.getSnapshot().localCanvas
-      const capacity = Math.max(0, MAX_NODES_PER_CANVAS - cur.nodes.length)
+      const capacity = Math.max(0, settings.max_nodes_per_canvas - cur.nodes.length)
       if (capacity === 0) {
-        message.warning(`画布节点数已达上限（${MAX_NODES_PER_CANVAS} 个）`)
+        message.warning(`画布节点数已达上限（${settings.max_nodes_per_canvas} 个）`)
         return
       }
       const picked = files.slice(0, capacity)
@@ -1483,7 +1505,7 @@ function CanvasWorkspace({
         refreshFromServer()
       }
     },
-    [canEditNow, controller, cid, refreshFromServer, message],
+    [canEditNow, controller, cid, refreshFromServer, message, settings],
   )
 
   const handleDuplicateNode = useCallback(
@@ -1492,6 +1514,10 @@ function CanvasWorkspace({
       const ready = await ensureSavedBeforeNodeAction()
       if (!ready) return
       try {
+        if (controller.getSnapshot().localCanvas.nodes.length >= settings.max_nodes_per_canvas) {
+          message.warning(`画布节点数已达上限（${settings.max_nodes_per_canvas} 个）`)
+          return
+        }
         const updated = await canvasApi.duplicateNode(cid, nodeId, {}, canEditNow)
         controller.acceptServerCanvas({ ...updated, groups: updated.groups ?? [] })
         message.success('已创建节点副本（含独立媒体）')
@@ -1499,7 +1525,7 @@ function CanvasWorkspace({
         message.error(errorMessage(e))
       }
     },
-    [canEditNow, ensureSavedBeforeNodeAction, cid, controller, message],
+    [canEditNow, ensureSavedBeforeNodeAction, cid, controller, message, settings],
   )
 
   const handleDeleteSingleNode = useCallback(
@@ -1617,6 +1643,8 @@ function CanvasWorkspace({
             { x: Math.round(minX + 48), y: Math.round(minY + 48) },
             cur.nodes.length,
             (cur.groups ?? []).length,
+            undefined,
+            settings,
           )
           if (res.ops.length > 0) {
             controller.enqueue(res.ops, { label: '快速复制节点' })
@@ -1693,6 +1721,7 @@ function CanvasWorkspace({
     selectedNodeIds,
     clipboard,
     controller,
+    settings,
     handleUndo,
     handleRedo,
     handleCopySelected,
@@ -1915,7 +1944,7 @@ function CanvasWorkspace({
             {capabilities.canEdit ? saveMeta.label : '只读查看'}
           </Tag>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {canvas.nodes.length}/{MAX_NODES_PER_CANVAS} 节点
+            {canvas.nodes.length}/{settings.max_nodes_per_canvas} 节点
             {(canvas.groups ?? []).length > 0 ? ` · ${(canvas.groups ?? []).length} 分组` : ''}
           </Typography.Text>
         </div>

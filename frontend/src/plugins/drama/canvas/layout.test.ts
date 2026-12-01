@@ -333,3 +333,44 @@ describe('便签布局与模板隔离', () => {
       settings: { title: '导演备忘', color: 'purple' }, width: 300, height: 220 })
   })
 })
+
+
+describe('粘贴与工作流插入动态限额', () => {
+  const nodes = [makeNode('a', { group_id: 'ga' }), makeNode('b', { group_id: 'gb' })]
+  const groups = [makeGroup('ga'), makeGroup('gb')]
+  const clipboard = buildSubgraphClipboard(nodes, [], groups, new Set(['a', 'b']), new Set(['ga', 'gb']))!
+  const graph = extractWorkflowGraph(nodes, [], groups, new Set(['a', 'b']), new Set(['ga', 'gb']))!.graph
+  const position = { x: 0, y: 0 }
+
+  it('调大节点与分组上限后粘贴和工作流均能突破旧默认容量', () => {
+    let id = 0
+    const idGen = () => `new-${++id}`
+    const limits = { max_nodes_per_canvas: 310, max_groups_per_canvas: 60 }
+    expect(buildPasteClipboardOps(clipboard, position, 300, 50, idGen).createdNodeIds).toEqual([])
+    const pasted = buildPasteClipboardOps(clipboard, position, 300, 50, idGen, limits)
+    expect(pasted.createdNodeIds).toHaveLength(2)
+    expect(pasted.createdGroupIds).toHaveLength(2)
+    const inserted = buildWorkflowInsertOps(graph, position, 300, 50, idGen, limits)
+    expect(inserted.createdNodeIds).toHaveLength(2)
+    expect(inserted.createdGroupIds).toHaveLength(2)
+  })
+
+  it('调低限额时不生成超额新增操作，也不改写剪贴板中的已有内容', () => {
+    const result = buildPasteClipboardOps(clipboard, position, 12, 3, undefined,
+      { max_nodes_per_canvas: 10, max_groups_per_canvas: 2 })
+    expect(result.ops).toEqual([])
+    expect(result.truncatedNodes).toBe(2)
+    expect(clipboard.nodes).toHaveLength(2)
+    expect(clipboard.groups).toHaveLength(2)
+  })
+
+  it('仅剩一个动态位置时截断新增并保留可插入的分组归属', () => {
+    let id = 0
+    const result = buildWorkflowInsertOps(graph, position, 11, 1, () => `new-${++id}`,
+      { max_nodes_per_canvas: 12, max_groups_per_canvas: 2 })
+    expect(result.createdNodeIds).toHaveLength(1)
+    expect(result.createdGroupIds).toHaveLength(1)
+    expect(result.truncatedNodes).toBe(1)
+    expect(result.ops.find((op) => op.op === 'add_node')).toMatchObject({ group_id: result.createdGroupIds[0] })
+  })
+})

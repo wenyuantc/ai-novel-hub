@@ -6,6 +6,7 @@ import {
   canAcceptIncoming,
   createNodeId,
   outputKind,
+  type CanvasLimits,
 } from './model'
 import type {
   CanvasEdge,
@@ -549,6 +550,7 @@ export function buildPasteClipboardOps(
   existingNodeCount: number,
   existingGroupCount: number,
   idGen: () => string = createNodeId,
+  limits: CanvasLimits = {},
 ): {
   ops: CanvasOp[]
   createdNodeIds: string[]
@@ -558,7 +560,7 @@ export function buildPasteClipboardOps(
   const ops: CanvasOp[] = []
   const groupIdMap = new Map<string, string>()
   const createdGroupIds: string[] = []
-  const remainingGroups = Math.max(0, MAX_GROUPS_PER_CANVAS - existingGroupCount)
+  const remainingGroups = Math.max(0, (limits.max_groups_per_canvas ?? MAX_GROUPS_PER_CANVAS) - existingGroupCount)
 
   for (const g of clipboard.groups.slice(0, remainingGroups)) {
     const gid = idGen()
@@ -576,7 +578,7 @@ export function buildPasteClipboardOps(
     })
   }
 
-  const remainingNodes = Math.max(0, MAX_NODES_PER_CANVAS - existingNodeCount)
+  const remainingNodes = Math.max(0, (limits.max_nodes_per_canvas ?? MAX_NODES_PER_CANVAS) - existingNodeCount)
   const keptNodes = clipboard.nodes.slice(0, remainingNodes)
   const truncatedNodes = clipboard.nodes.length - keptNodes.length
   const nodeIdMap = new Map<string, string>()
@@ -724,6 +726,7 @@ export function buildWorkflowInsertOps(
   existingNodeCount: number,
   existingGroupCount: number,
   idGen: () => string = createNodeId,
+  limits: CanvasLimits = {},
 ): {
   ops: CanvasOp[]
   createdNodeIds: string[]
@@ -747,7 +750,7 @@ export function buildWorkflowInsertOps(
     })),
     edges: graph.edges.map((e) => ({ ...e })),
   }
-  return buildPasteClipboardOps(clipboard, anchorPos, existingNodeCount, existingGroupCount, idGen)
+  return buildPasteClipboardOps(clipboard, anchorPos, existingNodeCount, existingGroupCount, idGen, limits)
 }
 
 /**

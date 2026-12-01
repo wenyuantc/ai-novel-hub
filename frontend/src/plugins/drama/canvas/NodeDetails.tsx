@@ -34,8 +34,9 @@ import MediaImage from '../../../components/media/MediaImage'
 import MediaVideo from '../../../components/media/MediaVideo'
 import { formatTime } from '../../../utils/time'
 import { canvasApi } from './api'
+import { useDramaSettings } from '../settings'
 import { CanvasNoteEditor } from './CanvasNoteNode'
-import { MAX_RESULTS_PER_NODE, nodeDisplayTitle, nodeTypeLabel, refTypeLabel } from './model'
+import { nodeDisplayTitle, nodeTypeLabel, refTypeLabel } from './model'
 import {
   findPromoteTarget,
   promoteTargetsForNode,
@@ -206,6 +207,8 @@ export default function NodeDetailsPanel({
   onOpenComments?: (nodeId: string) => void
   onOpenVideoReview?: (nodeId: string) => void
 }) {
+  const settings = useDramaSettings()
+  const resultsFull = node.result_count >= settings.max_results_per_node
   const isRef = node.ref_type != null
   const isNote = node.type === 'note'
   const isRunning =
@@ -466,8 +469,10 @@ export default function NodeDetailsPanel({
                     <InputNumber
                       style={{ width: '100%', marginTop: 4 }}
                       size="small"
-                      min={2}
-                      max={30}
+                      precision={0}
+                      changeOnBlur={false}
+                      min={settings.shot_duration_min_seconds}
+                      max={settings.shot_duration_max_seconds}
                       placeholder="默认"
                       value={node.settings.duration_seconds ?? null}
                       onChange={(value) =>
@@ -507,7 +512,7 @@ export default function NodeDetailsPanel({
                     type="primary"
                     icon={<ThunderboltOutlined />}
                     loading={submitting}
-                    disabled={isRunning}
+                    disabled={isRunning || resultsFull}
                     onClick={() => onRunNode(node.id)}
                   >
                     生成
@@ -517,7 +522,7 @@ export default function NodeDetailsPanel({
               {(node.type === 'image' || node.type === 'video') && (
                 <Button
                   icon={<UploadOutlined />}
-                  disabled={isRunning}
+                  disabled={isRunning || resultsFull}
                   onClick={() => onTriggerUpload(node.id)}
                 >
                   上传
@@ -635,7 +640,7 @@ export default function NodeDetailsPanel({
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
               <Typography.Text strong style={{ fontSize: 13 }}>
-                历史结果（{results.length}/{MAX_RESULTS_PER_NODE}）
+                历史结果（{results.length}/{settings.max_results_per_node}）
               </Typography.Text>
               <Button
                 size="small"
@@ -648,6 +653,7 @@ export default function NodeDetailsPanel({
                 刷新
               </Button>
             </div>
+            {resultsFull && <Alert type="warning" showIcon message={`历史结果已达上限（${settings.max_results_per_node}），请先删除旧结果再生成或上传。`} style={{ marginBottom: 8 }} />}
             {resultsError && <Alert type="error" showIcon message={resultsError} style={{ marginBottom: 8 }} />}
             {resultsLoading && results.length === 0 ? (
               <Spin size="small" />

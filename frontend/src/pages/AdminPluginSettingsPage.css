@@ -1,0 +1,28 @@
+.admin-plugin-settings { min-width: 0; }
+.plugin-settings-back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 16px; }
+.plugin-setting-group { border: 1px solid var(--color-border); border-radius: 8px; background: var(--color-surface-raised); overflow: hidden; }
+.plugin-setting-group > header { padding: 16px 20px; border-bottom: 1px solid var(--color-border); }
+.plugin-setting-group h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.plugin-setting-group header p { margin: 6px 0 0; color: var(--color-muted); font-size: 13px; overflow-wrap: anywhere; }
+.plugin-setting-row { display: grid; grid-template-columns: minmax(0, 1fr) 240px; align-items: start; gap: 28px; padding: 20px; }
+.plugin-setting-row + .plugin-setting-row { border-top: 1px solid var(--color-border); }
+.plugin-setting-description { min-width: 0; overflow-wrap: anywhere; }
+.plugin-setting-description h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; line-height: 1.8; }
+.plugin-setting-description .ant-typography { margin-bottom: 8px; }
+.plugin-setting-baseline { margin: 0; color: var(--color-muted); font-size: 12px; line-height: 1.8; }
+.plugin-setting-editor { display: flex; align-items: flex-start; flex-direction: column; gap: 8px; min-width: 0; padding-top: 3px; }
+.plugin-setting-editor .ant-input-number-group-wrapper,
+.plugin-setting-editor .ant-input-number,
+.plugin-setting-editor .ant-select,
+.plugin-setting-editor .ant-input-affix-wrapper { width: 100%; min-width: 0; }
+.plugin-setting-editor .ant-btn { padding-left: 0; height: auto; white-space: normal; }
+.plugin-setting-constraint { font-size: 12px; overflow-wrap: anywhere; }
+.plugin-settings-savebar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; border-top: 1px solid var(--color-border); padding: 20px 0; }
+@media (max-width: 767px) {
+  .admin-plugin-settings .studio-page-heading { flex-direction: column; align-items: stretch; }
+  .admin-plugin-settings .studio-page-action { width: 100%; }
+  .plugin-setting-row { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px; }
+  .plugin-setting-group > header { padding: 14px 16px; }
+  .plugin-setting-editor { width: 100%; max-width: 100%; }
+  .plugin-settings-savebar { align-items: flex-start; flex-direction: column; }
+}

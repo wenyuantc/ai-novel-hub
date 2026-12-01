@@ -4,9 +4,11 @@ import { ApiError, currentRequestGeneration, errorMessage, watchRequestGeneratio
 import { useAuthStore } from '../../../stores/auth'
 import { useProjectStore } from '../../../stores/project'
 import type { Access } from '../components/PageScope'
+import { useDramaSettings } from '../settings'
 import { canvasApi } from './api'
 import { CanvasCommentsController, emptyCommentsSnapshot } from './commentController'
 import { createNodeId } from './model'
+import { countCommentsWithReplies } from './comments'
 import type { CanvasCommentControls } from './reviewTypes'
 import type { CanvasCommentReply } from './types'
 
@@ -19,6 +21,7 @@ export function useCanvasComments({
   pid, cid, access, onRevoked,
 }: { pid: number; cid: number; access: Access; onRevoked: () => void }) {
   const { message } = App.useApp()
+  const settings = useDramaSettings()
   const actor = useAuthStore((state) => state.user)
   const actorId = actor?.id
   const actorCreatedAt = actor?.created_at
@@ -70,15 +73,24 @@ export function useCanvasComments({
   const state = snapshot.scopeKey === scopeKey && enabled && isCurrent()
     ? snapshot : emptyCommentsSnapshot(scopeKey)
   const canComment = enabled && !state.blocked && isCurrent()
+  const countWithReplies = countCommentsWithReplies(state.items)
+  const canCreate = canComment && countWithReplies < settings.max_comments_per_canvas
+  const assertCapacity = useCallback(() => {
+    if (countWithReplies >= settings.max_comments_per_canvas) {
+      const detail = `画布批注及回复已达上限（${settings.max_comments_per_canvas}），请先删除旧批注`
+      message.warning(detail)
+      throw new Error(detail)
+    }
+  }, [countWithReplies, settings.max_comments_per_canvas, message])
   const controls = useMemo<CanvasCommentControls>(() => ({
-    items: state.items, loading: state.loading, busy: state.busy, canComment,
+    items: state.items, loading: state.loading, busy: state.busy, canComment, canCreate,
     canResolve: canComment && resolveAllowed,
     canDelete: (comment) => canComment && mayDelete(comment),
-    onCreate: (request) => controller.create(request),
-    onReply: (id, body) => controller.reply(id, body),
+    onCreate: async (request) => { assertCapacity(); await controller.create(request) },
+    onReply: async (id, body) => { assertCapacity(); await controller.reply(id, body) },
     onResolve: (id, resolved) => controller.resolve(id, resolved),
     onDelete: (id) => controller.delete(id),
     onRefresh: () => controller.refresh(),
-  }), [state.items, state.loading, state.busy, canComment, resolveAllowed, mayDelete, controller])
+  }), [state.items, state.loading, state.busy, canComment, canCreate, resolveAllowed, mayDelete, controller, assertCapacity])
   return { controls, scopeKey, unresolvedCount: state.unresolvedCount, totalCount: state.totalCount, blocked: state.blocked }
 }

@@ -1,6 +1,7 @@
-import { ReloadOutlined } from '@ant-design/icons'
+import { ReloadOutlined, SettingOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Empty, List, Skeleton, Switch, Typography } from 'antd'
 import { useRef, useState, useSyncExternalStore } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { adminPluginsApi, type AdminPlugin } from '../api/adminPlugins'
 import { ApiError, currentRequestGeneration, errorMessage, watchRequestGeneration } from '../api/client'
 import { StudioPage, StudioPanel } from '../components/StudioUI'
@@ -14,6 +15,7 @@ import { formatTime } from '../utils/time'
 const subscribeSession = (notify: () => void) => watchRequestGeneration(notify).dispose
 
 function PluginList({ writable }: { writable: boolean }) {
+  const navigate = useNavigate()
   const { modal } = App.useApp()
   const confirm = useSettingsConfirmation(modal, !writable)
   const { data, loading, error, reload, setData } = useLoader(adminPluginsApi.list)
@@ -79,9 +81,12 @@ function PluginList({ writable }: { writable: boolean }) {
             <Typography.Paragraph>{item.description}</Typography.Paragraph>
             <Typography.Text type="secondary">版本 {item.version} · {item.updated_at ? '最近变更 ' + formatTime(item.updated_at) : '尚无变更记录'}</Typography.Text>
           </div>
-          <Switch aria-label={item.name + '启用状态'} checked={item.enabled} checkedChildren="已启用" unCheckedChildren="已停用"
-            loading={saving === item.id} disabled={!writable || !!saving || loading || !!error || uncertain}
-            onChange={() => toggle(item)} />
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 12 }}>
+            <Switch aria-label={item.name + '启用状态'} checked={item.enabled} checkedChildren="已启用" unCheckedChildren="已停用"
+              loading={saving === item.id} disabled={!writable || !!saving || loading || !!error || uncertain}
+              onChange={() => toggle(item)} />
+            {item.has_settings && <Button size="small" icon={<SettingOutlined />} onClick={() => navigate(`/admin/plugins/${encodeURIComponent(item.id)}/settings`)}>设置</Button>}
+          </div>
         </List.Item>} />
     </StudioPanel>}
   </StudioPage>

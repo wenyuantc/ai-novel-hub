@@ -19,10 +19,11 @@ import { Button, Dropdown, Input, InputNumber, Progress, Tag, Tooltip } from 'an
 import { memo, useContext, useMemo, useState } from 'react'
 import { CanvasNodeActionContext, type BusinessFlowNode } from './nodeContext'
 import type { ScriptShotItem } from './types'
+import { useDramaSettings } from '../settings'
 
 const SHOT_COUNTS = [4, 6, 9, 12] as const
 
-function readShots(params: Record<string, unknown> | undefined): ScriptShotItem[] {
+function readShots(params: Record<string, unknown> | undefined, defaultDuration: number): ScriptShotItem[] {
   const raw = params?.shots
   if (!Array.isArray(raw)) return []
   return raw
@@ -35,7 +36,7 @@ function readShots(params: Record<string, unknown> | undefined): ScriptShotItem[
       visual_prompt: String(item.visual_prompt ?? ''),
       video_prompt: String(item.video_prompt ?? ''),
       dialogue: String(item.dialogue ?? ''),
-      duration_seconds: typeof item.duration_seconds === 'number' ? item.duration_seconds : 5,
+      duration_seconds: typeof item.duration_seconds === 'number' ? item.duration_seconds : defaultDuration,
     }))
 }
 
@@ -57,6 +58,7 @@ export const ScriptCanvasNode = memo(function ScriptCanvasNode({
   data,
   selected,
 }: NodeProps<BusinessFlowNode>) {
+  const settings = useDramaSettings()
   const actions = useContext(CanvasNodeActionContext)
   const { node, taskState, submitting, incomingTextCount } = data
   const { capabilities } = actions
@@ -79,9 +81,10 @@ export const ScriptCanvasNode = memo(function ScriptCanvasNode({
   const showError = !isRunning && latest?.status === 'failed' && latest.error_message
   const shotCount = node.settings.shot_count ?? 6
 
+  const defaultDuration = Math.max(settings.shot_duration_min_seconds, Math.min(5, settings.shot_duration_max_seconds))
   const serverShots = useMemo(
-    () => readShots(node.current_result?.params),
-    [node.current_result],
+    () => readShots(node.current_result?.params, defaultDuration),
+    [node.current_result, defaultDuration],
   )
   const [draftState, setDraftState] = useState<{ resultId: number | null; shots: ScriptShotItem[] } | null>(null)
   const [expandedShotIdx, setExpandedShotIdx] = useState<number | null>(null)
@@ -357,13 +360,15 @@ export const ScriptCanvasNode = memo(function ScriptCanvasNode({
                         />
                         <InputNumber
                           size="small"
-                          min={2}
-                          max={30}
+                          precision={0}
+                          changeOnBlur={false}
+                          min={settings.shot_duration_min_seconds}
+                          max={settings.shot_duration_max_seconds}
                           style={{ width: 64 }}
                           value={shot.duration_seconds}
                           disabled={!capabilities.canEdit}
                           suffix="s"
-                          onChange={(val) => patchShot(idx, { duration_seconds: Number(val || 5) })}
+                          onChange={(val) => patchShot(idx, { duration_seconds: Number(val ?? defaultDuration) })}
                         />
                       </div>
                       <Input.TextArea

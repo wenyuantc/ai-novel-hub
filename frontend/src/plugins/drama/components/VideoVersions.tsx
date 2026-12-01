@@ -3,6 +3,7 @@ import MediaVideo from '../../../components/media/MediaVideo'
 import { formatTime } from '../../../utils/time'
 import type { ShotVideo } from '../mediaApi'
 import { VIDEO_LABEL } from '../mediaState'
+import { useDramaSettings } from '../settings'
 
 export default function VideoVersions({
   versions,
@@ -15,9 +16,12 @@ export default function VideoVersions({
   pending: boolean
   update: (row: ShotVideo, remove: boolean) => Promise<void>
 }) {
+  const { max_videos_per_shot: maxVideos } = useDramaSettings()
   if (!versions.length) return <Empty description="尚未生成视频" image={Empty.PRESENTED_IMAGE_SIMPLE} />
   return (
     <div className="drama-video-versions">
+      <Typography.Text type="secondary">已保留 {versions.length} / {maxVideos} 个版本</Typography.Text>
+      {versions.length >= maxVideos && <Alert type="info" showIcon message={`已达 ${maxVideos} 个版本上限，请先删除旧版本。`} />}
       {[...versions]
         .sort((a, b) => b.id - a.id)
         .map((row, index, all) => (

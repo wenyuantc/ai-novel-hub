@@ -37,6 +37,7 @@ import { errorMessage } from '../../../api/client'
 import { useLoader } from '../../../hooks/useLoader'
 import { dramaAssetApi } from '../assetApi'
 import { assetTargetKey, collectImageTargets, collectPromptTargets } from '../assetBatch'
+import { useDramaSettings } from '../settings'
 import {
   assetLabel,
   assetName,
@@ -168,6 +169,7 @@ function AssetPanel({
   onChange,
   reloadKey,
 }: AssetStepProps) {
+  const limits = useDramaSettings()
   const loaded = useLoader(
     useCallback(() => (eid ? dramaAssetApi.episode(eid) : dramaAssetApi.series(sid)), [eid, sid]),
   )
@@ -335,10 +337,10 @@ function AssetPanel({
       </div>
     )
 
-  const missingPrompts = collectPromptTargets(assets, 'missing')
-  const allPrompts = collectPromptTargets(assets, 'all')
-  const missingImages = collectImageTargets(assets, 'missing', imageAction?.pendingTargets)
-  const allImages = collectImageTargets(assets, 'all', imageAction?.pendingTargets)
+  const missingPrompts = collectPromptTargets(assets, 'missing', limits)
+  const allPrompts = collectPromptTargets(assets, 'all', limits)
+  const missingImages = collectImageTargets(assets, 'missing', imageAction?.pendingTargets, limits)
+  const allImages = collectImageTargets(assets, 'all', imageAction?.pendingTargets, limits)
 
   const normalizedQuery = keyword.trim().toLowerCase()
   const filteredCharacters = assets.characters.filter((person) =>

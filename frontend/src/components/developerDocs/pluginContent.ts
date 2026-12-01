@@ -73,6 +73,11 @@ export const BACKEND_MANIFEST_FIELDS: Record<string, ManifestFieldDoc> = {
     required: '可选（默认空元组）',
     description: '向项目智能体贡献的白名单 Tool 元组。工具 name 必须以 {id}_ 开头且全局唯一，仅当插件启用时暴露。',
   },
+  settings_schema: {
+    type: 'PluginSettingsSchema | None',
+    required: '可选（默认 None）',
+    description: '声明设置分组、字段、代码默认值、范围/枚举、public 可见性及可选跨字段校验器；框架自动提供管理读写接口、运行时只读接口与后台独立设置页。',
+  },
 }
 // END BACKEND_MANIFEST_FIELDS
 
@@ -96,6 +101,11 @@ export const FRONTEND_FEATURE_PLUGIN_FIELDS = {
     type: 'readonly PluginPage[]',
     required: '可选',
     description: '挂载在全站布局 /features/<path> 下的页面与全局工作区导航入口。',
+  },
+  settingsComponent: {
+    type: '() => Promise<{ default: ComponentType<PluginSettingsViewProps> }>',
+    required: '可选',
+    description: '懒加载后台自定义设置组件，优先替代通用 Schema 表单；接收 pluginId、writable、data、state、controller，沿用统一草稿、保存与会话失效规则。',
   },
 } satisfies Record<keyof FeaturePlugin, ManifestFieldDoc>
 
@@ -156,6 +166,12 @@ export const EXTENSION_POINTS: readonly ExtensionPointRow[] = [
     gate: 'RequirePlugin 拦截未启用访问，withPluginNav 按 enabledPlugins 动态过滤导航',
   },
   {
+    capability: '插件动态设置',
+    contract: 'PluginManifest.settings_schema + FeaturePlugin.settingsComponent（可选）',
+    location: 'backend/app/plugins/<id>/settings.py + frontend/src/plugins/settings.ts',
+    gate: '管理读写分别需 plugins.read / plugins.update；运行时读取需登录且插件已启用，仅下发 public=True 字段',
+  },
+  {
     capability: '作品备份与媒体存储',
     contract: 'TableRule / not_exported + app.media.service.store(..., plugin_id="<id>")',
     location: 'backend/app/plugins/<id>/transfer.py + services/',
@@ -183,6 +199,8 @@ export const RELEASE_CHECKLIST: readonly ChecklistGroup[] = [
       '所有业务接口除依赖框架统一的 require_plugin 门禁外，显式调用 project_access.require_project 等作品/资源鉴权。',
       '写操作与个人偏好接口沿用编辑者身份头或对应请求代次保护，避免标签页切换账号后误写。',
       '插件不能假设自己一直处于启用状态：停用后入口关闭、排队/运行/暂停任务安全取消、已有数据保留、重新启用后立即可读。',
+      '声明 settings_schema 时明确默认值、类型、范围、public 可见性及跨字段约束；管理端携带设置 revision，null 表示恢复默认，409 和网络不确定时保留草稿并刷新核实。',
+      '运行时使用 usePluginSettings 并提供代码默认值；自定义 settingsComponent 复用 PluginSettingsViewProps 的 controller 与 writable，离页、切账号或撤权后丢弃过期响应。',
     ],
   },
   {
@@ -220,6 +238,16 @@ export const DRAMA_WALKTHROUGH_FILES: readonly DramaWalkthroughFile[] = [
     layer: '数据模型',
     path: 'backend/app/plugins/drama/models.py',
     role: '定义 drama_series / drama_episodes / drama_characters / drama_looks / drama_scenes / drama_props / drama_shots 等核心业务表。',
+  },
+  {
+    layer: '动态设置声明',
+    path: 'backend/app/plugins/drama/settings.py',
+    role: '声明 3 组 18 项业务参数、时长跨字段校验与 DRAMA_HARD_LIMITS；后端请求读库获取生效值，离线备份按安全封顶校验。',
+  },
+  {
+    layer: '前端动态设置',
+    path: 'frontend/src/plugins/drama/settings.ts',
+    role: '定义 DramaSettings、DEFAULT_DRAMA_SETTINGS 与 useDramaSettings，驱动短剧、素材批量和画布的动态限额与加载失败回退。',
   },
   {
     layer: '画布模型',
@@ -385,10 +413,13 @@ export const PLUGIN_DIRECTORY_LAYOUT = `aiNovel/
 │   ├── manifest.py                 # PluginManifest 清单数据类
 │   ├── registry.py                 # 启动校验与路由/任务/工具索引
 │   ├── state.py                    # 数据库持久开关与停用取消逻辑
+│   ├── settings_schema.py          # 设置分组、字段与启动期声明校验
+│   ├── settings.py                 # 设置持久化、乐观锁、审计与运行时投影
 │   ├── deps.py                     # 路由门禁 require_plugin 与请求作用域
 │   └── <plugin_id>/
 │       ├── __init__.py
 │       ├── manifest.py             # 导出 MANIFEST = PluginManifest(...)
+│       ├── settings.py             # PluginSettingsSchema 与业务设置读取（可选）
 │       ├── models.py               # ORM 模型（表名须以 <plugin_id>_ 开头）
 │       ├── api/                    # FastAPI 路由（前缀 /plugins/<plugin_id>）
 │       ├── services/               # 业务逻辑与鉴权校验
@@ -397,6 +428,7 @@ export const PLUGIN_DIRECTORY_LAYOUT = `aiNovel/
 │       └── agent_tools.py          # 项目智能体白名单工具（可选）
 └── frontend/src/plugins/
     ├── types.ts                    # FeaturePlugin / PluginPage 类型定义
+    ├── settings.ts                 # 会话隔离的运行时设置缓存与 hook
     ├── catalog.ts                  # 前端插件登记表 PLUGINS 与 task 查找
     ├── registry.tsx                # 路由挂载 pluginRoutes 与导航合并 withPluginNav
     ├── RequirePlugin.tsx           # 启用态守卫与按需 Suspense 边界
@@ -404,6 +436,47 @@ export const PLUGIN_DIRECTORY_LAYOUT = `aiNovel/
         ├── index.tsx               # 导出 FeaturePlugin 清单对象
         ├── api.ts                  # 封装 src/api/client 请求
         └── pages/                  # 懒加载页面组件（仅启用后下载）`
+
+export const PLUGIN_SETTINGS_SCHEMA_EXAMPLE = `from app.plugins.manifest import PluginManifest
+from app.plugins.settings_schema import PluginSettingField, PluginSettingGroup, PluginSettingsSchema
+
+SETTINGS_SCHEMA = PluginSettingsSchema(
+    groups=(PluginSettingGroup("capacity", "创作容量", "调整日常创作上限"),),
+    fields=(PluginSettingField(
+        key="max_items", group="capacity", label="最多条目数",
+        description="每部作品可创建的条目上限；调小后已有条目保留。",
+        value_type="integer", default=20, unit="条",
+        min_value=1, max_value=200, public=True,
+    ),),
+)
+
+MANIFEST = PluginManifest(
+    id="hello", name="示例插件", description="可动态配置的示例插件", version="0.1.0",
+    settings_schema=SETTINGS_SCHEMA,
+)
+
+# 业务服务持有 DB 会话时读取；每次请求获取最新持久值。
+from app.plugins.settings import get_values
+
+async def read_capacity(db):
+    values = await get_values(db, "hello")
+    return values["max_items"]`
+
+export const PLUGIN_SETTINGS_CLIENT_EXAMPLE = `import { usePluginSettings } from '../settings'
+import type { FeaturePlugin } from '../types'
+
+const DEFAULTS = { max_items: 20 }
+
+export function useHelloSettings() {
+  return usePluginSettings('hello', DEFAULTS)
+}
+
+export const helloPlugin: FeaturePlugin = {
+  id: 'hello',
+  // 可选：SettingsPage 的 default 导出组件接收 PluginSettingsViewProps。
+  // 未声明此项时，后台自动渲染后端 Schema 的通用设置表单。
+  settingsComponent: () => import('./SettingsPage'),
+}`
 
 export const UPLOAD_LIMIT_EXAMPLE = `from app.core.upload_limit import MULTIPART_OVERHEAD
 
@@ -430,6 +503,8 @@ export const VERIFY_COMMANDS = `# 1. 后端插件体系与文档一致性测试
 cd backend && uv run pytest tests/test_feature_plugins_registry.py \\
   tests/test_feature_plugins_api.py \\
   tests/test_feature_plugins_tasks.py \\
+  tests/test_feature_plugin_settings.py \\
+  tests/test_drama_plugin_settings.py \\
   tests/test_plugin_transfer.py \\
   tests/test_plugin_upload_limits.py \\
   tests/test_plugin_docs_consistency.py -q
@@ -439,7 +514,7 @@ cd backend && uv run pytest tests/test_project_transfer.py -k registry -q
 
 # 3. 前端插件路由、管理页与文档检查
 cd frontend && npm run lint && npm run build && \\
-  npx vitest run src/plugins/registry.test.ts src/pages/AdminPluginsPage.test.ts src/utils/developerDocs.test.ts src/components/developerDocs`
+  npx vitest run src/plugins/registry.test.ts src/plugins/settings.test.ts src/pages/AdminPluginsPage.test.ts src/pages/AdminPluginSettingsPage.test.ts src/utils/developerDocs.test.ts src/components/developerDocs`
 
 // BEGIN REFERENCED_PATHS
 export const REFERENCED_PATHS: readonly string[] = [
@@ -448,9 +523,12 @@ export const REFERENCED_PATHS: readonly string[] = [
   'backend/app/plugins/manifest.py',
   'backend/app/plugins/registry.py',
   'backend/app/plugins/state.py',
+  'backend/app/plugins/settings_schema.py',
+  'backend/app/plugins/settings.py',
   'backend/app/plugins/deps.py',
   'backend/app/main.py',
   'backend/app/api/v1/admin_plugins.py',
+  'backend/app/api/v1/plugin_settings.py',
   'backend/app/api/v1/auth.py',
   'backend/app/core/upload_limit.py',
   'backend/app/models/feature_plugins.py',
@@ -464,20 +542,31 @@ export const REFERENCED_PATHS: readonly string[] = [
   'backend/app/media/service.py',
   'backend/app/media/cleanup.py',
   'backend/alembic/versions',
+  'backend/alembic/versions/0091_feature_plugin_settings.py',
   'frontend/src/plugins/types.ts',
   'frontend/src/plugins/catalog.ts',
   'frontend/src/plugins/registry.tsx',
   'frontend/src/plugins/RequirePlugin.tsx',
+  'frontend/src/plugins/settings.ts',
+  'frontend/src/plugins/settings.test.ts',
   'frontend/src/router.tsx',
   'frontend/src/components/StudioNavigation.tsx',
   'frontend/src/stores/auth.ts',
   'frontend/src/utils/publicConfig.ts',
   'frontend/src/api/client.ts',
   'frontend/src/api/tasks.ts',
+  'frontend/src/api/adminPlugins.ts',
+  'frontend/src/api/adminPlugins.test.ts',
   'frontend/src/pages/AdminPluginsPage.tsx',
+  'frontend/src/pages/AdminPluginSettingsPage.tsx',
+  'frontend/src/pages/AdminPluginSettingsPage.css',
+  'frontend/src/pages/AdminPluginSettingsPage.test.ts',
+  'frontend/src/components/adminPlugins/pluginSettingsController.ts',
+  'frontend/src/components/adminPlugins/usePluginSettingsEditor.ts',
   'frontend/src/pages/McpPluginsPage.tsx',
   'frontend/src/components/developerDocs/pluginContent.ts',
   'backend/app/plugins/drama/manifest.py',
+  'backend/app/plugins/drama/settings.py',
   'backend/app/plugins/drama/models.py',
   'backend/app/plugins/drama/canvas_models.py',
   'backend/app/plugins/drama/api/episodes.py',
@@ -497,6 +586,9 @@ export const REFERENCED_PATHS: readonly string[] = [
   'backend/app/plugins/drama/services/task_scope.py',
   'backend/app/plugins/drama/agent_tools.py',
   'frontend/src/plugins/drama/index.tsx',
+  'frontend/src/plugins/drama/settings.ts',
+  'frontend/src/plugins/drama/chapters.ts',
+  'frontend/src/plugins/drama/chapters.test.ts',
   'frontend/src/plugins/drama/api.ts',
   'frontend/src/plugins/drama/write.ts',
   'frontend/src/plugins/drama/components/PageScope.tsx',
@@ -507,6 +599,11 @@ export const REFERENCED_PATHS: readonly string[] = [
   'backend/tests/test_feature_plugins_registry.py',
   'backend/tests/test_feature_plugins_api.py',
   'backend/tests/test_feature_plugins_tasks.py',
+  'backend/tests/test_feature_plugin_settings.py',
+  'backend/tests/test_drama_plugin_settings.py',
+  'backend/tests/test_drama_plugin_settings_canvas.py',
+  'backend/tests/test_drama_plugin_settings_media.py',
+  'backend/tests/test_drama_plugin_settings_transfer.py',
   'backend/tests/test_plugin_transfer.py',
   'backend/tests/test_plugin_upload_limits.py',
   'backend/tests/test_project_transfer.py',

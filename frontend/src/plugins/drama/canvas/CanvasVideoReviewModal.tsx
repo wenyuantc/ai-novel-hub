@@ -224,7 +224,7 @@ function VideoReviewContent({ target, canvas, review, onClose }: Omit<Props, 'ta
               <div className="drama-canvas-comment-composer-panel">
                 <Typography.Text strong>批注帧 {formatTimecodeMs(anchor.timecodeMs)}</Typography.Text>
                 {anchor.x != null && <Typography.Text type="secondary"> · 已记录画面位置</Typography.Text>}
-                <CommentComposer key={`${anchor.timecodeMs}:${anchor.x ?? ''}:${anchor.y ?? ''}`}
+                <CommentComposer disabled={review.canCreate === false} key={`${anchor.timecodeMs}:${anchor.x ?? ''}:${anchor.y ?? ''}`}
                   autoFocus busy={review.busy} placeholder="记录这一帧需要调整的内容…" submitLabel="发表帧批注"
                   onCancel={() => setAnchor(null)}
                   onSubmit={async (body) => {

@@ -381,7 +381,7 @@ function ImageLightboxContent({ target, onClose, canvas, review, width }: {
             {anchor && canComment && (
               <div className="drama-canvas-comment-composer-panel">
                 <Typography.Text strong>图片局部批注</Typography.Text>
-                <CommentComposer key={`${anchor.x}:${anchor.y}`} autoFocus busy={review.busy}
+                <CommentComposer key={`${anchor.x}:${anchor.y}`} autoFocus busy={review.busy} disabled={review.canCreate === false}
                   placeholder="记录这个位置需要调整的内容…" submitLabel="发表图片批注"
                   onCancel={() => setAnchor(null)} onSubmit={async (body) => {
                     if (!target.nodeId) return

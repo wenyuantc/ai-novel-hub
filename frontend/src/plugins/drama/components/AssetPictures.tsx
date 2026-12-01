@@ -12,6 +12,7 @@ import MediaImage from '../../../components/media/MediaImage'
 import { useLoader } from '../../../hooks/useLoader'
 import { dramaAssetApi } from '../assetApi'
 import { assetTargetKey } from '../assetBatch'
+import { useDramaSettings } from '../settings'
 import type { ImageOwner, ImageSummary, LookImage } from '../assetTypes'
 import type { LookImageAction } from './TaskPanel'
 
@@ -162,6 +163,7 @@ export default function AssetPictures({
   onChange: () => void
 }) {
   const [open, setOpen] = useState(false)
+  const { max_images_per_asset: maxImages } = useDramaSettings()
   const [uploading, setUploading] = useState(false)
   const [failure, setFailure] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
@@ -170,7 +172,7 @@ export default function AssetPictures({
     (asset.pending_image_count ?? 0) > 0 ||
     Boolean(action?.pendingTargets?.has(assetTargetKey(ownerType, asset.id))) ||
     (ownerType === 'look' && action?.pendingLookId === asset.id)
-  const full = (asset.image_count ?? 0) >= 10
+  const full = (asset.image_count ?? 0) >= maxImages
   const generate = ownerType === 'look' ? action?.generate : action?.generateTargets
   const importImage = async (file?: File) => {
     if (uploading || pending || full || !canEditNow()) return
@@ -230,7 +232,7 @@ export default function AssetPictures({
               disabled={!generate || full || uploading}
               aria-label={(selected ? '重新生成图片：' : '生成图片：') + label}
               onClick={() => {
-                if (pending || !canEditNow()) return
+                if (pending || full || !canEditNow()) return
                 if (ownerType === 'look') action.generate?.(asset.id)
                 else action.generateTargets?.([{ type: ownerType, id: asset.id }])
               }}
@@ -281,7 +283,7 @@ export default function AssetPictures({
         </div>
       )}
       {canEdit && full && (
-        <span className="drama-media-notice">已达 10 张上限，删除历史图片后可继续生成或上传。</span>
+        <span className="drama-media-notice">已达 {maxImages} 张上限，删除历史图片后可继续生成或上传。</span>
       )}
       {open && (
         <Drawer title={label + ' · 图片历史'} width={440} open onClose={() => setOpen(false)}>

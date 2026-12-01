@@ -1,5 +1,5 @@
 import CodeBlock from './CodeBlock'
-import { EXTENSION_POINTS, SCOPE_OUT_EXAMPLE, UPLOAD_LIMIT_EXAMPLE } from './pluginContent'
+import { EXTENSION_POINTS, PLUGIN_SETTINGS_CLIENT_EXAMPLE, PLUGIN_SETTINGS_SCHEMA_EXAMPLE, SCOPE_OUT_EXAMPLE, UPLOAD_LIMIT_EXAMPLE } from './pluginContent'
 
 /** 详细说明接口、上传限流、后台任务、智能体工具、前端页面与数据备份/媒体接入点。 */
 export default function PluginExtensionPoints() {
@@ -49,6 +49,28 @@ export default function PluginExtensionPoints() {
           路径模板必须以 <code>/plugins/&lt;id&gt;/</code> 开头，只允许普通路径段与 <code>{'{param_name}'}</code>（小写字母/数字/下划线）单段占位符，不允许正则分支。
         </p>
         <CodeBlock label="Python · 声明上传体积上限" code={UPLOAD_LIMIT_EXAMPLE} />
+
+        <h3>声明插件设置（<code>settings_schema</code>）</h3>
+        <p>
+          在 <code>PluginManifest.settings_schema</code> 提供 <code>PluginSettingsSchema</code>，由 <code>groups</code> 定义分组、<code>fields</code> 定义字段，
+          可选 <code>validator</code> 校验字段间关系。字段包含 <code>key</code>、<code>group</code>、<code>label</code>、<code>description</code>、<code>value_type</code> 与 <code>default</code>。
+          框架启动时会检查键名、分组归属、默认值及约束是否合法。
+        </p>
+        <ul className="developer-bullets">
+          <li><code>integer</code> 声明 <code>min_value</code> / <code>max_value</code>，可用 <code>unit</code> 标注单位；<code>boolean</code> 使用布尔默认值。</li>
+          <li><code>string</code> 可声明 <code>max_length</code>；<code>select</code> 必须提供由 <code>PluginSettingOption(value, label)</code> 组成的 <code>options</code>，默认值须在选项中。</li>
+          <li><code>public=True</code> 允许向已登录用户下发该字段；设为 <code>False</code> 的字段只供管理端及后端内部读取。插件设置用于业务参数，不应保存密码或接口密钥。</li>
+          <li>后端业务通过 <code>await get_values(db, plugin_id)</code> 获取合并代码默认值后的配置；静态请求护栏和离线备份使用安全封顶，运行时业务判断使用当前配置。</li>
+        </ul>
+        <CodeBlock label="Python · 声明设置并读取生效值" code={PLUGIN_SETTINGS_SCHEMA_EXAMPLE} />
+
+        <h3>框架开放的设置接口</h3>
+        <ul className="developer-bullets">
+          <li><code>{'GET /api/v1/admin/plugins/{plugin_id}/settings'}</code> 需 <code>plugins.read</code>，返回 <code>plugin_id</code>、<code>plugin_name</code>、<code>plugin_version</code>、<code>revision</code>、<code>updated_at</code>、<code>groups</code> 与 <code>items</code>；每项含 <code>value</code>、<code>default_value</code>、<code>overridden</code> 及完整字段约束。</li>
+          <li><code>{'PATCH /api/v1/admin/plugins/{plugin_id}/settings'}</code> 需 <code>plugins.update</code>，请求体为 <code>{'{revision, changes: {key: value}}'}</code>，<code>null</code> 表示恢复代码默认值；同事务校验版本、字段和跨字段约束并记录 <code>feature_plugin.settings_update</code> 审计。</li>
+          <li><code>{'GET /api/v1/plugins/{plugin_id}/settings'}</code> 需已登录且插件已启用，返回 <code>{'{plugin_id, revision, values}'}</code>，只包含 <code>public=True</code> 的字段；插件停用返回 <code>403 plugin_disabled</code>，不存在返回 <code>404</code>。</li>
+          <li>设置响应统一使用 <code>Cache-Control: no-store</code>；插件不得自行注册 <code>{'/plugins/{id}/settings'}</code> 与框架接口冲突。未声明设置的插件管理设置接口返回 <code>404 plugin_settings_not_supported</code>，运行时读取在插件已启用时返回空 <code>values</code>。</li>
+        </ul>
       </section>
 
       <section id="plugin-tasks" className="developer-section" tabIndex={-1} aria-labelledby="developer-plugin-tasks-title">
@@ -99,6 +121,25 @@ export default function PluginExtensionPoints() {
             <strong>配置刷新与状态失效：</strong>公开接口 <code>GET /api/v1/auth/config</code> 下发 <code>enabled_plugins</code>（<code>no-store</code>）；前端 <code>useAuthStore</code> 经 <code>PublicConfigController</code> 在页面可见时每 30 秒同步、切回前台立即同步；<code>frontend/src/api/client.ts</code> 收到 <code>403</code> 且 <code>code === &#39;plugin_disabled&#39;</code> 时也会主动刷新配置；账号切换或登出时会清空旧状态。
           </li>
         </ul>
+        <h3>后台独立设置页与自定义覆写</h3>
+        <p>
+          管理列表通过 <code>has_settings</code> 决定是否展示开关下方的「设置」按钮，进入 <code>/admin/plugins/:pluginId/settings</code>。
+          默认表单按后端 <code>groups</code> 分组，渲染四类字段，显示代码默认值、有效值与覆盖来源，支持单条或全部恢复默认、保存、放弃修改和操作日志入口。
+          仅有 <code>plugins.read</code> 的管理员可完整查看，编辑和保存另需 <code>plugins.update</code>；插件停用时仍可预先配置。
+        </p>
+        <p>
+          需要专门布局时，在前端清单提供 <code>settingsComponent</code> 懒加载函数，页面会优先渲染该组件。
+          默认导出组件接收 <code>PluginSettingsViewProps</code>：<code>pluginId</code>、<code>writable</code>、<code>data</code>、<code>state</code>、<code>controller</code>。
+          使用控制器的 <code>edit</code>、<code>restore</code>、<code>restoreAll</code>、<code>refresh</code>、<code>reload</code>、<code>discard</code> 与 <code>save</code> 管理草稿，遵守只读和保存暂停状态。
+          保存成功由公共控制器调用 <code>invalidatePluginSettingsCache(pluginId)</code>，使当前会话运行界面重新读取设置。
+        </p>
+        <h3>运行时设置读取</h3>
+        <p>
+          <code>frontend/src/plugins/settings.ts</code> 提供 <code>fetchPluginSettings</code>、<code>usePluginSettings</code> 和 <code>invalidatePluginSettingsCache</code>。
+          插件提供稳定的代码默认值对象，读取未完成或失败时立即回退默认值，不阻塞页面；切回前台静默刷新。
+          缓存按 <code>currentRequestGeneration()</code> 隔离，切账号、退出或失效后旧请求不得回填新会话。
+        </p>
+        <CodeBlock label="TypeScript · 消费设置与可选的后台组件" code={PLUGIN_SETTINGS_CLIENT_EXAMPLE} />
       </section>
 
       <section id="plugin-data" className="developer-section" tabIndex={-1} aria-labelledby="developer-plugin-data-title">

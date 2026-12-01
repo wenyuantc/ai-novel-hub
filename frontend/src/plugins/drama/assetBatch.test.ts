@@ -205,4 +205,25 @@ describe('assetBatch', () => {
     expect(imagePlan.total).toBe(MAX_BATCH_PROMPTS + 5)
     expect(imagePlan.truncated).toBe(true)
   })
+
+  it('动态图片保留数和批次容量分别控制资格与截断，调小不改动存量素材', () => {
+    const assets = sampleAssets()
+    const lower = collectImageTargets(assets, 'all', undefined, { max_images_per_asset: 1 })
+    expect(lower.targets).toEqual([{ type: 'prop', id: 1 }])
+    const raised = collectImageTargets(assets, 'all', undefined, { max_images_per_asset: 11, max_batch_image_targets: 2 })
+    expect(raised.targets).toEqual([{ type: 'look', id: 1 }, { type: 'look', id: 2 }])
+    expect(raised.total).toBe(4)
+    expect(raised.truncated).toBe(true)
+    expect(assets.scenes[1].image_count).toBe(10)
+  })
+
+  it('提示词与生图批次上限可分别超过或低于旧默认值', () => {
+    const assets = sampleAssets()
+    expect(collectPromptTargets(assets, 'all', { max_batch_prompt_targets: 2 })).toEqual({
+      targets: [{ type: 'look', id: 1 }, { type: 'look', id: 2 }], total: 5, truncated: true,
+    })
+    const many: DramaAssets = { characters: [], scenes: [], props: Array.from({ length: 40 }, (_, index) => ({ ...assets.props[0], id: index + 1 })) }
+    expect(collectImageTargets(many, 'all', undefined, { max_batch_image_targets: 35 }).targets).toHaveLength(35)
+    expect(collectPromptTargets(many, 'all', { max_batch_prompt_targets: 35 }).targets).toHaveLength(35)
+  })
 })

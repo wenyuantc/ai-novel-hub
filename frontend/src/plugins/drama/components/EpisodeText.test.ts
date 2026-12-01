@@ -6,6 +6,11 @@ import { dramaApi, type Episode } from '../api'
 import EpisodeText from './EpisodeText'
 import type { Access } from './PageScope'
 
+vi.mock('../settings', async (original) => {
+  const actual = await original<typeof import('../settings')>()
+  return { ...actual, useDramaSettings: () => ({ ...actual.DEFAULT_DRAMA_SETTINGS, max_episode_source_chars: 1000 }) }
+})
+
 // 仅驱动失焦、409 和用户选择，不依赖浏览器的 Ant Design 输入法行为。
 const state = vi.hoisted(() => ({ slots: [] as unknown[], cursor: 0 }))
 vi.mock('react', async (original) => {
@@ -75,5 +80,26 @@ describe('剧本文本保存冲突', () => {
     confirm()
     await vi.waitFor(() => expect(props.updated).toHaveBeenCalledOnce())
     expect(patch).toHaveBeenLastCalledWith(2, { script: local, revision: 7 })
+  })
+
+  it('调小原文字数后保留超限全文，允许缩减，拒绝继续增加', async () => {
+    const episode = { id: 2, revision: 4, source_text: '原'.repeat(1200) } as Episode
+    const props = { episode, field: 'source_text' as const, label: '原文', access: { canEdit: true, canEditNow: () => true } as Access, updated: vi.fn(), onDirty: vi.fn() }
+    const input = () => {
+      state.cursor = 0
+      return elements(EpisodeText(props)).find((node) => node.type === Input.TextArea)!.props
+    }
+    expect(input().maxLength).toBe(1200)
+    expect(input().value).toHaveLength(1200)
+    const patch = vi.spyOn(dramaApi, 'updateEpisode').mockResolvedValue({ ...episode, source_text: '缩'.repeat(1100) })
+    const change = input().onChange as (event: { target: { value: string } }) => void
+    change({ target: { value: '缩'.repeat(1100) } })
+    ;(input().onBlur as () => void)()
+    await vi.waitFor(() => expect(props.updated).toHaveBeenCalledOnce())
+    expect(patch).toHaveBeenCalledWith(2, { source_text: '缩'.repeat(1100), revision: 4 })
+    patch.mockClear()
+    change({ target: { value: '长'.repeat(1300) } })
+    ;(input().onBlur as () => void)()
+    expect(patch).not.toHaveBeenCalled()
   })
 })

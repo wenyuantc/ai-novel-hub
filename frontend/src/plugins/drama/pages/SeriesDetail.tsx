@@ -21,6 +21,7 @@ import PageScope, { LoadError, type Access } from '../components/PageScope'
 import SeriesForm from '../components/SeriesForm'
 import TaskPanel from '../components/TaskPanel'
 import CanvasList from '../canvas/CanvasList'
+import { useDramaSettings } from '../settings'
 
 const EPISODE_STATUS_META: Record<NonNullable<EpisodeSummary['status']>, { label: string; className: string }> = {
   draft: { label: '草稿', className: 'drama-status-pill' },
@@ -35,6 +36,7 @@ function aspectGlyphClass(ratio: string) {
 }
 
 function SeriesDetail({ pid, sid, access }: { pid: number; sid: number; access: Access }) {
+  const { max_episodes_per_series: maxEpisodes } = useDramaSettings()
   const { data, error, reload } = useLoader(
     useCallback(async () => {
       const row = await dramaApi.series(sid)
@@ -129,14 +131,14 @@ function SeriesDetail({ pid, sid, access }: { pid: number; sid: number; access: 
                   <div className="drama-section-bar-main">
                     <h2 className="drama-section-bar-title">
                       剧集列表
-                      <span className="drama-count-badge">{episodes.length}</span>
+                      <span className="drama-count-badge">{episodes.length} / {maxEpisodes} 集</span>
                     </h2>
                     <p className="drama-section-bar-hint">
                       按集推进剧本改写、资产提取、分镜拆解、视频生成与成片导出。
                     </p>
                   </div>
                   {access.canEdit && (
-                    <Button type="primary" icon={<PlusOutlined />} onClick={() => setModal('episode')}>
+                    <Button type="primary" icon={<PlusOutlined />} disabled={episodes.length >= maxEpisodes} onClick={() => setModal('episode')}>
                       新建剧集
                     </Button>
                   )}
@@ -244,7 +246,7 @@ function SeriesDetail({ pid, sid, access }: { pid: number; sid: number; access: 
           pid={pid}
           sid={sid}
           close={() => setModal(null)}
-          current={access.canEditNow}
+          current={() => access.canEditNow() && episodes.length < maxEpisodes}
           created={(id) => navigate(path + '/' + sid + '/episodes/' + id)}
         />
       )}

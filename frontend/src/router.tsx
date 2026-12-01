@@ -53,7 +53,10 @@ export const router = createBrowserRouter([
       {
         path: 'admin/plugins',
         element: <RequirePermission permission="plugins.read"><Outlet /></RequirePermission>,
-        children: [{ index: true, lazy: lazyPage(() => import('./pages/AdminPluginsPage')) }],
+        children: [
+          { index: true, lazy: lazyPage(() => import('./pages/AdminPluginsPage')) },
+          { path: ':pluginId/settings', lazy: lazyPage(() => import('./pages/AdminPluginSettingsPage')) },
+        ],
       },
       { path: 'projects', element: <ProjectListPage /> },
       { path: 'series', lazy: lazyPage(() => import('./pages/SeriesPage')) },

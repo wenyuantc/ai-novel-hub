@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 import { ApiError, errorMessage } from '../../../api/client'
 import { dramaApi, type Episode } from '../api'
 import type { Access } from './PageScope'
+import { useDramaSettings } from '../settings'
 
 type Field = 'title' | 'source_text' | 'script'
 export default function EpisodeText({
@@ -22,6 +23,7 @@ export default function EpisodeText({
   manual?: boolean
   onDirty: (dirty: boolean) => void
 }) {
+  const { max_episode_source_chars: maxSourceChars } = useDramaSettings()
   const [draft, setDraft] = useState<{ value: string; revision: number } | null>(null)
   const [failure, setFailure] = useState('')
   const [conflict, setConflict] = useState(false)
@@ -29,6 +31,10 @@ export default function EpisodeText({
   const lock = useRef(false)
   const save = async (overwrite = false) => {
     if (!draft || lock.current || !access.canEditNow()) return
+    if (field === 'source_text' && Array.from(draft.value).length > maxSourceChars && Array.from(draft.value).length > Array.from(episode.source_text).length) {
+      setFailure(`原始内容不能超过 ${maxSourceChars} 字；已有超限内容可保留或缩减。`)
+      return
+    }
     lock.current = true
     setPending(true)
     try {
@@ -98,10 +104,11 @@ export default function EpisodeText({
           <Input.TextArea
             {...shared}
             rows={field === 'script' ? 16 : 11}
-            maxLength={field === 'script' ? 200000 : 60000}
+            maxLength={field === 'script' ? 200000 : Math.max(maxSourceChars, episode.source_text.length)}
           />
         )}
       </label>
+      {field === 'source_text' && <span className="drama-media-notice">原始内容上限 {maxSourceChars} 字；已有超限内容保留，可继续编辑或缩减。</span>}
       {failure && (
         <Alert
           type="warning"

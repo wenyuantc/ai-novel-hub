@@ -1,4 +1,5 @@
 import type { ChapterBrief } from '../../api/types'
+import { DEFAULT_DRAMA_SETTINGS } from './settings'
 
 type ChapterOrder = Pick<ChapterBrief, 'id' | 'chapter_no'>
 function chapterOrder(chapters: readonly ChapterOrder[]) {
@@ -12,8 +13,8 @@ export function orderedChapterIds(chapters: readonly ChapterOrder[], selected: r
     .map((chapter) => chapter.id)
 }
 
-export function chapterSelectionError(chapters: readonly ChapterOrder[], selected: readonly number[]): string | null {
-  if (selected.length > 20) return '一集最多选择 20 章'
+export function chapterSelectionError(chapters: readonly ChapterOrder[], selected: readonly number[], maximum = DEFAULT_DRAMA_SETTINGS.max_source_chapters_per_episode): string | null {
+  if (selected.length > maximum) return `一集最多选择 ${maximum} 章`
   if (!selected.length) return null
   const ids = new Set(selected)
   const indexes = chapterOrder(chapters).flatMap((chapter, i) => (ids.has(chapter.id) ? [i] : []))

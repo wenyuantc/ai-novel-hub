@@ -433,3 +433,34 @@ describe('便签纯逻辑与冲突保护', () => {
     }
   })
 })
+
+
+describe('画布动态节点与分组限额', () => {
+  it('节点限额调大后冲突重放接受超过旧默认值的新增', () => {
+    const server = makeCanvas(Array.from({ length: 300 }, (_, i) => makeNode(`n${i}`)))
+    const ops: CanvasOp[] = [{ op: 'add_node', id: 'new', type: 'text', x: 0, y: 0 }]
+    expect(replayOpsOnServer(server, ops).droppedOps).toHaveLength(1)
+    const result = replayOpsOnServer(server, ops, null, null, { max_nodes_per_canvas: 310 })
+    expect(result.validOps).toEqual(ops)
+    expect(result.replayedCanvas.nodes).toHaveLength(301)
+  })
+
+  it('限额降低保留超额存量并允许编辑和删除，只丢弃新增', () => {
+    const server = makeCanvas(Array.from({ length: 12 }, (_, i) => makeNode(`n${i}`)))
+    server.groups = [{ id: 'g1', canvas_id: 1, title: '旧分组', color: 'blue', x: 0, y: 0,
+      width: 400, height: 300, created_at: server.created_at, updated_at: server.updated_at }]
+    const result = replayOpsOnServer(server, [
+      { op: 'update_node', id: 'n0', text: '仍可编辑' },
+      { op: 'delete_node', id: 'n1' },
+      { op: 'add_node', id: 'new', type: 'text', x: 0, y: 0 },
+      { op: 'update_group', id: 'g1', title: '仍可编辑分组' },
+      { op: 'add_group', id: 'g2', title: '新分组', color: 'blue', x: 0, y: 0, width: 400, height: 300 },
+    ], null, null, { max_nodes_per_canvas: 10, max_groups_per_canvas: 1 })
+    expect(result.droppedOps).toHaveLength(2)
+    expect(result.validOps).toHaveLength(3)
+    expect(result.replayedCanvas.nodes).toHaveLength(11)
+    expect(result.replayedCanvas.nodes.find((n) => n.id === 'n0')?.text).toBe('仍可编辑')
+    expect(result.replayedCanvas.groups[0].title).toBe('仍可编辑分组')
+    expect(server.nodes).toHaveLength(12)
+  })
+})

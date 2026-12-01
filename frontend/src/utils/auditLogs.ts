@@ -90,6 +90,10 @@ export function auditSummaryRows(summary: AuditSummary, action?: AuditAction): A
     for (const change of summary.settings_changes ?? []) rows.push({ label: AUDIT_SYSTEM_SETTING[change.key], value: `有效值：${settingValue(change.before_effective)}（${SYSTEM_SETTING_SOURCE[change.before_source]}） → ${settingValue(change.after_effective)}（${SYSTEM_SETTING_SOURCE[change.after_source]}）；后台覆盖：${settingValue(change.before_override)} → ${settingValue(change.after_override)}` })
     rows.push({ label: '设置生效规则', value: '保存后即时生效，无需重启；沿用部署值表示取消对应后台覆盖，不会修改环境变量或 .env。' })
   }
+  const pluginValue = (value: number | boolean | string) => typeof value === 'boolean' ? (value ? '是' : '否') : typeof value === 'string' ? JSON.stringify(value) : String(value)
+  for (const change of summary.plugin_settings_changes ?? []) {
+    rows.push({ label: change.key, value: `${pluginValue(change.before)} → ${pluginValue(change.after)}${change.reset_to_default ? '（已恢复默认）' : ''}` })
+  }
   if (action === 'task.cancel_request') {
     if (summary.task_key) rows.push({ label: '任务执行标识', value: summary.task_key })
     if (summary.task_kind) rows.push({ label: '任务类型', value: taskKindLabel(summary.task_kind) })

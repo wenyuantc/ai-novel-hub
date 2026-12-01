@@ -20,6 +20,7 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   'publication_terms.update': '修改全站发布词表',
   'media_storage.update': '更新媒体存储配置',
   'feature_plugin.enable': '启用功能插件', 'feature_plugin.disable': '停用功能插件',
+  'feature_plugin.settings_update': '更新功能插件设置',
   'system_settings.update': '修改系统设置',
   'backup.settings.update': '保存备份配置', 'backup.run.accept': '受理整库备份', 'backup.download.authorize': '授权下载备份',
   'task.cancel_request': '受理任务取消请求',

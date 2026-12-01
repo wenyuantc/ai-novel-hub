@@ -56,6 +56,11 @@ export function filterCanvasComments<T extends CanvasCommentThread>(
   ))
 }
 
+/** 业务容量包含根批注与所有回复，与后端新增限额一致。 */
+export function countCommentsWithReplies(items: readonly CanvasCommentThread[]): number {
+  return items.reduce((total, thread) => total + 1 + thread.replies.length, 0)
+}
+
 /** 徽标仅统计未解决的顶层线程，回复不增加待处理数量。 */
 export function countUnresolvedComments(items: readonly CanvasCommentThread[]): number {
   return items.filter((item) => item.parent_id === null && !item.resolved).length

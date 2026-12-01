@@ -11,7 +11,11 @@ import type { Access } from './PageScope'
 import { useAIConfigStore } from '../../../stores/aiConfigs'
 import type { AIConfig } from '../../../api/types'
 
-const state = vi.hoisted(() => ({data:null as unknown, buttons:new Map<string,()=>void>(), confirm:undefined as (()=>void)|undefined}))
+const state = vi.hoisted(() => ({data:null as unknown, buttons:new Map<string,()=>void>(), confirm:undefined as (()=>void)|undefined, maxBatchVideos:30, maxVideos:10}))
+vi.mock('../settings', async (original) => {
+  const actual = await original<typeof import('../settings')>()
+  return { ...actual, useDramaSettings: () => ({ ...actual.DEFAULT_DRAMA_SETTINGS, max_batch_video_shots: state.maxBatchVideos, max_videos_per_shot: state.maxVideos }) }
+})
 vi.mock('../../../hooks/useLoader', () => ({useLoader:() => ({data:state.data,error:null,loading:false,reload:vi.fn()})}))
 vi.mock('../../../hooks/useAIModelSource', () => ({useAIModelSource:() => 'own'}))
 vi.mock('antd', () => {
@@ -28,6 +32,7 @@ vi.mock('antd', () => {
 })
 beforeEach(() => {
   state.buttons.clear(); state.confirm=undefined
+  state.maxBatchVideos=30; state.maxVideos=10
   useAIConfigStore.setState({configs:[{id:3,model_type:'video',name:'所选模型',instance_key:'instance-3'} as AIConfig],loaded:true})
 })
 describe('视频制作界面', () => {
@@ -67,5 +72,28 @@ describe('视频制作界面', () => {
     state.confirm?.();expect(confirm).toHaveBeenCalledWith([5,7])
     confirm.mockClear();selected=9;instance='different-instance'
     state.confirm?.();expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('批次配置降低后禁用超量确认，调大后可以提交超过旧30条的批次', () => {
+    state.data={price:null}
+    const confirm=vi.fn()
+    const props={shots:Array.from({length:35}, (_,index)=>({id:index+1,duration_seconds:4})) as Shot[],binding:{ready:true,configFor:()=>3,instanceFor:()=> 'instance-3'},access:{canUseAINow:()=>true,canEditNow:()=>true} as Access,onConfirm:confirm,onClose:vi.fn()}
+    state.maxBatchVideos=4
+    const html=renderToStaticMarkup(createElement(VideoConfirm,props))
+    expect(html).toContain('一次最多生成 4 条分镜')
+    expect(state.confirm).toBeUndefined()
+    state.maxBatchVideos=40
+    renderToStaticMarkup(createElement(VideoConfirm,props))
+    state.confirm?.()
+    expect(confirm).toHaveBeenCalledWith(props.shots.map(({id})=>id))
+  })
+
+  it('视频版本超出新限额仍完整展示和允许删除，只提示先清理再新增', () => {
+    state.maxVideos=1
+    const versions = [1,2].map((id)=>({id,shot_id:5,status:'failed',media_object_id:null,poster_object_id:null,duration_ms:null,is_selected:false,created_at:'2026-11-28T10:01:00Z',error_message:'可删除的历史',params:{}})) as ShotVideo[]
+    const html=renderToStaticMarkup(createElement(VideoVersions,{versions,canEdit:true,pending:false,update:vi.fn()}))
+    expect(html).toContain('已达 1 个版本上限')
+    expect((html.match(/可删除的历史/g)??[])).toHaveLength(2)
+    expect((html.match(/删除版本/g)??[])).toHaveLength(2)
   })
 })

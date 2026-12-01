@@ -4,6 +4,7 @@ import { SaveOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { ApiError } from '../../../api/client'
 import type { DramaAssets } from '../assetTypes'
 import { shotApi, splitPromptReferences, type Shot, type ShotFields } from '../shots'
+import { useDramaSettings } from '../settings'
 
 interface Props {
   shot: Shot
@@ -20,6 +21,7 @@ interface Edit {
 }
 
 export default function ShotInspector({ shot, assets, canEdit, canEditNow, onDirty, onSaved, onPrompt }: Props) {
+  const { shot_duration_min_seconds: minDuration, shot_duration_max_seconds: maxDuration } = useDramaSettings()
   const [edit, setEdit] = useState<Edit | null>(null)
   const [saving, setSaving] = useState(false)
   const writing = useRef(false)
@@ -52,6 +54,11 @@ export default function ShotInspector({ shot, assets, canEdit, canEditNow, onDir
 
   async function save(overwrite = false) {
     if (!canEditNow() || !canEdit || !edit || writing.current || (conflict && !overwrite)) return
+    const duration = edit.fields.duration_seconds
+    if (duration !== undefined && duration !== shot.duration_seconds && (!Number.isSafeInteger(duration) || duration < minDuration || duration > maxDuration)) {
+      setError(`分镜时长须为 ${minDuration} 至 ${maxDuration} 秒`)
+      return
+    }
     writing.current = true
     setSaving(true)
     setError('')
@@ -147,12 +154,13 @@ export default function ShotInspector({ shot, assets, canEdit, canEditNow, onDir
               onBlur={() => void save()}
             />
           </Form.Item>
-          <Form.Item label="时长（秒）" htmlFor="drama-shot-duration">
+          <Form.Item label="时长（秒）" htmlFor="drama-shot-duration" extra={`当前范围 ${minDuration}–${maxDuration} 秒；已有时长保留。`}>
             <InputNumber
               id="drama-shot-duration"
               style={{ width: '100%' }}
-              min={2}
-              max={30}
+              min={minDuration}
+              max={maxDuration}
+              changeOnBlur={false}
               precision={0}
               value={values.duration_seconds}
               onChange={(n) => n !== null && change('duration_seconds', n)}

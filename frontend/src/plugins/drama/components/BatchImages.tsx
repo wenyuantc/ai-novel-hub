@@ -1,11 +1,12 @@
 import { AppstoreAddOutlined } from '@ant-design/icons'
 import { Button, Modal, Select, Space, Typography } from 'antd'
 import { useState } from 'react'
-import { assetTargetKey, MAX_ASSET_IMAGES, MAX_BATCH_IMAGES } from '../assetBatch'
+import { assetTargetKey } from '../assetBatch'
+import { useDramaSettings } from '../settings'
 import { assetName, type DramaAssets, type ImageTarget } from '../assetTypes'
 import type { LookImageAction } from './TaskPanel'
 
-/** 生成前明确选择目标；已有结果与失败记录仍计入每项十张上限。 */
+/** 生成前明确选择目标；已有结果与失败记录仍计入各项当前图片上限。 */
 export default function BatchImages({
   assets,
   action,
@@ -15,6 +16,7 @@ export default function BatchImages({
   action: LookImageAction
   current: () => boolean
 }) {
+  const { max_images_per_asset: maxImages, max_batch_image_targets: maxBatchImages } = useDramaSettings()
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
   const pendingKeys = action.pendingTargets
@@ -26,7 +28,7 @@ export default function BatchImages({
         id: look.id,
         label: person.name + ' · ' + look.name,
         disabled:
-          look.image_count >= MAX_ASSET_IMAGES ||
+          look.image_count >= maxImages ||
           look.pending_image_count > 0 ||
           Boolean(pendingKeys?.has(assetTargetKey('look', look.id))),
       })),
@@ -36,7 +38,7 @@ export default function BatchImages({
       id: scene.id,
       label: assetName(scene),
       disabled:
-        (scene.image_count ?? 0) >= MAX_ASSET_IMAGES ||
+        (scene.image_count ?? 0) >= maxImages ||
         (scene.pending_image_count ?? 0) > 0 ||
         Boolean(pendingKeys?.has(assetTargetKey('scene', scene.id))),
     })),
@@ -45,7 +47,7 @@ export default function BatchImages({
       id: prop.id,
       label: prop.name,
       disabled:
-        (prop.image_count ?? 0) >= MAX_ASSET_IMAGES ||
+        (prop.image_count ?? 0) >= maxImages ||
         (prop.pending_image_count ?? 0) > 0 ||
         Boolean(pendingKeys?.has(assetTargetKey('prop', prop.id))),
     })),
@@ -70,9 +72,9 @@ export default function BatchImages({
           okText={`生成 ${selected.length} 张`}
           cancelText="取消"
           onCancel={() => setOpen(false)}
-          okButtonProps={{ disabled: !selected.length || !trigger || Boolean(action.batchPending) }}
+          okButtonProps={{ disabled: !selected.length || selected.length > maxBatchImages || !trigger || Boolean(action.batchPending) }}
           onOk={() => {
-            if (!current() || !trigger) return
+            if (!current() || !trigger || selected.length > maxBatchImages) return
             const targets: ImageTarget[] = options
               .filter((option) => selected.includes(option.value) && !option.disabled)
               .map(({ type, id }) => ({ type, id }))
@@ -82,11 +84,11 @@ export default function BatchImages({
         >
           <Space direction="vertical" size={12} style={{ width: '100%' }}>
             <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-              每次最多 {MAX_BATCH_IMAGES} 项。各项独立生成，单项失败可从其卡片重新生成。
+              每次最多 {maxBatchImages} 项。各项独立生成，单项失败可从其卡片重新生成。
             </Typography.Paragraph>
             <Select
               mode="multiple"
-              maxCount={MAX_BATCH_IMAGES}
+              maxCount={maxBatchImages}
               style={{ width: '100%' }}
               placeholder="搜索并勾选需要生图的角色造型、场景或道具"
               aria-label="选择要生成图片的素材"

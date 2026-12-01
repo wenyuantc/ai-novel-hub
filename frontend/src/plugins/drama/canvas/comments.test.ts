@@ -5,6 +5,7 @@ import {
   clampUnitCoord,
   cleanCommentBody,
   countUnresolvedComments,
+  countCommentsWithReplies,
   filterCanvasComments,
   formatTimecodeMs,
   parseInlineMarkdown,
@@ -229,4 +230,13 @@ describe('便签安全 Markdown AST 与 React 渲染', () => {
     const emoji = '🌙'.repeat(20_000)
     expect(inlineText(parseInlineMarkdown(emoji))).toBe(emoji)
   })
+})
+
+
+it('批注容量包含回复且不把已解决线程排除，徽标仍只统计待处理根线程', () => {
+  const items = [comment({ replies: [comment({ id: 2, parent_id: 1 }), comment({ id: 3, parent_id: 1 })] }),
+    comment({ id: 4, resolved: true })]
+  expect(countCommentsWithReplies(items)).toBe(4)
+  expect(countUnresolvedComments(items)).toBe(1)
+  expect(countCommentsWithReplies([])).toBe(0)
 })

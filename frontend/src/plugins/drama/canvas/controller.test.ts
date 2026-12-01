@@ -191,3 +191,43 @@ describe('CanvasSyncController 队列、防抖与 409 恢复', () => {
     ctrl.dispose()
   })
 })
+
+
+describe('CanvasSyncController 动态容量透传', () => {
+  it('409 自动重放使用调大的限额，不再被旧默认300拦截', async () => {
+    const base = makeCanvas(Array.from({ length: 299 }, (_, i) => makeNode(`n${i}`)))
+    const fresh = makeCanvas([...base.nodes, makeNode('other')], 2)
+    const submitOps = vi.fn(async (revision: number, ops: CanvasOp[]) => {
+      if (revision === 1) throw new ApiError(409, '画布已更新', { code: 'stale_revision', canvas: fresh })
+      return { ...applyOpsLocally(fresh, ops), revision: revision + 1 }
+    })
+    const controller = new CanvasSyncController({ initial: base, limits: { max_nodes_per_canvas: 310 }, submitOps })
+    controller.enqueue({ op: 'add_node', id: 'mine', type: 'text', x: 0, y: 0 })
+    expect(await controller.flush()).toBe(true)
+    expect(submitOps).toHaveBeenCalledTimes(2)
+    expect(controller.getSnapshot().localCanvas.nodes).toHaveLength(301)
+    controller.dispose()
+  })
+
+  it('设置改变后重算冲突重放，不裁剪服务端已有超额节点', async () => {
+    const base = makeCanvas(Array.from({ length: 10 }, (_, i) => makeNode(`n${i}`)))
+    const fresh = makeCanvas([...base.nodes, makeNode('other')], 2)
+    const onChange = vi.fn()
+    const controller = new CanvasSyncController({ initial: base, limits: { max_nodes_per_canvas: 10 }, onChange,
+      submitOps: async () => { throw new ApiError(409, '画布已更新', { code: 'stale_revision', canvas: fresh }) } })
+    controller.enqueue({ op: 'add_node', id: 'mine', type: 'text', x: 0, y: 0 })
+    expect(await controller.flush()).toBe(false)
+    expect(controller.getSnapshot().conflict?.replay.droppedOps).toHaveLength(1)
+    expect(controller.getSnapshot().conflict?.serverCanvas.nodes).toHaveLength(11)
+    onChange.mockClear()
+    controller.setLimits({ max_nodes_per_canvas: 10 })
+    expect(onChange).not.toHaveBeenCalled()
+    controller.setLimits({ max_nodes_per_canvas: 12 })
+    expect(onChange).toHaveBeenCalledOnce()
+    controller.setLimits({ max_nodes_per_canvas: 12 })
+    expect(onChange).toHaveBeenCalledOnce()
+    expect(controller.getSnapshot().conflict?.replay.validOps).toHaveLength(1)
+    expect(controller.getSnapshot().conflict?.replay.replayedCanvas.nodes).toHaveLength(12)
+    controller.dispose()
+  })
+})

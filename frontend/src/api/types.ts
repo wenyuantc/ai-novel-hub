@@ -170,7 +170,7 @@ export type AuditAction =
   | 'role.create' | 'role.update' | 'role.delete' | 'user.roles.update' | 'user.roles.bootstrap' | 'user.quotas.update'
   | 'task.cancel_request'
   | 'publication_terms.update'
-  | 'feature_plugin.enable' | 'feature_plugin.disable' | 'media_storage.update'
+  | 'feature_plugin.enable' | 'feature_plugin.disable' | 'feature_plugin.settings_update' | 'media_storage.update'
   | 'system_settings.update'
   | 'backup.settings.update' | 'backup.run.accept' | 'backup.download.authorize'
   | 'user.create' | 'user.update' | 'user.reset_password' | 'user.delete'
@@ -200,10 +200,18 @@ export interface AuditValueChange {
   after: boolean | number | AuditSafeState | null
 }
 
+export interface PluginSettingAuditChange {
+  key: string
+  before: number | boolean | string
+  after: number | boolean | string
+  reset_to_default: boolean
+}
+
 export interface AuditSummary {
   backup_change?: BackupAuditChange | null
   rbac_change?: { source_role_id: number | null; role_ids_before: number[]; role_ids_after: number[]; permissions_before: PermissionCode[]; permissions_after: PermissionCode[]; quotas: { metric: 'project_count' | 'task_concurrency'; before: QuotaConfig; after: QuotaConfig }[]; ids_truncated: boolean } | null
   settings_changes?: SystemSettingAuditChange[]
+  plugin_settings_changes?: PluginSettingAuditChange[]
   changed_fields: AuditField[]
   changes: AuditValueChange[]
   word_count_before: number | null

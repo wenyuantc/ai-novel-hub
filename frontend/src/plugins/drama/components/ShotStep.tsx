@@ -12,6 +12,7 @@ import type { DramaAssets } from '../assetTypes'
 import { dramaAssetApi } from '../assetApi'
 import { moveShot, shotApi, type Shot } from '../shots'
 import ShotInspector from './ShotInspector'
+import { useDramaSettings } from '../settings'
 
 interface Props {
   pid: number
@@ -30,6 +31,7 @@ export default function ShotStep(props: Props) {
 }
 
 function EpisodeShots({ sid, eid, canEdit, canEditNow, episodeRevision, reloadKey, onChange, onTask }: Props) {
+  const { max_shots_per_episode: maxShots, shot_duration_min_seconds: minDuration, shot_duration_max_seconds: maxDuration } = useDramaSettings()
   const [shots, setShots] = useState<Shot[]>([])
   const [assets, setAssets] = useState<DramaAssets | null>(null)
   const [selected, setSelected] = useState<number | null>(null)
@@ -116,7 +118,8 @@ function EpisodeShots({ sid, eid, canEdit, canEditNow, episodeRevision, reloadKe
 
   const add = () =>
     void mutate(async () => {
-      const row = await shotApi.create(eid, {})
+      if (shots.length >= maxShots) throw new Error(`每集最多 ${maxShots} 个分镜`)
+      const row = await shotApi.create(eid, { duration_seconds: Math.min(maxDuration, Math.max(minDuration, 5)) })
       return () => {
         setShots((previous) => [...previous, row])
         setSelected(row.id)
@@ -162,7 +165,7 @@ function EpisodeShots({ sid, eid, canEdit, canEditNow, episodeRevision, reloadKe
             <div className="drama-section-bar-main">
               <h2 className="drama-section-bar-title">
                 分镜拆解与编排
-                <span className="drama-count-badge">{shots.length} 条</span>
+                <span className="drama-count-badge">{shots.length} / {maxShots} 条</span>
               </h2>
               <p className="drama-section-bar-hint">
                 {shots.length > 0
@@ -172,7 +175,7 @@ function EpisodeShots({ sid, eid, canEdit, canEditNow, episodeRevision, reloadKe
             </div>
             {canEdit && (
               <Space wrap size={8}>
-                <Button icon={<PlusOutlined />} onClick={add} disabled={blocked || shots.length >= 200}>
+                <Button icon={<PlusOutlined />} onClick={add} disabled={blocked || shots.length >= maxShots}>
                   新增分镜
                 </Button>
                 {onTask &&
