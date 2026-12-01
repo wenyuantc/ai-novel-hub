@@ -6,7 +6,7 @@
 
 ## 接口与存储
 
-接口统一位于 `/api/v1/plugins/drama`。作品可以有多部剧，资产属于剧，集通过关联表选用资产。数据库迁移为 `0083`。
+接口统一位于 `/api/v1/plugins/drama`。作品可以有多部剧，资产属于剧，集通过关联表选用资产。核心短剧从迁移 `0083` 建立，画布扩展至 `0090`。
 
 | 操作 | 接口或字段 |
 | --- | --- |
@@ -16,7 +16,7 @@
 | 整集分镜排序 | `PUT /episodes/{eid}/shots/order`，提交 `{revision, shot_ids}`，包含本集每条分镜且各出现一次 |
 | 任务受理 | `POST /episodes/{eid}/tasks`，剧级素材提示词也可用 `POST /series/{sid}/tasks`。使用核心任务详情、流与取消接口 |
 | 文档导出 | `GET /episodes/{eid}/export?format=md\|docx&parts=script,shots`，可单选一部分。按当前顺序渲染数据库已保存的内容，沿用作品导出权限 |
-| 跨实例备份 | 单书格式 v22（schema `0089`）登记 18 张表（含 5 张画布表：画布含 `timeline`、分组、节点含 `script`/`audio`、角色化连线 `role`、文本/剧本结果），导入时重映射章、小说角色、世界观地点、剧集、素材、分镜及画布分组与节点引用；`drama_canvas_exports` 与媒体对象排除单书迁移 |
+| 跨实例备份 | 单书格式 v23（schema `0090`）登记 19 张表（含 6 张画布表：画布含 `timeline`、分组、节点含 `note`、角色化连线、文本/剧本结果及审片批注），导入时重映射章、小说角色、世界观地点、剧集、素材、分镜、画布分组与节点及批注父子引用；媒体结果、`drama_canvas_exports` 与媒体文件排除单书迁移 |
 
 ## 行为约定
 
@@ -151,7 +151,7 @@
 - **输入汇集与过期追踪**：`services/canvas_run.py` 按上游角色分桶并按 `(y, x, node_id)` 稳定排序；`canvas_fingerprint.py` 计算并记录 `input_fingerprint`，当上游提示词或当前结果变更时自动标出 `is_stale` 与原因。四大视频厂商适配器（`volcengine`/`openai_compat`/`minimax`/`aliyun_wan`）统一支持首尾帧与音频联动参数。
 - **音频 TTS 与用量计量**：全局 `AIConfig.model_type` 新增 `"audio"`（支持 `openai_compat` `/v1/audio/speech` 与 `minimax` T2A v2），扩展 `ai_usage_calls.model_type` CHECK 约束与计量落账；音频上传/合成均经 FFmpeg 提取时长与 32 柱归一化波形。
 - **任务、修订与导出隔离**：`CanvasHandler`（`drama.canvas`）与 `CanvasExportHandler`（`drama.canvas_export`，`non_ai_admission=True`、`atomic_finalization=True`）均与画布 `revision` 隔离；`ffmpeg.render_timeline` 在 FFmpeg 4.4+ 下先做 `setpts=PTS-STARTPTS,format=yuv420p` 送入 `xfade` 并在链末统一 `fps={fps}` 避免丢帧。
-- **单书备份 v22**：`canvas_transfer.py` 导出 `drama_canvases`（含 `timeline`）、`drama_canvas_groups`、`drama_canvas_nodes`（含 `script`/`audio`，剔除 `current_result_id` 与 `ai_config_id`）、`drama_canvas_edges`（含 `role`）及 `kind IN ('text','script') AND status='ready'` 结果；兼容导入 v20/v21，`drama_canvas_exports` 与媒体文件不纳入单书备份。
+- **单书备份 v23 / `0090`**：`canvas_transfer.py` 导出 `drama_canvases`（含 `timeline`）、`drama_canvas_groups`、`drama_canvas_nodes`（含 `note`，剔除 `current_result_id` 与 `ai_config_id`）、`drama_canvas_edges`（含 `role`）、`kind IN ('text','script') AND status='ready'` 结果及 `drama_canvas_comments`；合法 v1–v22 经逐级迁移兼容，`drama_canvas_exports` 与媒体文件不纳入单书备份。便签与批注详细契约见下节。
 - **前端与智能体联动约定**：`@xyflow/react` 严格仅位于懒加载 `CanvasPage-*.js` chunk；所有样式使用 CSS 变量与 `palette.ts`（`noHardcodedColors.test.ts` 守卫）；`CanvasPage` 通过 `usePublishAgentContext` 同步当前 `drama_series_id`/`drama_canvas_id`/`selected_node_ids`，并监听 `DRAMA_CANVAS_AGENT_EVENT` 在用户确认智能体提案后自动刷新画布、聚焦新建节点或调用 `runNodesTopologically` 依次执行。
 
 ### 4. 验证与错误矩阵
@@ -216,3 +216,58 @@
 ### 7. 错误写法与正确方式
 
 错误：把字幕正文拼进 FFmpeg 滤镜、导入画布时立即映射尚未插入的节点、擦除覆盖原媒体或只锁派生目标。正确：正文只写受控 ASS 文件；节点插入后回填时间线并保持时间戳；擦除写独立媒体和历史，同时保护源／目标。媒体与外部协议细节见[媒体文件存储](./media-storage.md)。
+
+## 场景：画布便签节点与音视频帧级审片批注
+
+### 1. 范围与触发
+
+迁移 `0090` 将 `drama_canvas_nodes.type` 扩展至 `note`，新增 `drama_canvas_comments`。便签是创作备忘，审片批注是成员讨论，二者均不进入 AI 生成输入或时间线成片内容。单书备份为 v23 / `0090`。
+
+### 2. 接口与签名
+
+前缀 `/api/v1/plugins/drama/canvases/{cid}`。批注写接口使用 `EditorUser`，由服务实时检查作品成员身份，不能用画布结构编辑权限阻止 viewer 发评。
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /comments` | 查询 `status=all\|unresolved\|resolved`、`target_type`、`node_id`；返回 `{items, unresolved_count, total_count}` |
+| `POST /comments` | `{target_type, body, node_id?, result_id?, anchor_x?, anchor_y?, timecode_ms?, operation_id?}` → 201 顶层线程 |
+| `POST /comments/{comment_id}/replies` | `{body, operation_id?}` → 201 回复 |
+| `PATCH /comments/{comment_id}` | `{resolved: bool}` → 顶层线程 |
+| `DELETE /comments/{comment_id}` | 204，删除顶层时连同回复删除 |
+
+顶层线程包含 `replies` 与计算字段 `result_outdated`，其余字段为模型的公开批注、锚点、署名、解决状态和时间戳。内部 `result_id_snapshot` 不进入接口。计数只含全画布顶层线程、不随筛选变化；1000 条容量上限包含回复。批注操作不递增画布 `revision`。
+
+### 3. 数据、权限与执行契约
+
+- `note.text` 为最多 20,000 字的 Markdown，`settings` 仅含 `title`（去控制字符与首尾空白后最多 100 字）和 `color=default|blue|green|amber|purple|rose`（默认 amber）。其他节点禁止这两字段，便签禁止引用、连线、运行、输入预览及媒体副作用，结果 `kind` 仍只有原 5 类。
+- `update_node.settings` 整对象替换。前端通过 `buildNoteSettings(node, patch)` 保留未修改的便签标题或底色；文本、配色、尺寸通过同一画布操作与撤销栈保存。独立便签自动排版保持原位，组内便签随组排布。拓扑分层、整组／多选运行排除便签，显式单跑拒绝；`is_stale=false`，已有便签正文与标题也不进入智能体工具结果。
+- `body` 清洗控制字符并去首尾空白，保留换行，清理后 1–2000 字。可选 UUID `operation_id` 按作者唯一，重放须匹配同画布、父批注、目标、结果版本、坐标、时间码和正文；容量检查前允许合法重放。回复只允许一层，继承根的节点与目标类型，自身锚点／时间码为空且不能解决。
+- `canvas` 根批注只允许有限画布坐标（绝对值 ≤1,000,000），无节点／结果／时间码；`image` 要求图片节点和 `[0,1]` 坐标；`video` 要求视频节点和整数毫秒时间码 `0..3,600,000`，可选成对 `[0,1]` 坐标；`audio` 要求音频节点、同范围时间码且无坐标；`node` 可关联同画布任意节点（含便签），无坐标／时间码。`result_id` 必须属于目标节点。
+- 每次读写均经 `project_access.resolve_access`，写入先持有 User／Project 屏障并重读画布及目标。仅 owner 与 accepted collaborator 可访问，非成员管理员也返回 404。owner/editor/viewer 均可创建／回复；解决／重开仅 owner/editor；owner 可删任意、editor 仅删本人，viewer 禁止删除。
+- `result_id ON DELETE SET NULL` 保留历史；内部原结果快照保证删除／替换后 `result_outdated=true`，备份导入后未绑定结果为 false。删节点只清其线程，删画布／剧／回收站彻删全部级联。清理先删回复再删根，不能把无锚点的 canvas 回复临时变成根。
+- 管理员删号在同事务、用户屏障内，条件更新作者署名与解决者署名为 `已注销用户`，清作者的 `operation_id`，随后外键清空作者／解决者 ID；没有相关行时不做空 UPDATE。
+- 前端只有 `owner || isCollaborator` 请求批注并显示审片入口。账号、画布或授权变化使旧请求失效，撤权 404 清批注、徽标与审片界面。写接口经 `dramaWrite` 携带跨标签页身份，失败保留草稿并复用提交意图的幂等键。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| 便签连线／运行／输入预览／媒体操作 | 400；结构 Schema 非法字段为 422 |
+| 跨画布节点、跨节点结果、错误媒体类型或锚点组合 | 400；非法 UUID、非整数时间码等 Schema 输入为 422 |
+| 重复操作 ID 载荷不同 | 409 `canvas_comment_operation_conflict` |
+| 非成员、待接受邀请或已撤权 | 404，清前端批注状态 |
+| viewer 解决／删除、editor 删除他人批注 | 403 |
+| 插件停用 | 403 `plugin_disabled` |
+| `0090` 降级时仍有便签或批注 | 拒绝有损降级；PG 先取 `ACCESS EXCLUSIVE` 锁，SQLite 重建复用外键守卫 |
+
+### 5. 正常、基本与异常示例
+
+正常：viewer 在视频 2400ms 附局部坐标发评，editor 从抽屉定位该帧、回复并解决，徽标减一。基本：导演只修改便签底色，标题和正文保留，撤销可恢复。异常：媒体版本删除后讨论仍在并提示版本更新；协作者撤权后迟到列表响应不能重新填回内容。
+
+### 6. 必需测试
+
+后端 `test_drama_canvas_notes_and_comments.py`、`test_drama_canvas_migration.py`、`test_drama_canvas_transfer.py` 覆盖权限、身份、锚点、幂等、级联、0090 快照／有损降级以及 v23 往返、原时间戳与并发状态摘要；继续联跑 ops、workflow、agent、project-transfer 反射测试。前端 `comments.test.ts`、`model.test.ts`、`layout.test.ts`、`history.test.ts`、`api.test.ts` 覆盖安全 Markdown、时间码、跳转、便签隔离与备份之外的交互契约，`noHardcodedColors.test.ts` 不得豁免。执行 lint/build/test，检查 `react-flow__` 仅在画布／既有关系图懒加载 chunk 中，视频审片独立按需加载。
+
+### 7. 错误写法与正确方式
+
+错误：便签改色只发 `{color}` 丢标题、用 `NodeType` 作为结果类型、向 AI 发送便签预览、非成员管理员自动请求批注、撤权后保留旧响应或渲染原始 HTML。正确：合并便签设置、独立 `ResultKind`、成员门控与请求代次守卫，Markdown 只解析 AST 并经 React 文本／白名单链接渲染。

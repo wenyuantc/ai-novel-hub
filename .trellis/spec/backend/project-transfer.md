@@ -86,14 +86,17 @@ class NewThing(TimestampMixin, Base):        # 新表引用 projects / character
 
 ---
 
-## 备份格式 v19–v22 与导出
+## 备份格式 v19–v23 与导出
 
 - `GET /projects/{pid}/backup?versions=1&snapshots=0&logs=0&inspiration=0` → `application/json` 附件，
   `书名-备份-YYYYMMDD.ainovel.json`（RFC 5987）。他人项目 404。
-- 结构：`{format: "ainovel.project", version: 22（当前最新；v19 引入短剧文字、v20–v22 扩展画布与分组/角色连线/时间线，详见 drama.md）, exported_at, app_schema: "0089"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
+- 结构：`{format: "ainovel.project", version: 23（当前最新；v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0090"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
   options, styles: [{ref, preset_key, name, 全部风格字段}], pen_name: string|null, project: {…, default_style_ref}, thumbnails: [{ref, mime_type, data}], tables: {表名: [行]}}`。
   `kb_settings` 也是数组（0 或 1 行）；行里保留原 `id` 与外键原值，`project_id` / `user_id` 不导出，`created_at` / `updated_at` 原样导出。
 - v19 的核心组包含短剧的 13 张文字资料表。已登记插件处于停用状态时，导出、导入和估算仍遍历它贡献的规则。导入为剧、集、素材和分镜分配新的 ID，同时重映射来源章节、小说角色、地点和剧内素材引用。同一集的非空来源章节 ID 必须唯一，多个已删除章节各自保留标题和顺序。小说地点在建联后重新分类时仍保留原关联。
+- v23 / `0090` 在既有 5 张画布备份表之后登记 `drama_canvas_comments`，便签随 `drama_canvas_nodes` 保留 `text` 与 `settings.title/color`。批注导出所有根与回复、锚点、署名快照、解决状态及时间戳；排除 `result_id/result_id_snapshot/author_id/resolved_by_id/operation_id`，不把原实例的媒体版本与用户身份带到新书。重映射 `canvas_id/node_id/parent_id`，其中 `parent_id` 登记 `deferred`，实际导入采用先根后回复并直接映射父 ID，避免临时无锚点根违反 CHECK，保持原 `updated_at`。
+- `validate_canvas_backup` 与运行时共用锚点形态校验：同画布归属、匹配节点类型、有限坐标、整数毫秒、严格两层回复和每画布 1000 条（含回复）上限。便签仅允许标题与底色，禁止 AI 参数、引用、连线、结果和时间线轨道。`canvas_backup_state` 纳入按行批注摘要，捕捉增删、正文／解决状态／匿名化以及不更新 `updated_at` 的外键 `SET NULL`，导出期间变化返回 409 `plugin_data_changed`。
+- 合法 v1–v22 的备份逐级补 `drama_canvas_comments=[]`，无需重绑原成员。任何 `version < 23` 文件夹带 `note` 节点或非空批注表，在较早迁移可能删除资料前即返回 400；不能只改 version 制造旧版 fixture。导入后批注不绑定结果，`result_outdated=false`；保留历史署名但 ID 与幂等键为空。完整权限与迁移守护见 [画布便签与审片批注](./drama.md#场景画布便签节点与音视频帧级审片批注)。
 - 0085 的剧集模型偏好按当前账号隔离。单书导入会使用新实例各自的模型选择，偏好表只随整库备份恢复。
 - 0084 的资产图历史、原图与缩略图存于原部署，不随单书 v19 备份导出。导入保留各造型的文字提示词，允许在新实例重新生成。
 - v18 及更早的备份逐级补空短剧表。旧版本中带有非空短剧数据、v19 缺少短剧表、角色没有唯一的默认造型、跨剧绑定素材或重复关联时，预览返回 400。导出前后比对剧、集的修订号和小说设定关联，变化时返回 409 `plugin_data_changed`。
