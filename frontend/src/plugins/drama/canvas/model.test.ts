@@ -3,6 +3,10 @@ import cases from './connectionCases.json'
 import {
   applyOpsLocally,
   buildForceOverwriteOps,
+  buildNoteSettings,
+  canAcceptIncoming,
+  nodeDisplayTitle,
+  nodeTypeLabel,
   coalesceOpList,
   coalesceOps,
   collectReadyVideoClips,
@@ -13,7 +17,8 @@ import {
   validateConnection,
 } from './model'
 import type { CanvasDetail, CanvasEdge, CanvasNode, CanvasOp, CanvasTimeline, NodeType, RefType } from './types'
-import { SUBTITLE_STYLE_DEFAULTS } from '../../../theme/palette'
+import { chartPalette, SUBTITLE_STYLE_DEFAULTS } from '../../../theme/palette'
+import { contrastRatio } from '../../../utils/shelf'
 
 function makeNode(
   id: string,
@@ -358,5 +363,73 @@ describe('字幕时间线状态与冲突恢复', () => {
     const local = cloneCanvas(server)
     local.timeline!.subtitles = timeline().subtitles
     expect(buildForceOverwriteOps(server, local)).toEqual([{ op: 'set_timeline', timeline: local.timeline }])
+  })
+})
+
+
+describe('便签纯逻辑与冲突保护', () => {
+  it('便签不开放端口，所有方向的连线均给出明确中文原因', () => {
+    const note = makeNode('note01', 'note')
+    const text = makeNode('text01')
+    expect(outputKind(note)).toBeNull()
+    expect(outputKind({ type: 'note', ref_type: 'shot' })).toBeNull()
+    expect(canAcceptIncoming(note)).toBe(false)
+    expect(nodeTypeLabel('note')).toBe('便签')
+    for (const [source, target] of [[note.id, text.id], [text.id, note.id], [note.id, note.id]]) {
+      expect(validateConnection([note, text], [], source, target)).toEqual({
+        ok: false, reason: '便签节点不支持连入或连出',
+      })
+    }
+  })
+
+  it('便签标题按显式标题、Markdown首行与节点标识回落', () => {
+    expect(nodeDisplayTitle(makeNode('abcdef-01', 'note', {
+      settings: { title: ' 导演笔记 ' }, text: '# 备选标题',
+    }))).toBe('导演笔记')
+    expect(nodeDisplayTitle(makeNode('abcdef-01', 'note', { text: '### 场次一\n后续正文' }))).toBe('场次一')
+    expect(nodeDisplayTitle(makeNode('abcdef-01', 'note', { text: '# ' + '长'.repeat(25) }))).toBe('长'.repeat(18) + '…')
+    expect(nodeDisplayTitle(makeNode('abcdef-01', 'note'))).toBe('便签节点 #abcdef')
+  })
+
+  it('整对象便签设置替换保留另一字段，并清除不属于便签的生成参数', () => {
+    const note = makeNode('note', 'note', { settings: { title: '原标题', color: 'rose', ai_config_id: 9 } })
+    expect(buildNoteSettings(note, { color: 'blue' })).toEqual({ title: '原标题', color: 'blue' })
+    expect(buildNoteSettings(note, { title: '新标题' })).toEqual({ title: '新标题', color: 'rose' })
+    expect(buildNoteSettings(note, { title: '' })).toEqual({ title: '', color: 'rose' })
+    expect(buildNoteSettings(makeNode('new', 'note'), {})).toEqual({ color: 'amber' })
+  })
+
+  it('便签的正文和底色参与409冲突识别、重放及强制覆盖', () => {
+    const original = makeNode('note', 'note', { text: '旧正文', settings: { title: '标题', color: 'amber' } })
+    const base = makeCanvas([original])
+    const localOps: CanvasOp[] = [{ op: 'update_node', id: original.id, text: '本地正文',
+      settings: buildNoteSettings(original, { color: 'green' }) }]
+    const server = makeCanvas([{ ...original, text: '其他窗口正文', settings: { title: '其他标题', color: 'blue' } }], [], 2)
+    const replay = replayOpsOnServer(server, localOps, base)
+    expect(replay.canAutoReplay).toBe(false)
+    expect(replay.conflicts).toHaveLength(1)
+    const local = applyOpsLocally(base, localOps)
+    const overridden = applyOpsLocally(server, buildForceOverwriteOps(server, local))
+    expect(overridden.nodes[0]).toMatchObject({ type: 'note', text: '本地正文', settings: { title: '标题', color: 'green' } })
+    const movedServer = makeCanvas([{ ...original, x: 300 }], [], 2)
+    const safeReplay = replayOpsOnServer(movedServer, localOps, base)
+    expect(safeReplay.canAutoReplay).toBe(true)
+    expect(safeReplay.replayedCanvas.nodes[0]).toMatchObject({ x: 300, text: '本地正文', settings: local.nodes[0].settings })
+  })
+
+  it('六色便签的正文与次要文字在亮暗背景及标题背景上都达到AA对比度', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      const palette = chartPalette(mode)
+      expect(Object.keys(palette.canvasNotes).sort()).toEqual(['amber', 'blue', 'default', 'green', 'purple', 'rose'])
+      expect(palette.minimap.nodes.note.fill).toBeTruthy()
+      for (const tone of Object.values(palette.canvasNotes)) {
+        for (const background of [tone.bg, tone.headerBg]) {
+          expect(contrastRatio(tone.text, background)).toBeGreaterThanOrEqual(4.5)
+          expect(contrastRatio(tone.muted, background)).toBeGreaterThanOrEqual(4.5)
+        }
+      }
+      expect(contrastRatio(palette.canvasComments.pinBg, palette.canvasComments.pinText)).toBeGreaterThanOrEqual(4.5)
+      expect(contrastRatio(palette.canvasComments.pinResolvedBg, palette.canvasComments.pinResolvedText)).toBeGreaterThanOrEqual(4.5)
+    }
   })
 })

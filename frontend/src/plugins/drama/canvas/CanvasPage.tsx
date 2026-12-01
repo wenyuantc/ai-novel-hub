@@ -6,6 +6,9 @@ import {
   OrderedListOutlined,
   PartitionOutlined,
   PictureOutlined,
+  CommentOutlined,
+  PushpinOutlined,
+  SnippetsOutlined,
   RedoOutlined,
   RobotOutlined,
   SaveOutlined,
@@ -18,6 +21,7 @@ import {
 import {
   Alert,
   App,
+  Badge,
   Button,
   Drawer,
   Form,
@@ -44,6 +48,8 @@ import {
 import PageScope, { LoadError, type Access } from '../components/PageScope'
 import { canvasApi } from './api'
 import CanvasGraph, { type CanvasGraphHandle } from './CanvasGraph'
+import { CanvasCommentsDrawer } from './CanvasCommentsDrawer'
+import { resolveCommentJumpAction } from './comments'
 import CanvasSourcesPanel, { type CanvasSidebarTab } from './CanvasSources'
 import CanvasTimelineDock from './CanvasTimelineDock'
 import { ImageLightboxModal, SaveWorkflowModal, ShortcutsModal } from './CanvasToolbarOverlays'
@@ -66,6 +72,8 @@ import {
   MAX_GROUPS_PER_CANVAS,
   MAX_NODES_PER_CANVAS,
   createNodeId,
+  buildNoteSettings,
+  nodeDisplayTitle,
   edgeRoleLabel,
   opSummary,
   validateConnection,
@@ -91,10 +99,14 @@ import type {
   ScriptShotItem,
 } from './types'
 import { useCanvasTasks } from './useCanvasTasks'
+import { useCanvasComments } from './useCanvasComments'
+import type { CanvasAudioSeekRequest, CanvasCommentAnchor, CanvasCommentControls, CanvasVideoReviewTarget, ImageReviewTarget } from './reviewTypes'
+import type { CanvasCommentThread } from './types'
 import { BUILTIN_WORKFLOW_PRESETS } from './workflowPresets'
 import './canvas.css'
 
 const CanvasVideoEraseModal = lazy(() => import('./CanvasVideoEraseModal'))
+const CanvasVideoReviewModal = lazy(() => import('./CanvasVideoReviewModal'))
 
 const SAVE_STATUS_META: Record<
   CanvasControllerSnapshot['saveStatus'],
@@ -182,7 +194,15 @@ function CanvasWorkspace({
     resultId: number | null
     mode: 'media' | 'episode_shots'
   } | null>(null)
-  const [previewTarget, setPreviewTarget] = useState<{ objectId: string; title: string } | null>(null)
+  const [previewTarget, setPreviewTarget] = useState<ImageReviewTarget | null>(null)
+  const [commentsOpen, setCommentsOpen] = useState(false)
+  const [commentPlacementMode, setCommentPlacementMode] = useState(false)
+  const [selectedCommentId, setSelectedCommentId] = useState<number | null>(null)
+  const [commentNodeFilter, setCommentNodeFilter] = useState<string | null>(null)
+  const [commentDraft, setCommentDraft] = useState<CanvasCommentAnchor | null>(null)
+  const [videoReviewTarget, setVideoReviewTarget] = useState<CanvasVideoReviewTarget | null>(null)
+  const [audioSeekRequest, setAudioSeekRequest] = useState<CanvasAudioSeekRequest | null>(null)
+  const reviewSeekNonce = useRef(0)
   const [imageStudioTarget, setImageStudioTarget] = useState<{ nodeId: string; mediaObjectId: string } | null>(null)
   const [directorRigNodeId, setDirectorRigNodeId] = useState<string | null>(null)
   const [videoEraseNodeId, setVideoEraseNodeId] = useState<string | null>(null)
@@ -284,7 +304,7 @@ function CanvasWorkspace({
     [canvas.edges],
   )
   const staleNodeIds = useMemo(
-    () => canvas.nodes.filter((n) => n.ref_type == null && Boolean(n.is_stale)).map((n) => n.id),
+    () => canvas.nodes.filter((n) => n.type !== 'note' && n.ref_type == null && Boolean(n.is_stale)).map((n) => n.id),
     [canvas.nodes],
   )
   const nodeMap = useMemo(() => new Map(canvas.nodes.map((n) => [n.id, n])), [canvas.nodes])
@@ -355,7 +375,8 @@ function CanvasWorkspace({
       const id = createNodeId()
       const addOp: CanvasOp = ref
         ? { op: 'add_node', id, type, x: pos.x, y: pos.y, ref_type: ref.ref_type, ref_id: ref.ref_id }
-        : { op: 'add_node', id, type, x: pos.x, y: pos.y, text: '', settings: {} }
+        : { op: 'add_node', id, type, x: pos.x, y: pos.y, text: '',
+            settings: type === 'note' ? { color: 'amber' } : {} }
 
       const ops: CanvasOp[] = [addOp]
       if (connectFrom) {
@@ -575,7 +596,12 @@ function CanvasWorkspace({
   const handleSettingsChange = useCallback(
     (nodeId: string, settings: CanvasNodeSettings) => {
       if (!canEditNow()) return
-      controller.enqueue({ op: 'update_node', id: nodeId, settings }, { label: '修改节点参数' })
+      const node = controller.getSnapshot().localCanvas.nodes.find((item) => item.id === nodeId)
+      const merged = node?.type === 'note' ? buildNoteSettings(node, settings) : settings
+      controller.enqueue({ op: 'update_node', id: nodeId, settings: merged }, {
+        label: node?.type === 'note' ? '编辑便签标题与底色' : '修改节点参数',
+        ...(node?.type === 'note' ? { mergeKey: `note-settings:${nodeId}` } : {}),
+      })
     },
     [canEditNow, controller],
   )
@@ -919,13 +945,119 @@ function CanvasWorkspace({
     return true
   }, [controller, message])
 
+  const closePrivateReview = useCallback(() => {
+    setCommentsOpen(false)
+    setCommentPlacementMode(false)
+    setSelectedCommentId(null)
+    setCommentNodeFilter(null)
+    setCommentDraft(null)
+    setVideoReviewTarget(null)
+    setPreviewTarget(null)
+    setAudioSeekRequest(null)
+  }, [])
+  const commentSession = useCanvasComments({ pid, cid, access, onRevoked: closePrivateReview })
+  const review = useMemo<CanvasCommentControls>(() => ({
+    ...commentSession.controls,
+    onCreate: async (request) => {
+      if (request.node_id && !await ensureSavedBeforeNodeAction()) {
+        throw new DOMException('请先保存目标节点', 'AbortError')
+      }
+      await commentSession.controls.onCreate(request)
+    },
+  }), [commentSession.controls, ensureSavedBeforeNodeAction])
+  const mediaVersion = useMemo(() => canvas.nodes.map((node) =>
+    `${node.id}:${node.current_result_id ?? ''}:${node.reference?.media_object_id ?? ''}`).join('|'), [canvas.nodes])
+  const previousMediaVersion = useRef(mediaVersion)
+  const refreshComments = review.onRefresh
+  useEffect(() => {
+    if (previousMediaVersion.current === mediaVersion) return
+    previousMediaVersion.current = mediaVersion
+    void refreshComments()
+  }, [mediaVersion, refreshComments])
+
+  const handleOpenComments = useCallback((nodeId?: string) => {
+    if (!review.canComment) return
+    setCommentPlacementMode(false)
+    setCommentNodeFilter(nodeId ?? null)
+    setCommentDraft(nodeId ? { target_type: 'node', node_id: nodeId } : null)
+    setSelectedCommentId(null)
+    setCommentsOpen(true)
+  }, [review.canComment])
+
+  const handleOpenVideoReview = useCallback((nodeId: string) => {
+    if (!review.canComment) return
+    const node = controller.getSnapshot().localCanvas.nodes.find((item) => item.id === nodeId)
+    if (!node || node.type !== 'video') return
+    const objectId = node.ref_type !== null
+      ? node.reference?.media_object_id : node.current_result?.status === 'ready'
+        ? node.current_result.media_object_id : null
+    if (!objectId) { message.info('这个视频节点尚无可供审片的媒体'); return }
+    setVideoReviewTarget({ nodeId, objectId, title: nodeDisplayTitle(node),
+      resultId: node.ref_type !== null ? null : node.current_result_id,
+      seekNonce: ++reviewSeekNonce.current })
+    setCommentPlacementMode(false)
+    setCommentsOpen(false)
+  }, [review.canComment, controller, message])
+
+  const handleAddAudioComment = useCallback((nodeId: string, timecodeMs: number) => {
+    if (!review.canComment) return
+    const node = controller.getSnapshot().localCanvas.nodes.find((item) => item.id === nodeId)
+    if (!node || node.type !== 'audio') return
+    setCommentNodeFilter(nodeId)
+    setCommentDraft({ target_type: 'audio', node_id: nodeId, result_id: node.current_result_id,
+      timecode_ms: Math.max(0, Math.min(3_600_000, Math.round(timecodeMs))) })
+    setSelectedCommentId(null)
+    setCommentPlacementMode(false)
+    setCommentsOpen(true)
+  }, [review.canComment, controller])
+
+  const handleJumpComment = useCallback((comment: CanvasCommentThread) => {
+    if (!review.canComment) return
+    const current = controller.getSnapshot().localCanvas
+    const jump = resolveCommentJumpAction(comment, current)
+    setSelectedCommentId(comment.id)
+    setCommentPlacementMode(false)
+    if (jump.kind === 'canvas_point') {
+      graphHandleRef.current?.focusPoint(jump.x, jump.y)
+      return
+    }
+    if (jump.kind === 'missing_node') { message.warning('批注关联的节点已不存在'); return }
+    graphHandleRef.current?.focusNode(jump.nodeId)
+    const node = current.nodes.find((item) => item.id === jump.nodeId)
+    if (jump.kind === 'image_lightbox') {
+      setPreviewTarget({ objectId: jump.objectId, title: node ? nodeDisplayTitle(node) : '图片审片',
+        nodeId: jump.nodeId, resultId: jump.resultId, commentId: comment.id })
+      setCommentsOpen(false)
+    } else if (jump.kind === 'video_review') {
+      setVideoReviewTarget({ nodeId: jump.nodeId, objectId: jump.objectId,
+        title: node ? nodeDisplayTitle(node) : '视频审片', resultId: jump.resultId,
+        timecodeMs: jump.timecodeMs, commentId: comment.id, seekNonce: ++reviewSeekNonce.current })
+      setCommentsOpen(false)
+    } else if (jump.kind === 'audio_focus') {
+      setAudioSeekRequest({ nodeId: jump.nodeId, timecodeMs: jump.timecodeMs, nonce: ++reviewSeekNonce.current })
+      setCommentsOpen(false)
+    } else {
+      if (comment.target_type !== 'node') message.info('关联媒体暂不可用，已定位到对应节点')
+      setInspectorOpen(true)
+    }
+  }, [review.canComment, controller, message])
+
+  const handleSelectCommentPin = useCallback((comment: CanvasCommentThread) => {
+    setCommentNodeFilter(null)
+    setCommentDraft(null)
+    setCommentsOpen(true)
+    handleJumpComment(comment)
+  }, [handleJumpComment])
+
+  const endCommentPlacement = useCallback(() => setCommentPlacementMode(false), [])
+
   const executeNodeRun = useCallback(
     async (nodeId: string, waitForCompletion = false) => {
       if (!canEditNow() || !canUseAINow()) return 'detached' as const
       const ready = await ensureSavedBeforeNodeAction()
       if (!ready) return 'failed' as const
       const latestNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nodeId)
-      if (!latestNode || latestNode.ref_type != null) return 'detached' as const
+      if (!latestNode || latestNode.type === 'note' || latestNode.ref_type != null) return 'detached' as const
       const chosenId = latestNode.settings.ai_config_id ?? null
       const expectedModelType = latestNode.type === 'script' ? 'text' : latestNode.type
       const seen = aiConfigs.find(
@@ -1422,13 +1554,15 @@ function CanvasWorkspace({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isEditableElement(event.target)) return
-      if (event.target instanceof Element && event.target.closest('.ant-modal-wrap, .ant-modal-content')) return
+      if (event.target instanceof Element && event.target.closest('.ant-modal-wrap, .ant-modal-content, .ant-drawer')) return
       if (
         renameOpen ||
         shortcutsOpen ||
         Boolean(saveWfDraft) ||
         Boolean(promoteTarget) ||
         Boolean(previewTarget) ||
+        commentsOpen ||
+        Boolean(videoReviewTarget) ||
         Boolean(imageStudioTarget) ||
         Boolean(directorRigNodeId) ||
         Boolean(videoEraseNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === videoEraseNodeId))
@@ -1437,6 +1571,10 @@ function CanvasWorkspace({
       }
       const mod = event.metaKey || event.ctrlKey
       const key = event.key.toLowerCase()
+      if (commentPlacementMode) {
+        if (key === 'escape') setCommentPlacementMode(false)
+        return
+      }
 
       if (mod && key === 'z') {
         if (!capabilities.canEdit) return
@@ -1546,6 +1684,9 @@ function CanvasWorkspace({
     saveWfDraft,
     promoteTarget,
     previewTarget,
+    commentsOpen,
+    videoReviewTarget,
+    commentPlacementMode,
     imageStudioTarget,
     directorRigNodeId,
     videoEraseNodeId,
@@ -1648,6 +1789,11 @@ function CanvasWorkspace({
   const nodeActions = useMemo<CanvasNodeActions>(
     () => ({
       capabilities,
+      canComment: review.canComment,
+      audioSeekRequest: review.canComment ? audioSeekRequest : null,
+      onOpenVideoReview: handleOpenVideoReview,
+      onOpenComments: handleOpenComments,
+      onAddAudioComment: handleAddAudioComment,
       sources: sourcesLoader.data ?? null,
       onTextChange: handleTextChange,
       onSettingsChange: handleSettingsChange,
@@ -1671,7 +1817,7 @@ function CanvasWorkspace({
       onTriggerUpload: handleTriggerUpload,
       onDuplicateNode: (nid) => void handleDuplicateNode(nid),
       onDeleteNode: handleDeleteSingleNode,
-      onPreviewImage: (objectId, title) => setPreviewTarget({ objectId, title }),
+      onPreviewImage: (objectId, title, nodeId, resultId) => setPreviewTarget({ objectId, title, nodeId, resultId }),
       onResizeNode: handleResizeNode,
       onQuickAddFromPort: (nodeId, handleType, clientX, clientY) => {
         graphHandleRef.current?.openPortQuickCreate(nodeId, handleType, clientX, clientY)
@@ -1686,6 +1832,11 @@ function CanvasWorkspace({
     }),
     [
       capabilities,
+      review.canComment,
+      audioSeekRequest,
+      handleOpenVideoReview,
+      handleOpenComments,
+      handleAddAudioComment,
       sourcesLoader.data,
       controller,
       handleTextChange,
@@ -1775,6 +1926,9 @@ function CanvasWorkspace({
               <Button size="small" icon={<FileTextOutlined />} onClick={() => addNodeAt('text')}>
                 + 文本
               </Button>
+              <Button size="small" icon={<SnippetsOutlined />} onClick={() => addNodeAt('note')}>
+                + 便签
+              </Button>
               <Button size="small" icon={<OrderedListOutlined />} onClick={() => addNodeAt('script')}>
                 + 剧本分镜
               </Button>
@@ -1838,6 +1992,23 @@ function CanvasWorkspace({
                   立即保存
                 </Button>
               )}
+            </>
+          )}
+          {review.canComment && (
+            <>
+              <Button size="small" icon={<PushpinOutlined />} type={commentPlacementMode ? 'primary' : 'default'}
+                aria-pressed={commentPlacementMode}
+                onClick={() => {
+                  setCommentsOpen(false)
+                  setCommentPlacementMode((current) => !current)
+                }}>
+                {commentPlacementMode ? '取消画布打点' : '画布打点'}
+              </Button>
+              <Badge count={commentSession.unresolvedCount} size="small" showZero>
+                <Button size="small" icon={<CommentOutlined />} onClick={() => handleOpenComments()}>
+                  审片批注
+                </Button>
+              </Badge>
             </>
           )}
           <Button
@@ -1990,6 +2161,14 @@ function CanvasWorkspace({
         )}
 
         <CanvasGraph
+          review={review.canComment ? review : undefined}
+          commentPlacementMode={commentPlacementMode}
+          onCommentPlacementEnd={endCommentPlacement}
+          onSelectComment={handleSelectCommentPin}
+          focusedCommentId={selectedCommentId}
+          shortcutsBlocked={commentsOpen || Boolean(videoReviewTarget) || Boolean(previewTarget)
+            || renameOpen || shortcutsOpen || Boolean(imageStudioTarget) || Boolean(directorRigNodeId)
+            || Boolean(videoEraseNodeId) || Boolean(promoteTarget) || Boolean(saveWfDraft)}
           canvas={canvas}
           selectedNodeId={selectedNodeId}
           selectedNodeIds={selectedNodeIds}
@@ -2068,6 +2247,9 @@ function CanvasWorkspace({
               onDeleteNode={handleDeleteSingleNode}
               onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
               onOpenVideoErase={handleOpenVideoErase}
+              canComment={review.canComment}
+              onOpenComments={handleOpenComments}
+              onOpenVideoReview={handleOpenVideoReview}
             />
           </aside>
         )}
@@ -2160,6 +2342,9 @@ function CanvasWorkspace({
             onDeleteNode={handleDeleteSingleNode}
             onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
             onOpenVideoErase={handleOpenVideoErase}
+              canComment={review.canComment}
+              onOpenComments={handleOpenComments}
+              onOpenVideoReview={handleOpenVideoReview}
           />
         </Drawer>
       )}
@@ -2207,7 +2392,22 @@ function CanvasWorkspace({
       )}
 
       {/* 图片高清灯箱 */}
-      <ImageLightboxModal target={previewTarget} onClose={() => setPreviewTarget(null)} />
+      <ImageLightboxModal key={commentSession.scopeKey} target={previewTarget}
+        canvas={canvas} review={review.canComment ? review : undefined} onClose={() => setPreviewTarget(null)} />
+
+      {review.canComment && videoReviewTarget && (
+        <Suspense fallback={<Spin aria-label="正在加载视频审片工具" />}>
+          <CanvasVideoReviewModal key={commentSession.scopeKey} target={videoReviewTarget}
+            canvas={canvas} review={review} onClose={() => setVideoReviewTarget(null)} />
+        </Suspense>
+      )}
+
+      {review.canComment && (
+        <CanvasCommentsDrawer key={`${commentSession.scopeKey}/${commentNodeFilter ?? 'all'}`}
+          open={commentsOpen} onClose={() => setCommentsOpen(false)} canvas={canvas} review={review}
+          onJump={handleJumpComment} selectedCommentId={selectedCommentId} initialNodeId={commentNodeFilter}
+          draft={commentDraft} onDraftClose={() => setCommentDraft(null)} />
+      )}
 
       {/* 图像精修工坊弹窗（M3） */}
       {imageStudioNode && imageStudioTarget && (

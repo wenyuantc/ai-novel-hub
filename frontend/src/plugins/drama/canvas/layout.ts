@@ -77,10 +77,12 @@ export function estimateNodeSize(
   measured?: MeasuredSizeMap,
 ): { width: number; height: number } {
   const m = measured?.[node.id]
-  const fallbackWidth = node.type === 'script' ? 340 : node.type === 'audio' ? 300 : DEFAULT_NODE_WIDTH
+  const fallbackWidth = node.type === 'note' ? 260 : node.type === 'script' ? 340 : node.type === 'audio' ? 300 : DEFAULT_NODE_WIDTH
   const width = m?.width && m.width > 0 ? m.width : (node.width ?? fallbackWidth)
   const fallbackHeight =
-    node.type === 'text'
+    node.type === 'note'
+      ? 200
+      : node.type === 'text'
       ? 196
       : node.type === 'script'
         ? 320
@@ -98,6 +100,7 @@ export function allowedTypesForPort(
   node: Pick<CanvasNode, 'type' | 'ref_type'>,
   handleType: 'source' | 'target',
 ): NodeType[] {
+  if (node.type === 'note') return []
   if (handleType === 'source') {
     const out = outputKind(node)
     if (out === 'text') return ['image', 'video', 'text', 'script', 'audio']
@@ -185,21 +188,23 @@ export function computeAutoLayout(
   nodeMoves: Array<{ id: string; x: number; y: number }>
   groupMoves: Array<{ id: string; x: number; y: number; width: number; height: number }>
 } {
-  if (nodes.length === 0) return { nodeMoves: [], groupMoves: [] }
+  const layoutNodes = nodes.filter((node) => node.type !== 'note')
+  const groupedNotes = nodes.filter((node) => node.type === 'note' && node.group_id !== null)
+  if (layoutNodes.length === 0 && groupedNotes.length === 0) return { nodeMoves: [], groupMoves: [] }
   const rankGap = options.rankGap ?? 108
   const nodeGap = options.nodeGap ?? 36
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]))
+  const nodeMap = new Map(layoutNodes.map((n) => [n.id, n]))
   const sizes = new Map(nodes.map((n) => [n.id, estimateNodeSize(n, measured)]))
 
   // 起点锚定当前画布的左上角，减少整图跳动感
-  const originX = options.originX ?? Math.round(Math.min(...nodes.map((n) => n.x)))
-  const originY = options.originY ?? Math.round(Math.min(...nodes.map((n) => n.y)))
+  const originX = options.originX ?? (layoutNodes.length ? Math.round(Math.min(...layoutNodes.map((n) => n.x))) : 0)
+  const originY = options.originY ?? (layoutNodes.length ? Math.round(Math.min(...layoutNodes.map((n) => n.y))) : 0)
 
   const inDegree = new Map<string, number>()
   const parents = new Map<string, string[]>()
   const children = new Map<string, string[]>()
   const connected = new Set<string>()
-  for (const n of nodes) {
+  for (const n of layoutNodes) {
     inDegree.set(n.id, 0)
     parents.set(n.id, [])
     children.set(n.id, [])
@@ -213,8 +218,8 @@ export function computeAutoLayout(
     inDegree.set(e.target_id, (inDegree.get(e.target_id) ?? 0) + 1)
   }
 
-  const connectedNodes = nodes.filter((n) => connected.has(n.id))
-  const isolatedNodes = nodes.filter((n) => !connected.has(n.id))
+  const connectedNodes = layoutNodes.filter((n) => connected.has(n.id))
+  const isolatedNodes = layoutNodes.filter((n) => !connected.has(n.id))
 
   // Kahn 拓扑分层（最长路径层级）
   const rank = new Map<string, number>()
@@ -300,6 +305,72 @@ export function computeAutoLayout(
         rowMaxH = Math.max(rowMaxH, sz.height)
       }
       rowY += rowMaxH + nodeGap
+    }
+  }
+
+  // 组内便签紧跟本组内容排布；自由便签不进入 DAG、不参与原点或位置计算。
+  const noteGroupIds = new Set(groupedNotes.map((note) => note.group_id))
+  for (const groupId of noteGroupIds) {
+    const group = groups.find((item) => item.id === groupId)
+    const businessMembers = layoutNodes.filter((node) => node.group_id === groupId)
+    const memberBoxes = businessMembers.map((node) => ({
+      ...(placedPos.get(node.id) ?? node),
+      ...sizes.get(node.id)!,
+    }))
+    const left = memberBoxes.length ? Math.min(...memberBoxes.map((box) => box.x)) : (group?.x ?? originX) + GROUP_PADDING_X
+    const availableWidth = memberBoxes.length
+      ? Math.max(...memberBoxes.map((box) => box.x + box.width)) - left
+      : Math.max(260, (group?.width ?? MIN_GROUP_WIDTH) - GROUP_PADDING_X * 2)
+    let rowY = memberBoxes.length
+      ? Math.max(...memberBoxes.map((box) => box.y + box.height)) + nodeGap
+      : (group?.y ?? originY) + GROUP_PADDING_TOP
+    let rowX = left
+    let rowHeight = 0
+    const notes = groupedNotes.filter((note) => note.group_id === groupId)
+      .sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id))
+    for (const note of notes) {
+      const size = sizes.get(note.id)!
+      if (rowX > left && rowX + size.width > left + availableWidth) {
+        rowY += rowHeight + nodeGap
+        rowX = left
+        rowHeight = 0
+      }
+      placedPos.set(note.id, { x: Math.round(rowX), y: Math.round(rowY) })
+      rowX += size.width + nodeGap
+      rowHeight = Math.max(rowHeight, size.height)
+    }
+  }
+
+  if (groupedNotes.length > 0) {
+    // 便签扩展组高后，将重叠的后续组与自由业务节点下移，保持组内紧致且不遮住其他卡片。
+    const occupied: NodeBox[] = []
+    const reserve = (box: NodeBox): NodeBox => {
+      let next = { ...box }
+      let collision = occupied.find((other) => next.x < other.x + other.width && next.x + next.width > other.x &&
+        next.y < other.y + other.height && next.y + next.height > other.y)
+      while (collision) {
+        next = { ...next, y: collision.y + collision.height + nodeGap }
+        collision = occupied.find((other) => next.x < other.x + other.width && next.x + next.width > other.x &&
+          next.y < other.y + other.height && next.y + next.height > other.y)
+      }
+      occupied.push(next)
+      return next
+    }
+    for (const group of groups) {
+      const members = nodes.filter((node) => node.group_id === group.id && placedPos.has(node.id))
+      if (members.length === 0) continue
+      const bounds = computeGroupBounds(members.map((node) => ({ ...node, ...placedPos.get(node.id)! })), measured)
+      const reserved = reserve({ id: group.id, ...bounds })
+      const deltaY = reserved.y - bounds.y
+      if (deltaY) for (const node of members) {
+        const position = placedPos.get(node.id)!
+        placedPos.set(node.id, { x: position.x, y: position.y + deltaY })
+      }
+    }
+    for (const node of layoutNodes.filter((item) => item.group_id === null)) {
+      const position = placedPos.get(node.id)!
+      const reserved = reserve({ id: node.id, ...position, ...sizes.get(node.id)! })
+      placedPos.set(node.id, { x: reserved.x, y: reserved.y })
     }
   }
 
@@ -603,7 +674,11 @@ export function extractWorkflowGraph(
       : n.text
     const cleanedSettings: CanvasNode['settings'] = {}
     if (!isRef) {
-      if (normalizedType !== 'text' && n.settings.aspect_ratio) {
+      if (normalizedType === 'note') {
+        if (n.settings.title !== undefined) cleanedSettings.title = n.settings.title
+        cleanedSettings.color = n.settings.color ?? 'amber'
+      }
+      if (normalizedType !== 'text' && normalizedType !== 'note' && n.settings.aspect_ratio) {
         cleanedSettings.aspect_ratio = n.settings.aspect_ratio
       }
       if (normalizedType === 'video') {
@@ -685,7 +760,7 @@ export function computeTopologicalLevels(
   nodes: readonly CanvasNode[],
   edges: readonly CanvasEdge[],
 ): string[][] {
-  const runnable = nodes.filter((n) => targetNodeIds.has(n.id) && n.ref_type == null)
+  const runnable = nodes.filter((n) => targetNodeIds.has(n.id) && n.ref_type == null && n.type !== 'note')
   if (runnable.length === 0) return []
   const runnableSet = new Set(runnable.map((n) => n.id))
   const inDegree = new Map<string, number>()

@@ -2,12 +2,14 @@ import {
   CheckCircleOutlined,
   ClearOutlined,
   CloseOutlined,
+  CommentOutlined,
   CopyOutlined,
   DeleteOutlined,
   SendOutlined,
   StopOutlined,
   ThunderboltOutlined,
   UploadOutlined,
+  VideoCameraOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
@@ -32,6 +34,7 @@ import MediaImage from '../../../components/media/MediaImage'
 import MediaVideo from '../../../components/media/MediaVideo'
 import { formatTime } from '../../../utils/time'
 import { canvasApi } from './api'
+import { CanvasNoteEditor } from './CanvasNoteNode'
 import { MAX_RESULTS_PER_NODE, nodeDisplayTitle, nodeTypeLabel, refTypeLabel } from './model'
 import {
   findPromoteTarget,
@@ -172,6 +175,9 @@ export default function NodeDetailsPanel({
   onDeleteNode,
   onOpenPromote,
   onOpenVideoErase,
+  canComment = false,
+  onOpenComments,
+  onOpenVideoReview,
 }: {
   canvasId: number
   node: CanvasNode
@@ -196,8 +202,12 @@ export default function NodeDetailsPanel({
   onDeleteNode: (nodeId: string) => void
   onOpenPromote: (nodeId: string, resultId: number | null) => void
   onOpenVideoErase: (nodeId: string) => void
+  canComment?: boolean
+  onOpenComments?: (nodeId: string) => void
+  onOpenVideoReview?: (nodeId: string) => void
 }) {
   const isRef = node.ref_type != null
+  const isNote = node.type === 'note'
   const isRunning =
     Boolean(taskState) ||
     node.latest_result?.status === 'pending' ||
@@ -206,7 +216,7 @@ export default function NodeDetailsPanel({
     || (isRunning && typeof node.latest_result?.params.erase_mode === 'string')
 
   const [results, setResults] = useState<CanvasResult[]>([])
-  const [resultsLoading, setResultsLoading] = useState(!isRef && persisted)
+  const [resultsLoading, setResultsLoading] = useState(!isRef && !isNote && persisted)
   const [resultsError, setResultsError] = useState('')
   const [resultsVersion, setResultsVersion] = useState(0)
   const [inputs, setInputs] = useState<CanvasInputsPreview | null>(null)
@@ -218,7 +228,7 @@ export default function NodeDetailsPanel({
   )
 
   useEffect(() => {
-    if (isRef || !persisted) return
+    if (isNote || isRef || !persisted) return
     let active = true
     void canvasApi
       .listResults(canvasId, node.id)
@@ -240,6 +250,7 @@ export default function NodeDetailsPanel({
     canvasId,
     node.id,
     isRef,
+    isNote,
     persisted,
     resultsVersion,
     node.result_count,
@@ -249,7 +260,7 @@ export default function NodeDetailsPanel({
   ])
 
   useEffect(() => {
-    if (isRef || !persisted || saveStatus === 'saving') return
+    if (isNote || isRef || !persisted || saveStatus === 'saving') return
     let active = true
     void canvasApi
       .previewInputs(canvasId, node.id, node.settings.ai_config_id)
@@ -262,7 +273,7 @@ export default function NodeDetailsPanel({
     return () => {
       active = false
     }
-  }, [canvasId, node.id, isRef, persisted, node.settings.ai_config_id, edgeVersion, saveStatus, node.text])
+  }, [canvasId, node.id, isNote, isRef, persisted, node.settings.ai_config_id, edgeVersion, saveStatus, node.text])
 
   const updateSetting = <K extends keyof CanvasNodeSettings>(key: K, value: CanvasNodeSettings[K]) => {
     if (!capabilities.canEdit || isRef) return
@@ -270,6 +281,42 @@ export default function NodeDetailsPanel({
     if (value === undefined || value === null) delete next[key]
     else next[key] = value
     onSettingsChange(node.id, next)
+  }
+
+  if (isNote) {
+    return (
+      <div className="drama-canvas-note-details" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <Typography.Text strong>便签详情</Typography.Text>
+          <Button size="small" type="text" icon={<CloseOutlined />} aria-label="关闭便签详情" onClick={onClose} />
+        </div>
+        <CanvasNoteEditor
+          node={node}
+          canEdit={capabilities.canEdit}
+          onTextChange={onTextChange}
+          onSettingsChange={onSettingsChange}
+          details
+        />
+        <Space wrap size={6}>
+          {canComment && onOpenComments && (
+            <Button icon={<CommentOutlined />} onClick={() => onOpenComments(node.id)}>审片批注</Button>
+          )}
+          {capabilities.canEdit && (
+            <>
+              <Button icon={<CopyOutlined />} onClick={() => onDuplicateNode(node.id)}>复制便签</Button>
+              <Popconfirm
+                title="删除此便签及其节点批注？"
+                okText="删除"
+                cancelText="取消"
+                onConfirm={() => onDeleteNode(node.id)}
+              >
+                <Button danger icon={<DeleteOutlined />}>删除便签</Button>
+              </Popconfirm>
+            </>
+          )}
+        </Space>
+      </div>
+    )
   }
 
   return (
@@ -285,6 +332,23 @@ export default function NodeDetailsPanel({
         </Space>
         <Button size="small" type="text" icon={<CloseOutlined />} aria-label="关闭节点详情" onClick={onClose} />
       </div>
+
+      {canComment && (
+        <Space wrap size={6}>
+          {canComment && onOpenComments && (
+            <Button icon={<CommentOutlined />} onClick={() => onOpenComments(node.id)}>审片批注</Button>
+          )}
+          {node.type === 'video' && onOpenVideoReview && (
+            <Button
+              icon={<VideoCameraOutlined />}
+              disabled={isRef ? node.reference?.deleted || !node.reference?.media_object_id : !node.current_result?.media_object_id}
+              onClick={() => onOpenVideoReview(node.id)}
+            >
+              帧级审片
+            </Button>
+          )}
+        </Space>
+      )}
 
       {isRef ? (
         <Space direction="vertical" style={{ width: '100%' }} size={10}>

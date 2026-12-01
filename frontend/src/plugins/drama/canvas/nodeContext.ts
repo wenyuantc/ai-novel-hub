@@ -1,6 +1,7 @@
 import { createContext } from 'react'
 import type { Edge, Node } from '@xyflow/react'
 import type { CanvasCapabilities, NodeTaskState } from './taskState'
+import type { CanvasAudioSeekRequest } from './reviewTypes'
 import type {
   CanvasGroup,
   CanvasNode,
@@ -48,6 +49,11 @@ export type CanvasFlowEdge = Edge<DramaEdgeData, 'drama'>
 
 export interface CanvasNodeActions {
   capabilities: CanvasCapabilities
+  canComment: boolean
+  audioSeekRequest?: CanvasAudioSeekRequest | null
+  onOpenVideoReview: (nodeId: string) => void
+  onOpenComments: (nodeId?: string) => void
+  onAddAudioComment: (nodeId: string, timecodeMs: number) => void
   sources?: CanvasSources | null
   onTextChange: (nodeId: string, text: string) => void
   onSettingsChange: (nodeId: string, settings: CanvasNodeSettings) => void
@@ -68,7 +74,7 @@ export interface CanvasNodeActions {
   onTriggerUpload: (nodeId: string) => void
   onDuplicateNode: (nodeId: string) => void
   onDeleteNode: (nodeId: string) => void
-  onPreviewImage: (objectId: string, title: string) => void
+  onPreviewImage: (objectId: string, title: string, nodeId?: string, resultId?: number | null) => void
   onResizeNode: (nodeId: string, width: number, height: number) => void
   onQuickAddFromPort: (nodeId: string, handleType: 'source' | 'target', clientX: number, clientY: number) => void
   canConnectFrom: (fromNodeId: string, candidateNodeId: string, fromHandleType: 'source' | 'target') => boolean
@@ -86,6 +92,11 @@ export interface CanvasNodeActions {
 const noop = () => {}
 
 export const CanvasNodeActionContext = createContext<CanvasNodeActions>({
+  canComment: false,
+  audioSeekRequest: null,
+  onOpenVideoReview: noop,
+  onOpenComments: noop,
+  onAddAudioComment: noop,
   capabilities: {
     canEdit: false,
     canUseAI: false,

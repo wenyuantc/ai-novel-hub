@@ -26,6 +26,7 @@ export const MAX_RESULTS_PER_NODE = 24
 export type MinimalNode = Pick<CanvasNode, 'id' | 'type' | 'ref_type'>
 
 export function outputKind(node: Pick<MinimalNode, 'type' | 'ref_type'>): 'text' | 'image' | 'audio' | null {
+  if (node.type === 'note') return null
   if (node.ref_type === 'shot') return 'text'
   if (node.type === 'text' || node.type === 'script') return 'text'
   if (node.type === 'image') return 'image'
@@ -33,8 +34,20 @@ export function outputKind(node: Pick<MinimalNode, 'type' | 'ref_type'>): 'text'
   return null
 }
 
-export function canAcceptIncoming(node: Pick<MinimalNode, 'ref_type'>): boolean {
-  return node.ref_type == null
+export function canAcceptIncoming(node: Pick<MinimalNode, 'ref_type' | 'type'>): boolean {
+  return node.ref_type == null && node.type !== 'note'
+}
+
+/** 便签 settings 是整对象替换；改标题或底色时保留另一字段，且不夹带生成参数。 */
+export function buildNoteSettings(
+  node: Pick<CanvasNode, 'settings'>,
+  patch: Pick<CanvasNodeSettings, 'title' | 'color'>,
+): CanvasNodeSettings {
+  const title = patch.title ?? node.settings.title
+  return {
+    ...(title !== undefined ? { title } : {}),
+    color: patch.color ?? node.settings.color ?? 'amber',
+  }
 }
 
 export function edgeKey(sourceId: string, targetId: string): string {
@@ -57,6 +70,9 @@ export function validateEdgeRole(
   edges: readonly CanvasEdge[],
   excludePair?: { sourceId: string; targetId: string },
 ): { ok: true } | { ok: false; reason: string } {
+  if (source.type === 'note' || target.type === 'note') {
+    return { ok: false, reason: '便签节点不支持连入或连出' }
+  }
   const kind = outputKind(source)
   if (role === 'first_frame' || role === 'last_frame') {
     if (kind !== 'image' || target.type !== 'video') {
@@ -99,6 +115,9 @@ export function validateConnection(
   const source = byId.get(sourceId)
   const target = byId.get(targetId)
   if (!source || !target) return { ok: false, reason: '连线端点节点不存在' }
+  if (source.type === 'note' || target.type === 'note') {
+    return { ok: false, reason: '便签节点不支持连入或连出' }
+  }
   if (sourceId === targetId) return { ok: false, reason: '节点不能连接到自身' }
   if (target.ref_type != null) return { ok: false, reason: '不能连入引用节点' }
   if (edges.some((e) => e.source_id === sourceId && e.target_id === targetId)) {
@@ -139,6 +158,7 @@ export function validateConnection(
 }
 
 export function nodeTypeLabel(type: NodeType): string {
+  if (type === 'note') return '便签'
   if (type === 'text') return '文本'
   if (type === 'image') return '图片'
   if (type === 'script') return '剧本分镜'
@@ -153,7 +173,16 @@ export function refTypeLabel(refType: RefType): string {
   return '分镜'
 }
 
-export function nodeDisplayTitle(node: Pick<CanvasNode, 'id' | 'type' | 'ref_type' | 'text' | 'reference'>): string {
+export function nodeDisplayTitle(
+  node: Pick<CanvasNode, 'id' | 'type' | 'ref_type' | 'text' | 'reference'> & Partial<Pick<CanvasNode, 'settings'>>,
+): string {
+  if (node.type === 'note') {
+    const title = node.settings?.title?.trim()
+    if (title) return title
+    const firstLine = node.text.trim().split(/\r?\n/, 1)[0].replace(/^#{1,6}\s*/, '').trim()
+    if (firstLine) return firstLine.length > 18 ? `${firstLine.slice(0, 18)}…` : firstLine
+    return `便签节点 #${node.id.slice(0, 6)}`
+  }
   if (node.ref_type) {
     if (node.reference?.deleted) return `${refTypeLabel(node.ref_type)} · 来源已删除`
     return node.reference?.title ? `${refTypeLabel(node.ref_type)} · ${node.reference.title}` : `${refTypeLabel(node.ref_type)}引用`

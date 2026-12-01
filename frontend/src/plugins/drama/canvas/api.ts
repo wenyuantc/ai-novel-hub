@@ -1,8 +1,15 @@
-import { ApiError, api } from '../../../api/client'
+import { ApiError, api, request, type RequestOptions } from '../../../api/client'
 import type { Task } from '../../../api/types'
 import { dramaWrite } from '../write'
 import type {
   CandidateCount,
+  CanvasCommentCreateRequest,
+  CanvasCommentList,
+  CanvasCommentListQuery,
+  CanvasCommentPatchRequest,
+  CanvasCommentReply,
+  CanvasCommentReplyCreateRequest,
+  CanvasCommentThread,
   CanvasDetail,
   CanvasExpandShotsOut,
   CanvasExportCreateRequest,
@@ -117,6 +124,48 @@ export const canvasApi = {
       body,
       isCurrent,
     }),
+
+  listComments: async (
+    canvasId: number,
+    query: CanvasCommentListQuery = {},
+    options: Pick<RequestOptions, 'signal' | 'isCurrent'> = {},
+  ): Promise<CanvasCommentList> => {
+    const isCurrent = () => !options.signal?.aborted && (options.isCurrent?.() ?? true)
+    if (!isCurrent()) throw new DOMException('已离开审片页面', 'AbortError')
+    const result = await request<CanvasCommentList>(`${BASE}/canvases/${canvasId}/comments`, {
+      ...options,
+      query: { status: query.status, target_type: query.target_type, node_id: query.node_id },
+      isCurrent,
+    })
+    if (!isCurrent()) throw new DOMException('已离开审片页面', 'AbortError')
+    return result
+  },
+
+  createComment: (canvasId: number, body: CanvasCommentCreateRequest, isCurrent?: () => boolean) =>
+    dramaWrite<CanvasCommentThread>(`${BASE}/canvases/${canvasId}/comments`, {
+      method: 'POST', body, isCurrent,
+    }),
+
+  createCommentReply: (
+    canvasId: number,
+    commentId: number,
+    body: CanvasCommentReplyCreateRequest,
+    isCurrent?: () => boolean,
+  ) => dramaWrite<CanvasCommentReply>(`${BASE}/canvases/${canvasId}/comments/${commentId}/replies`, {
+    method: 'POST', body, isCurrent,
+  }),
+
+  patchComment: (
+    canvasId: number,
+    commentId: number,
+    body: CanvasCommentPatchRequest,
+    isCurrent?: () => boolean,
+  ) => dramaWrite<CanvasCommentThread>(`${BASE}/canvases/${canvasId}/comments/${commentId}`, {
+    method: 'PATCH', body, isCurrent,
+  }),
+
+  deleteComment: (canvasId: number, commentId: number, isCurrent?: () => boolean) =>
+    dramaWrite<void>(`${BASE}/canvases/${canvasId}/comments/${commentId}`, { method: 'DELETE', isCurrent }),
 
   listResults: (canvasId: number, nodeId: string) =>
     api.get<CanvasResult[]>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/results`),

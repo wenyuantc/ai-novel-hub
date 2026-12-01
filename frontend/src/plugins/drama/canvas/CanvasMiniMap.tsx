@@ -5,13 +5,14 @@ import { createContext, memo, useCallback, useContext, useMemo, useRef, type Poi
 import type { ChartPalette } from '../../../theme/palette'
 import { usePalette } from '../../../theme/usePalette'
 import type { CanvasFlowNode } from './nodeContext'
-import type { CanvasGroup, CanvasNode, GroupColor } from './types'
+import type { CanvasGroup, CanvasNode, GroupColor, NoteColor } from './types'
 
-type MiniMapNodeKind = 'group' | 'text' | 'image' | 'ref' | 'video' | 'script' | 'audio'
+type MiniMapNodeKind = 'group' | 'text' | 'image' | 'ref' | 'video' | 'script' | 'audio' | 'note'
 
 interface MiniMapNodeMeta {
   kind: MiniMapNodeKind
   groupColor?: GroupColor
+  noteColor?: NoteColor
   running?: boolean
 }
 
@@ -78,7 +79,10 @@ const DramaMiniMapNode = memo(function DramaMiniMapNode({
   }
 
   const nodeKind = meta?.kind ?? 'text'
-  const tone = mm.nodes[nodeKind]
+  const noteTone = nodeKind === 'note' ? palette.canvasNotes[meta?.noteColor ?? 'amber'] : null
+  const tone = noteTone
+    ? { fill: noteTone.bg, header: noteTone.headerBg, body: noteTone.dot, stroke: noteTone.border }
+    : mm.nodes[nodeKind]
   const r = Math.max(16, Math.min(28, Math.min(width, height) * 0.14))
   const headerH = Math.max(24, Math.min(44, height * 0.25))
   const padX = Math.max(14, Math.min(24, width * 0.09))
@@ -109,7 +113,7 @@ const DramaMiniMapNode = memo(function DramaMiniMapNode({
       <path d={topRoundedBarPath(x, y, width, headerH, r)} fill={tone.header} />
 
       {bodyH > 18 && innerW > 24 && (
-        nodeKind === 'text' ? (
+        nodeKind === 'text' || nodeKind === 'note' ? (
           <>
             <rect
               x={x + padX}
@@ -180,11 +184,12 @@ const DramaMiniMapNode = memo(function DramaMiniMapNode({
   )
 })
 
-const LEGEND_ITEMS: ReadonlyArray<{ key: 'text' | 'image' | 'ref' | 'video'; label: string }> = [
+const LEGEND_ITEMS: ReadonlyArray<{ key: 'text' | 'image' | 'ref' | 'video' | 'note'; label: string }> = [
   { key: 'text', label: '文本' },
   { key: 'image', label: '图片' },
   { key: 'ref', label: '引用' },
   { key: 'video', label: '视频' },
+  { key: 'note', label: '便签' },
 ]
 
 export function CanvasMiniMap({
@@ -213,7 +218,7 @@ export function CanvasMiniMap({
     }
     for (const n of nodes) {
       const kind: MiniMapNodeKind = n.ref_type != null ? 'ref' : n.type
-      map.set(n.id, { kind, running: runningNodeIds.has(n.id) })
+      map.set(n.id, { kind, noteColor: n.type === 'note' ? n.settings.color ?? 'amber' : undefined, running: n.type !== 'note' && runningNodeIds.has(n.id) })
     }
     return map
   }, [nodes, groups, runningNodeIds])

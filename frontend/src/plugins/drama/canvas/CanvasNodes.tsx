@@ -73,6 +73,9 @@ function NodeHeader({
   const isRunning = Boolean(taskState) || latest?.status === 'pending' || latest?.status === 'generating'
   const erasing = taskState?.task.kind === 'drama.canvas_video_erase'
     || (isRunning && typeof latest?.params.erase_mode === 'string')
+  const canReviewVideo = actions.canComment && node.type === 'video' && !refDeleted && Boolean(
+    isRef ? node.reference?.media_object_id : node.current_result?.media_object_id,
+  )
   const canPromote =
     capabilities.canPromote &&
     !isRef &&
@@ -125,6 +128,14 @@ function NodeHeader({
         )}
       </div>
       <div className="drama-canvas-node-actions nodrag">
+        {canReviewVideo && (
+          <Tooltip title="打开视频帧级审片灯箱">
+            <Button size="small" type="text" icon={<EyeOutlined />} aria-label="帧级审片"
+              onClick={(event) => { event.stopPropagation(); actions.onOpenVideoReview(node.id) }}>
+              帧级审片
+            </Button>
+          </Tooltip>
+        )}
         {isRunning && capabilities.canEdit && taskState && (
           <Tooltip title={erasing ? '取消擦除' : '取消生成'}>
             <Button
@@ -516,7 +527,7 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
                 aria-label="查看高清大图"
                 onClick={(event) => {
                   event.stopPropagation()
-                  actions.onPreviewImage(mediaId, previewTitle)
+                  actions.onPreviewImage(mediaId, previewTitle, node.id, isRef ? null : node.current_result_id)
                 }}
               >
                 <EyeOutlined />

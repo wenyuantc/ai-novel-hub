@@ -2126,3 +2126,719 @@
     width: 22px;
   }
 }
+
+/* 便签卡片：标题和工具行可换行，编辑区随节点尺寸伸缩。 */
+.drama-canvas-note-node {
+  min-width: 200px;
+  display: flex;
+  flex-direction: column;
+  isolation: isolate;
+}
+
+.drama-canvas-note-editor {
+  min-width: 0;
+  max-width: 100%;
+  border-radius: inherit;
+  overflow: hidden;
+}
+
+.drama-canvas-note-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.drama-canvas-note-title.ant-input,
+.drama-canvas-note-header > .ant-typography {
+  flex: 1 1 96px;
+  min-width: 64px;
+  width: auto;
+  max-width: 100%;
+}
+
+.drama-canvas-note-header > .ant-typography {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drama-canvas-note-header > .ant-space {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drama-canvas-note-colors {
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 4px;
+}
+
+.drama-canvas-note-content {
+  min-width: 0;
+  max-width: 100%;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.drama-canvas-note-content:has(.drama-canvas-note-source) {
+  display: flex;
+  flex-direction: column;
+}
+
+.drama-canvas-note-source {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 96px;
+  height: 100%;
+}
+
+textarea.drama-canvas-note-source,
+.drama-canvas-note-source textarea {
+  min-height: 96px;
+  height: 100%;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  line-height: 1.6;
+}
+
+.drama-canvas-note-preview {
+  min-width: 0;
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-note-markdown {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-note-markdown > :first-child {
+  margin-block-start: 0;
+}
+
+.drama-canvas-note-markdown > :last-child {
+  margin-block-end: 0;
+}
+
+.drama-canvas-note-markdown :is(pre, blockquote, ol, ul) {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.drama-canvas-note-markdown :is(code, a, li) {
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-note-markdown a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.drama-canvas-note-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.drama-canvas-note-markdown h1 {
+  font-size: 1.5em;
+}
+
+.drama-canvas-note-markdown h2 {
+  font-size: 1.3em;
+}
+
+.drama-canvas-note-markdown :is(h3, h4, h5, h6) {
+  font-size: 1.1em;
+}
+
+.drama-canvas-note-hint {
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-note-details {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drama-canvas-note-editor.is-details {
+  min-height: 320px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-raised);
+}
+
+.drama-canvas-note-editor.is-details .drama-canvas-note-content {
+  min-height: 216px;
+}
+
+/* 审片线程与表单：长署名、长链接及多行正文均留在容器内。 */
+.drama-canvas-comments-drawer {
+  max-width: 100vw;
+}
+
+.drama-canvas-comments-drawer .ant-drawer-header-title,
+.drama-canvas-comments-drawer .ant-drawer-title {
+  min-width: 0;
+}
+
+.drama-canvas-comments-drawer .ant-drawer-body {
+  min-width: 0;
+  padding: 20px;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
+.drama-canvas-comments-drawer-content {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drama-canvas-comment-summary,
+.drama-canvas-review-sidebar-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drama-canvas-comment-summary .ant-tag {
+  margin-inline-end: 0;
+}
+
+.drama-canvas-comment-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drama-canvas-comment-filters .ant-select {
+  flex: 1 1 120px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drama-canvas-comment-node-filter {
+  align-self: flex-start;
+  max-width: 100%;
+  margin: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-comment-create-section {
+  min-width: 0;
+  padding-block-end: 16px;
+  border-block-end: 1px solid var(--color-border);
+}
+
+.drama-canvas-comment-node-picker,
+.drama-canvas-comment-node-picker > .ant-space-item,
+.drama-canvas-comment-node-picker .ant-select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drama-canvas-comment-new-anchor {
+  min-width: 0;
+  margin-block-start: 12px;
+}
+
+.drama-canvas-comment-new-anchor > .ant-typography,
+.drama-canvas-comment-create-help {
+  margin-block: 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-comment-thread-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.drama-canvas-comment-thread {
+  min-width: 0;
+  max-width: 100%;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  scroll-margin-block: 12px;
+}
+
+.drama-canvas-comment-thread.is-selected {
+  box-shadow: 0 0 0 2px var(--color-active);
+}
+
+.drama-canvas-comment-thread-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  margin-block-end: 8px;
+}
+
+.drama-canvas-comment-thread-header > .ant-tag {
+  flex-shrink: 0;
+  margin-inline-end: 0;
+}
+
+.drama-canvas-comment-anchor-button {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-primary);
+  font: inherit;
+  line-height: 1.5;
+  text-align: start;
+  cursor: pointer;
+}
+
+.drama-canvas-comment-anchor-button:hover {
+  background: var(--color-active);
+}
+
+.drama-canvas-comment-anchor-label,
+.drama-canvas-comment-node-name {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-comment-byline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.drama-canvas-comment-byline > .ant-typography {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-comment-body {
+  margin-block: 8px;
+  line-height: 1.65;
+}
+
+.drama-canvas-comment-outdated,
+.drama-canvas-comment-resolved-by {
+  margin-block: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-comment-actions {
+  max-width: 100%;
+}
+
+.drama-canvas-comment-actions > .ant-space-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drama-canvas-comment-replies {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin-block-start: 12px;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--color-border);
+}
+
+.drama-canvas-comment-reply {
+  min-width: 0;
+}
+
+.drama-canvas-comment-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+
+.drama-canvas-comment-composer .ant-input-textarea,
+.drama-canvas-comment-composer textarea {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drama-canvas-comment-composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drama-canvas-comment-composer-actions > .ant-btn {
+  max-width: 100%;
+}
+
+.drama-canvas-comment-composer-panel {
+  min-width: 0;
+  margin-block: 12px;
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+}
+
+.drama-canvas-comment-composer-panel .drama-canvas-comment-composer {
+  margin-block-start: 10px;
+}
+
+/* 图钉与就地输入：底图穿透指针，只有按钮和表单接收交互。 */
+.drama-canvas-comment-pin-layer {
+  z-index: 6;
+}
+
+.drama-canvas-comment-pin,
+.drama-canvas-comment-media-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  margin: 0;
+  border: 2px solid var(--color-border);
+  border-radius: 50%;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--color-surface-foreground) 20%, transparent);
+}
+
+.drama-canvas-comment-pin {
+  min-width: 34px;
+  height: 34px;
+  padding-inline: 7px;
+}
+
+.drama-canvas-comment-pin.is-resolved {
+  border-style: dashed;
+}
+
+.drama-canvas-comment-media-pin {
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+}
+
+.drama-canvas-comment-media-pin.is-selected {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.drama-canvas-comment-media-pin.is-draft {
+  pointer-events: none;
+  border-style: dashed;
+}
+
+.drama-canvas-comment-point-popover {
+  z-index: 8;
+  box-sizing: border-box;
+  max-height: min(240px, calc(100vh - 32px));
+  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.drama-canvas-comment-point-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drama-canvas-comment-point-coordinates {
+  margin-block: 4px 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* 媒体审片灯箱：舞台与归一化图钉共享尺寸，缩放由舞台内滚动承接。 */
+.drama-canvas-review-modal {
+  max-width: calc(100vw - 24px);
+}
+
+.drama-canvas-review-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
+  overflow: hidden;
+}
+
+.drama-canvas-review-modal .ant-modal-header,
+.drama-canvas-review-modal .ant-modal-footer {
+  flex-shrink: 0;
+}
+
+.drama-canvas-review-modal .ant-modal-title {
+  padding-inline-end: 24px;
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-review-modal .ant-modal-body {
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.drama-canvas-review-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drama-canvas-review-layout.has-sidebar {
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+}
+
+.drama-canvas-review-player,
+.drama-canvas-review-sidebar {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drama-canvas-review-player > .ant-alert {
+  margin-block-end: 12px;
+}
+
+.drama-canvas-review-image-stage {
+  min-width: 0;
+  min-height: 200px;
+  max-height: min(64vh, 720px);
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-panel);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.drama-canvas-review-image-content {
+  min-width: 0;
+  max-width: none;
+  margin-inline: auto;
+}
+
+.drama-canvas-review-image {
+  max-width: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+
+.drama-canvas-review-video-stage {
+  width: 100%;
+  min-width: 0;
+  border-radius: var(--radius-control);
+  background: var(--color-panel);
+}
+
+.drama-canvas-review-video-stage > video {
+  border-radius: inherit;
+}
+
+.drama-canvas-review-sidebar {
+  max-height: min(72vh, 800px);
+  padding: 2px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.drama-canvas-review-sidebar-heading {
+  margin-block-end: 12px;
+}
+
+.drama-canvas-review-timeline {
+  min-width: 0;
+  margin-block: 12px;
+}
+
+.drama-canvas-review-markers {
+  position: relative;
+  min-width: 0;
+  height: 26px;
+  margin-inline: 8px;
+}
+
+.drama-canvas-review-markers::before {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 3px;
+  height: 1px;
+  background: var(--color-border);
+  content: '';
+}
+
+.drama-canvas-review-time-marker {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  width: 14px;
+  height: 20px;
+  padding: 0;
+  border: 2px solid var(--color-surface-raised);
+  border-radius: 4px 4px 8px 8px;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--color-surface-foreground) 16%, transparent);
+  transform: translateX(-50%);
+  cursor: pointer;
+}
+
+.drama-canvas-review-time-marker::after {
+  position: absolute;
+  inset: -6px;
+  content: '';
+}
+
+.drama-canvas-review-time-marker.is-resolved {
+  top: 4px;
+  height: 14px;
+  border-radius: 50%;
+}
+
+.drama-canvas-review-time-marker.is-selected {
+  z-index: 2;
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.drama-canvas-review-timeline .ant-slider {
+  margin: 8px;
+}
+
+.drama-canvas-review-controls,
+.drama-canvas-review-image-controls {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  row-gap: 8px;
+}
+
+.drama-canvas-review-controls {
+  margin-block: 4px 8px;
+}
+
+.drama-canvas-review-controls > .ant-space-item,
+.drama-canvas-review-image-controls > .ant-space-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.drama-canvas-review-controls .ant-typography {
+  overflow-wrap: anywhere;
+}
+
+.drama-canvas-review-timecode {
+  white-space: nowrap;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-canvas-color-dot:focus-visible,
+.drama-canvas-note-markdown a:focus-visible,
+.drama-canvas-comment-anchor-button:focus-visible,
+.drama-canvas-comment-pin:focus-visible,
+.drama-canvas-comment-media-pin:focus-visible,
+.drama-canvas-review-time-marker:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+}
+
+@media (max-width: 767.98px) {
+  .drama-canvas-comments-drawer .ant-drawer-body {
+    padding: 16px;
+  }
+
+  .drama-canvas-review-layout.has-sidebar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .drama-canvas-review-modal .ant-modal-content {
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    padding: 16px;
+  }
+
+  .drama-canvas-review-image-stage {
+    min-height: 160px;
+    max-height: 50vh;
+  }
+
+  .drama-canvas-review-sidebar {
+    max-height: none;
+    overflow: visible;
+    scrollbar-gutter: auto;
+  }
+
+  .drama-canvas-review-image-controls {
+    justify-content: flex-start;
+  }
+}
+
+@media (pointer: coarse) {
+  .drama-canvas-note-colors .drama-canvas-color-dot {
+    width: 28px;
+    height: 28px;
+  }
+
+  .drama-canvas-review-controls .ant-btn,
+  .drama-canvas-review-image-controls .ant-btn,
+  .drama-canvas-comment-actions .ant-btn {
+    min-height: 36px;
+  }
+
+  .drama-canvas-comment-media-pin {
+    width: 32px;
+    height: 32px;
+  }
+}

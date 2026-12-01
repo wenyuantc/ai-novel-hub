@@ -25,10 +25,15 @@ import {
 } from '@ant-design/icons'
 import { Panel, useViewport } from '@xyflow/react'
 import { Alert, Button, Dropdown, Form, Input, Modal, Space, Tag, Tooltip, Typography, type MenuProps } from 'antd'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { buildUrl } from '../../../api/client'
+import { useModalWidth } from '../../../hooks/useIsMobile'
+import { usePalette } from '../../../theme/usePalette'
+import { CanvasCommentThreadList, CommentComposer } from './CanvasCommentThreadList'
+import { clampUnitCoord } from './comments'
+import type { CanvasCommentControls, ImageReviewTarget } from './reviewTypes'
 import type { AlignMode } from './layout'
-import type { CanvasWorkflowGraph } from './types'
+import type { CanvasDetail, CanvasWorkflowGraph } from './types'
 
 export function CanvasBottomControls({
   canEdit,
@@ -252,58 +257,144 @@ export function CanvasMultiSelectBar({
 export function ImageLightboxModal({
   target,
   onClose,
+  canvas,
+  review,
 }: {
-  target: { objectId: string; title: string } | null
+  target: ImageReviewTarget | null
   onClose: () => void
+  canvas?: CanvasDetail
+  review?: CanvasCommentControls
 }) {
-  const [scale, setScale] = useState(1)
+  const width = useModalWidth(canvas && review && target?.nodeId ? 1180 : 860)
   if (!target) return null
+  return <ImageLightboxContent key={`${target.objectId}:${target.nodeId ?? ''}`} target={target}
+    onClose={onClose} canvas={canvas} review={review} width={width} />
+}
+
+function ImageLightboxContent({ target, onClose, canvas, review, width }: {
+  target: ImageReviewTarget
+  onClose: () => void
+  canvas?: CanvasDetail
+  review?: CanvasCommentControls
+  width: number | string
+}) {
+  const palette = usePalette()
+  const stageRef = useRef<HTMLDivElement>(null)
+  const selectedPinRef = useRef<HTMLButtonElement>(null)
+  const draftPinRef = useRef<HTMLSpanElement>(null)
+  const [scale, setScale] = useState(1)
+  const [draft, setDraft] = useState<{ target: ImageReviewTarget; point: { x: number; y: number } | null }>({ target, point: null })
+  const anchor = draft.target === target ? draft.point : null
+  const setAnchor = (point: { x: number; y: number } | null) => setDraft((current) => (
+    point === null && current.target !== target ? current : { target, point }
+  ))
+  const [selection, setSelection] = useState({ target, id: target.commentId ?? null })
+  const selectedId = selection.target === target ? selection.id : target.commentId ?? null
+  const setSelectedId = (id: number | null) => setSelection({ target, id })
+  const [imageReady, setImageReady] = useState(false)
+  const [imageFailed, setImageFailed] = useState(false)
   const fullUrl = buildUrl('/media/' + encodeURIComponent(target.objectId))
+  const showReview = Boolean(canvas && review && target.nodeId)
+  const canComment = showReview && Boolean(review?.canComment)
+  const items = (review?.items ?? []).filter((item) => item.target_type === 'image' && item.node_id === target.nodeId)
+
+  useEffect(() => {
+    const stage = stageRef.current
+    const pin = anchor ? draftPinRef.current : selectedPinRef.current
+    if (!imageReady || !stage || !pin) return
+    const bounds = stage.getBoundingClientRect()
+    const point = pin.getBoundingClientRect()
+    stage.scrollTo({
+      left: stage.scrollLeft + point.left + point.width / 2 - bounds.left - stage.clientWidth / 2,
+      top: stage.scrollTop + point.top + point.height / 2 - bounds.top - stage.clientHeight / 2,
+      behavior: 'smooth',
+    })
+  }, [anchor, selectedId, target, scale, imageReady])
 
   return (
-    <Modal
-      open
-      title={target.title || '图片原图预览'}
+    <Modal open title={target.title || '图片原图预览'} width={width} centered onCancel={onClose}
+      className="drama-canvas-review-modal"
       footer={
-        <Space>
-          <Button
-            size="small"
-            icon={<ZoomOutOutlined />}
-            disabled={scale <= 0.5}
-            onClick={() => setScale((s) => Math.max(0.5, Math.round((s - 0.25) * 100) / 100))}
-          >
+        <Space wrap className="drama-canvas-review-image-controls">
+          <Button size="small" icon={<ZoomOutOutlined />} disabled={scale <= 0.5}
+            onClick={() => setScale((value) => Math.max(0.5, Math.round((value - 0.25) * 100) / 100))}>
             缩小
           </Button>
-          <Button size="small" onClick={() => setScale(1)}>
-            {Math.round(scale * 100)}%
-          </Button>
-          <Button
-            size="small"
-            icon={<ZoomInOutlined />}
-            disabled={scale >= 3}
-            onClick={() => setScale((s) => Math.min(3, Math.round((s + 0.25) * 100) / 100))}
-          >
+          <Button size="small" onClick={() => setScale(1)}>{Math.round(scale * 100)}%</Button>
+          <Button size="small" icon={<ZoomInOutlined />} disabled={scale >= 3}
+            onClick={() => setScale((value) => Math.min(3, Math.round((value + 0.25) * 100) / 100))}>
             放大
           </Button>
+          {canComment && <Button size="small" disabled={!imageReady || imageFailed || review?.busy}
+            onClick={() => { setSelectedId(null); setAnchor({ x: 0.5, y: 0.5 }) }}>在图片中心批注</Button>}
           <Button size="small" icon={<DownloadOutlined />} href={fullUrl} target="_blank" rel="noreferrer">
             新标签打开 / 下载
           </Button>
         </Space>
-      }
-      width={860}
-      centered
-      onCancel={() => {
-        setScale(1)
-        onClose()
-      }}
-    >
-      <div className="drama-canvas-lightbox-stage">
-        <img
-          src={fullUrl}
-          alt={target.title || '原图预览'}
-          className="drama-canvas-lightbox-img"
-          style={{ transform: `scale(${scale})` }}
-        />
+      }>
+      <div className={`drama-canvas-review-layout${showReview ? ' has-sidebar' : ''}`}>
+        <section className="drama-canvas-review-player" aria-label="图片原图与局部锚点">
+          {imageFailed && <Alert type="error" showIcon message="图片加载失败，关联媒体可能已更新或删除。" />}
+          {canComment && <Typography.Paragraph type="secondary">
+            点击图片留下局部批注；图钉与右侧列表可互相定位。
+          </Typography.Paragraph>}
+          <div ref={stageRef} className="drama-canvas-review-image-stage">
+            <div className="drama-canvas-review-image-content" style={{ width: `${scale * 100}%`, position: 'relative' }}>
+              <img src={fullUrl} alt={target.title || '原图预览'}
+                className="drama-canvas-review-image" style={{ display: 'block', width: '100%', height: 'auto' }}
+                onLoad={() => { setImageReady(true); setImageFailed(false) }}
+                onError={() => { setImageReady(false); setImageFailed(true) }}
+                onClick={(event) => {
+                  if (!canComment || review?.busy || !imageReady) return
+                  const rect = event.currentTarget.getBoundingClientRect()
+                  if (rect.width <= 0 || rect.height <= 0) return
+                  setSelectedId(null)
+                  setAnchor({ x: clampUnitCoord((event.clientX - rect.left) / rect.width),
+                    y: clampUnitCoord((event.clientY - rect.top) / rect.height) })
+                }} />
+              {items.filter((item) => item.anchor_x != null && item.anchor_y != null).map((item, index) => (
+                <button type="button" key={item.id} ref={item.id === selectedId ? selectedPinRef : undefined}
+                  className={`drama-canvas-comment-media-pin${item.id === selectedId ? ' is-selected' : ''}`}
+                  style={{ position: 'absolute', left: `${item.anchor_x! * 100}%`, top: `${item.anchor_y! * 100}%`,
+                    background: item.resolved ? palette.canvasComments.pinResolvedBg : palette.canvasComments.pinBg,
+                    color: item.resolved ? palette.canvasComments.pinResolvedText : palette.canvasComments.pinText,
+                    borderColor: palette.canvasComments.pinBorder }}
+                  aria-label={`定位图片批注 ${index + 1}：${item.body}`}
+                  onClick={(event) => { event.stopPropagation(); setSelectedId(item.id); setAnchor(null) }}>
+                  {item.resolved ? '✓' : index + 1}
+                </button>
+              ))}
+              {anchor && <span ref={draftPinRef} className="drama-canvas-comment-media-pin is-draft" aria-label="待发表图片打点"
+                style={{ position: 'absolute', left: `${anchor.x * 100}%`, top: `${anchor.y * 100}%`,
+                  background: palette.canvasComments.pinBg, color: palette.canvasComments.pinText,
+                  borderColor: palette.canvasComments.pinBorder }}>＋</span>}
+            </div>
+          </div>
+        </section>
+        {showReview && canvas && review && (
+          <aside className="drama-canvas-review-sidebar" aria-label="图片批注列表">
+            <div className="drama-canvas-review-sidebar-heading">
+              <Typography.Text strong>图片批注（{items.length}）</Typography.Text>
+              <Button size="small" type="text" loading={review.loading}
+                onClick={() => void review.onRefresh().catch(() => {})}>刷新</Button>
+            </div>
+            {anchor && canComment && (
+              <div className="drama-canvas-comment-composer-panel">
+                <Typography.Text strong>图片局部批注</Typography.Text>
+                <CommentComposer key={`${anchor.x}:${anchor.y}`} autoFocus busy={review.busy}
+                  placeholder="记录这个位置需要调整的内容…" submitLabel="发表图片批注"
+                  onCancel={() => setAnchor(null)} onSubmit={async (body) => {
+                    if (!target.nodeId) return
+                    await review.onCreate({ target_type: 'image', node_id: target.nodeId,
+                      result_id: target.resultId ?? undefined, anchor_x: anchor.x, anchor_y: anchor.y, body })
+                    setAnchor(null)
+                  }} />
+              </div>
+            )}
+            <CanvasCommentThreadList items={items} canvas={canvas} review={review} selectedCommentId={selectedId}
+              onSelect={(comment) => { setSelectedId(comment.id); setAnchor(null) }} />
+          </aside>
+        )}
       </div>
     </Modal>
   )

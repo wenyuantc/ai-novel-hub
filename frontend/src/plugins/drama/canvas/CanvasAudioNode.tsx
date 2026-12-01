@@ -1,4 +1,5 @@
 import {
+  CommentOutlined,
   CopyOutlined,
   DeleteOutlined,
   HistoryOutlined,
@@ -12,9 +13,11 @@ import {
 } from '@ant-design/icons'
 import { Handle, NodeResizer, Position, useConnection, type NodeProps } from '@xyflow/react'
 import { Button, Input, Progress, Select, Tag, Tooltip } from 'antd'
-import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { buildUrl } from '../../../api/client'
 import { usePalette } from '../../../theme/usePalette'
+import { formatTimecodeMs } from './comments'
+import { applyPendingReviewSeek, createReviewSeekState, queueReviewSeek } from './mediaReview'
 import { CanvasNodeActionContext, type BusinessFlowNode } from './nodeContext'
 
 const DEFAULT_WAVEFORM = [
@@ -119,6 +122,7 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
   const knownDurationSec = cur?.duration_ms ? cur.duration_ms / 1000 : 0
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const pendingSeekRef = useRef(createReviewSeekState())
   const [playing, setPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [durationSec, setDurationSec] = useState(knownDurationSec)
@@ -128,6 +132,25 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
     setCurrentTime(0)
     setDurationSec(knownDurationSec)
   }, [audioSrc, knownDurationSec])
+
+  const applyPendingSeek = useCallback(() => {
+    const el = audioRef.current
+    if (!actions.canComment) return
+    const actualMs = applyPendingReviewSeek(el, pendingSeekRef.current)
+    if (actualMs === null || !el) return
+    setCurrentTime(actualMs / 1000)
+    setDurationSec(el.duration)
+    void el.play().then(() => setPlaying(true)).catch(() => setPlaying(false))
+  }, [actions.canComment])
+
+  useEffect(() => {
+    const request = actions.audioSeekRequest
+    if (!actions.canComment || !audioSrc || request?.nodeId !== node.id) {
+      pendingSeekRef.current.pending = null
+      return
+    }
+    if (queueReviewSeek(pendingSeekRef.current, request)) applyPendingSeek()
+  }, [actions.audioSeekRequest, actions.canComment, audioSrc, node.id, applyPendingSeek])
 
   const togglePlay = () => {
     const el = audioRef.current
@@ -320,6 +343,7 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
             onLoadedMetadata={(e) => {
               const dur = e.currentTarget.duration
               if (Number.isFinite(dur) && dur > 0) setDurationSec(dur)
+              applyPendingSeek()
             }}
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
             onEnded={() => {
@@ -375,6 +399,18 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
             )
           })}
         </div>
+        {actions.canComment && audioSrc && (
+          <Tooltip title={`在 ${formatTimecodeMs(currentTime * 1000)} 添加音频时间码批注`}>
+            <Button size="small" type="text" icon={<CommentOutlined />} aria-label="添加当前音频时间码批注"
+              onClick={(event) => {
+                event.stopPropagation()
+                audioRef.current?.pause()
+                setPlaying(false)
+                actions.onAddAudioComment(node.id, Math.max(0, Math.min(3_600_000,
+                  Math.round((audioRef.current?.currentTime ?? currentTime) * 1000))))
+              }} />
+          </Tooltip>
+        )}
         <span className="drama-canvas-audio-time">
           {audioSrc
             ? `${formatDurationSec(currentTime)} / ${formatDurationSec(effectiveDuration)}`

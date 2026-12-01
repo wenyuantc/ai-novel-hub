@@ -10,6 +10,7 @@ import {
   computeGroupBounds,
   computeTopologicalLevels,
   extractWorkflowGraph,
+  estimateNodeSize,
 } from './layout'
 import { validateConnection } from './model'
 import { BUILTIN_WORKFLOW_PRESETS } from './workflowPresets'
@@ -270,5 +271,65 @@ describe('画布排版、端口规则、对齐与工作流抽取纯逻辑', () =
     expect(bounds.y).toBe(146)
     expect(bounds.width).toBeGreaterThanOrEqual(320)
     expect(bounds.height).toBeGreaterThanOrEqual(220)
+  })
+})
+
+
+describe('便签布局与模板隔离', () => {
+  it('默认尺寸260×200，端口双向不推荐便签，运行波次跳过便签', () => {
+    const note = makeNode('note', { type: 'note' })
+    expect(estimateNodeSize(note)).toEqual({ width: 260, height: 200 })
+    expect(estimateNodeSize({ ...note, width: 320, height: 240 })).toEqual({ width: 320, height: 240 })
+    expect(allowedTypesForPort(note, 'source')).toEqual([])
+    expect(allowedTypesForPort(note, 'target')).toEqual([])
+    const nodes = [note, makeNode('text'), makeNode('image', { type: 'image' })]
+    for (const node of nodes) for (const direction of ['source', 'target'] as const) {
+      expect(allowedTypesForPort(node, direction)).not.toContain('note')
+    }
+    expect(computeTopologicalLevels(new Set(nodes.map((node) => node.id)), nodes, [
+      { source_id: 'text', target_id: 'image' },
+    ])).toEqual([['text'], ['image']])
+    expect(computeTopologicalLevels(new Set(['note']), nodes, [])).toEqual([])
+  })
+
+  it('自动排版忽略自由便签的位置，并将组内便签贴本组内容排布', () => {
+    const group = makeGroup('g')
+    const free = makeNode('free', { type: 'note', x: -5000, y: -5000 })
+    const text = makeNode('text', { group_id: 'g', x: 10, y: 20 })
+    const note = makeNode('note', { type: 'note', group_id: 'g', x: 9000, y: 9000 })
+    const extra = makeNode('extra', { x: 800, y: 700 })
+    const before = [free, text, note, extra]
+    const output = computeAutoLayout(before, [], [group])
+    expect(output.nodeMoves.some((move) => move.id === free.id)).toBe(false)
+    const positions = new Map(before.map((node) => [node.id, { x: node.x, y: node.y }]))
+    for (const move of output.nodeMoves) positions.set(move.id, move)
+    const notePosition = positions.get(note.id)!
+    const textPosition = positions.get(text.id)!
+    expect(notePosition.x).toBe(textPosition.x)
+    expect(notePosition.y).toBe(textPosition.y + estimateNodeSize(text).height + 36)
+    const bounds = output.groupMoves.find((move) => move.id === group.id)!
+    expect(bounds.width).toBeLessThan(400)
+    expect(bounds.height).toBeLessThan(600)
+    const extraPosition = positions.get(extra.id)!
+    const extraSize = estimateNodeSize(extra)
+    expect(extraPosition.x >= bounds.x + bounds.width || extraPosition.x + extraSize.width <= bounds.x ||
+      extraPosition.y >= bounds.y + bounds.height || extraPosition.y + extraSize.height <= bounds.y).toBe(true)
+    const onlyFree = computeAutoLayout([free], [], [])
+    expect(onlyFree).toEqual({ nodeMoves: [], groupMoves: [] })
+  })
+
+  it('便签组独立排布且工作流复制保留正文、标题、底色与尺寸', () => {
+    const group = makeGroup('g', { x: 300, y: 400 })
+    const note = makeNode('note', { type: 'note', group_id: 'g', text: '# 提示\n- 改运镜',
+      settings: { title: '导演备忘', color: 'purple' }, width: 300, height: 220, x: 999, y: 999 })
+    const layout = computeAutoLayout([note], [], [group])
+    expect(layout.nodeMoves[0]).toMatchObject({ id: note.id, x: 328, y: 454 })
+    const workflow = extractWorkflowGraph([note], [], [group], new Set([note.id]), new Set([group.id]))!
+    expect(workflow.graph.nodes[0]).toMatchObject({ type: 'note', text: note.text,
+      settings: { title: '导演备忘', color: 'purple' }, width: 300, height: 220 })
+    let sequence = 0
+    const pasted = buildWorkflowInsertOps(workflow.graph, { x: 0, y: 0 }, 0, 0, () => `new-${++sequence}`)
+    expect(pasted.ops.find((op) => op.op === 'add_node')).toMatchObject({ type: 'note', text: note.text,
+      settings: { title: '导演备忘', color: 'purple' }, width: 300, height: 220 })
   })
 })

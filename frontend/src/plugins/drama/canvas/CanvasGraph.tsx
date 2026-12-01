@@ -31,6 +31,8 @@ import { AudioCanvasNode } from './CanvasAudioNode'
 import CanvasContextMenu, { type CanvasMenuState } from './CanvasContextMenu'
 import { DramaCanvasEdge } from './CanvasEdge'
 import { CanvasMiniMap } from './CanvasMiniMap'
+import { CanvasCommentPins } from './CanvasCommentPins'
+import { NoteCanvasNode } from './CanvasNoteNode'
 import { GroupCanvasNode, ImageCanvasNode, TextCanvasNode, VideoCanvasNode } from './CanvasNodes'
 import { ScriptCanvasNode } from './CanvasScriptNode'
 import { CanvasBottomControls, CanvasMultiSelectBar } from './CanvasToolbarOverlays'
@@ -46,7 +48,7 @@ import {
   type AlignMode,
   type MeasuredSizeMap,
 } from './layout'
-import { edgeKey, outputKind, validateConnection } from './model'
+import { buildNoteSettings, edgeKey, outputKind, validateConnection } from './model'
 import {
   CanvasNodeActionContext,
   type CanvasFlowEdge,
@@ -54,7 +56,8 @@ import {
   type CanvasNodeActions,
 } from './nodeContext'
 import type { NodeTaskState } from './taskState'
-import type { CanvasDetail, CanvasViewport, EdgeRole, NodeType } from './types'
+import type { CanvasCommentControls } from './reviewTypes'
+import type { CanvasCommentThread, CanvasDetail, CanvasViewport, EdgeRole, NodeType } from './types'
 
 const CANVAS_NODE_TYPES = {
   text: TextCanvasNode,
@@ -62,6 +65,7 @@ const CANVAS_NODE_TYPES = {
   image: ImageCanvasNode,
   audio: AudioCanvasNode,
   video: VideoCanvasNode,
+  note: NoteCanvasNode,
   group: GroupCanvasNode,
 }
 
@@ -75,6 +79,7 @@ export interface CanvasGraphHandle {
   zoomTo: (zoom: number) => void
   fitView: () => void
   focusNode: (nodeId: string) => void
+  focusPoint: (x: number, y: number, zoom?: number) => void
   getViewportCenter: () => { x: number; y: number }
   getMeasuredSizes: () => MeasuredSizeMap
   openPortQuickCreate: (nodeId: string, handleType: 'source' | 'target', clientX: number, clientY: number) => void
@@ -83,6 +88,12 @@ export interface CanvasGraphHandle {
 }
 
 export interface CanvasGraphProps {
+  review?: CanvasCommentControls
+  commentPlacementMode?: boolean
+  onCommentPlacementEnd?: () => void
+  onSelectComment?: (comment: CanvasCommentThread) => void
+  focusedCommentId?: number | null
+  shortcutsBlocked?: boolean
   canvas: CanvasDetail
   selectedNodeId: string | null
   selectedNodeIds: ReadonlySet<string>
@@ -190,6 +201,9 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   const [minimapVisible, setMinimapVisible] = useState(true)
   const [spacePanning, setSpacePanning] = useState(false)
   const [localFileDragOver, setLocalFileDragOver] = useState(false)
+  const [commentPoint, setCommentPoint] = useState<{ x: number; y: number } | null>(null)
+  const endCommentPlacement = props.onCommentPlacementEnd
+  const placementMode = Boolean(props.commentPlacementMode && props.review?.canComment)
 
   const lastViewportRef = useRef<CanvasViewport>(canvas.viewport)
   const canvasRef = useRef(canvas)
@@ -212,6 +226,8 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   // Space 按住临时切换平移模式
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (props.shortcutsBlocked || (event.target instanceof Element
+        && event.target.closest('.ant-modal-wrap, .ant-modal-content, .ant-drawer, button, [role="button"]'))) return
       if (event.code !== 'Space' || event.repeat || isEditableTarget(event.target)) return
       event.preventDefault()
       setSpacePanning(true)
@@ -228,7 +244,19 @@ function CanvasGraphInner(props: CanvasGraphProps) {
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
     }
-  }, [])
+  }, [props.shortcutsBlocked])
+
+  useEffect(() => {
+    if (!placementMode) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      setCommentPoint(null)
+      endCommentPlacement?.()
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [placementMode, endCommentPlacement])
 
   // 暴露给 CanvasPage 的视图与选择控制句柄
   useEffect(() => {
@@ -237,6 +265,9 @@ function CanvasGraphInner(props: CanvasGraphProps) {
       zoomOut: () => void rf.zoomOut({ duration: 150 }),
       zoomTo: (zoom: number) => void rf.zoomTo(zoom, { duration: 150 }),
       fitView: () => void rf.fitView({ padding: 0.16, duration: 220 }),
+      focusPoint: (x, y, zoom) => {
+        void rf.setCenter(x, y, { zoom: zoom ?? Math.max(rf.getZoom(), 0.9), duration: 240 })
+      },
       focusNode: (nodeId: string) => {
         const node = canvasRef.current.nodes.find((n) => n.id === nodeId)
         if (!node) return
@@ -315,7 +346,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
       if (n.group_id && groupMemberCount.has(n.group_id)) {
         const stat = groupMemberCount.get(n.group_id)!
         stat.total += 1
-        if (n.ref_type == null) stat.runnable += 1
+        if (n.ref_type == null && n.type !== 'note') stat.runnable += 1
       }
     }
 
@@ -347,9 +378,9 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     const businessNodes: CanvasFlowNode[] = canvas.nodes.map((node) => {
       const stat = portStats.get(node.id)
       const measured = measuredSizes[node.id]
-      const fallbackW = node.type === 'script' ? 340 : node.type === 'audio' ? 300 : DEFAULT_NODE_WIDTH
+      const fallbackW = node.type === 'note' ? 260 : node.type === 'script' ? 340 : node.type === 'audio' ? 300 : DEFAULT_NODE_WIDTH
       const fallbackH =
-        node.type === 'text'
+        node.type === 'note' ? 200 : node.type === 'text'
           ? 196
           : node.type === 'script'
             ? 320
@@ -369,6 +400,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
         zIndex: 1,
         selected: selectedNodeIds.has(node.id),
         draggable: canEdit,
+        connectable: canEdit && node.type !== 'note',
         data: {
           node,
           taskState: tasksByNode[node.id] ?? null,
@@ -852,7 +884,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
 
   const onStageDoubleClick = useCallback(
     (event: ReactMouseEvent<HTMLDivElement>) => {
-      if (!canEdit) return
+      if (!canEdit || placementMode) return
       const target = event.target as HTMLElement | null
       if (!target?.classList.contains('react-flow__pane')) return
       const flowPos = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY })
@@ -864,7 +896,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
         flowY: Math.round(flowPos.y),
       })
     },
-    [canEdit, rf],
+    [canEdit, rf, placementMode],
   )
 
   const runningNodeIds = useMemo(() => {
@@ -883,7 +915,8 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   )
 
   const selectedRunnableCount = useMemo(
-    () => canvas.nodes.filter((n) => selectedNodeIds.has(n.id) && n.ref_type == null && !runningNodeIds.has(n.id)).length,
+    () => canvas.nodes.filter((n) => selectedNodeIds.has(n.id) && n.type !== 'note'
+      && n.ref_type == null && !runningNodeIds.has(n.id)).length,
     [canvas.nodes, selectedNodeIds, runningNodeIds],
   )
 
@@ -906,13 +939,13 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     [rf, onSelectionChange, graphHandleRef],
   )
 
-  const effectiveSelectionMode = canEdit && selectionMode && !spacePanning
+  const effectiveSelectionMode = canEdit && selectionMode && !spacePanning && !placementMode
 
   return (
     <CanvasNodeActionContext.Provider value={actions}>
       <div
         ref={stageRef}
-        className={`drama-canvas-stage${spacePanning ? ' is-space-panning' : ''}${localFileDragOver ? ' is-file-drop' : ''}`}
+        className={`drama-canvas-stage${spacePanning ? ' is-space-panning' : ''}${localFileDragOver ? ' is-file-drop' : ''}${placementMode ? ' is-comment-placement' : ''}`}
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
@@ -952,8 +985,13 @@ function CanvasGraphInner(props: CanvasGraphProps) {
             setSelectedEdgeIds(new Set([edge.id]))
             onSelectionChange(new Set(), null)
           }}
-          onPaneClick={() => {
+          onPaneClick={(event) => {
             setMenu(null)
+            if (placementMode) {
+              const point = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+              setCommentPoint({ x: Math.round(point.x * 100) / 100, y: Math.round(point.y * 100) / 100 })
+              return
+            }
             setSelectedGroupIds(new Set())
             setSelectedEdgeIds(new Set())
             onSelectionChange(new Set(), null)
@@ -976,7 +1014,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           connectionRadius={32}
           connectionLineType={ConnectionLineType.Bezier}
           connectionLineStyle={{ stroke: palette.primary, strokeWidth: 2.2, strokeDasharray: '6 4' }}
-          deleteKeyCode={canEdit ? ['Backspace', 'Delete'] : null}
+          deleteKeyCode={canEdit && !props.shortcutsBlocked && !placementMode ? ['Backspace', 'Delete'] : null}
           minZoom={0.1}
           maxZoom={2.5}
           proOptions={{ hideAttribution: true }}
@@ -1012,6 +1050,23 @@ function CanvasGraphInner(props: CanvasGraphProps) {
               onBatchRun={props.onBatchRunSelected}
               onCopy={() => props.onCopySelected()}
               onDelete={() => props.onDeleteElements([...selectedNodeIds], [], [...selectedGroupIdsRef.current])}
+            />
+          )}
+
+          {props.review && (
+            <CanvasCommentPins
+              items={props.review.items}
+              canComment={props.review.canComment}
+              busy={props.review.busy}
+              placementMode={placementMode}
+              draftPoint={placementMode ? commentPoint : null}
+              selectedCommentId={props.focusedCommentId}
+              onSelect={(comment) => props.onSelectComment?.(comment)}
+              onCreate={props.review.onCreate}
+              onCancelPlacement={() => {
+                setCommentPoint(null)
+                props.onCommentPlacementEnd?.()
+              }}
             />
           )}
 
@@ -1053,6 +1108,13 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           onUndo={props.onUndo}
           onRedo={props.onRedo}
           onOpenInspector={actions.onOpenInspector}
+          canComment={actions.canComment}
+          onOpenComments={actions.onOpenComments}
+          onOpenVideoReview={actions.onOpenVideoReview}
+          onNoteColorChange={(nodeId, color) => {
+            const node = canvasRef.current.nodes.find((item) => item.id === nodeId)
+            if (node?.type === 'note') actions.onSettingsChange(nodeId, buildNoteSettings(node, { color }))
+          }}
           onRunNode={actions.onRunNode}
           onCancelNode={actions.onCancelNode}
           onPreviewImage={actions.onPreviewImage}

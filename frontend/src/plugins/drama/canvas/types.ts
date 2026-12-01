@@ -1,9 +1,13 @@
 /** 短剧无限创作画布前端类型定义，与后端 canvas_schemas.py 一一对应。 */
 
-export type NodeType = 'text' | 'image' | 'video' | 'audio' | 'script'
+export type ResultKind = 'text' | 'image' | 'video' | 'audio' | 'script'
+export type NodeType = ResultKind | 'note'
 export type RefType = 'look' | 'scene' | 'prop' | 'shot'
 export type EdgeRole = 'default' | 'first_frame' | 'last_frame' | 'reference' | 'audio'
 export type GroupColor = 'default' | 'blue' | 'green' | 'amber' | 'purple' | 'rose'
+export type NoteColor = GroupColor
+export type CanvasCommentTargetType = 'canvas' | 'image' | 'video' | 'audio' | 'node'
+export type CanvasCommentStatus = 'all' | 'unresolved' | 'resolved'
 export type ResultStatus = 'pending' | 'generating' | 'ready' | 'failed' | 'cancelled'
 export type ResultSource = 'generated' | 'uploaded' | 'extracted' | 'edited'
 export type CandidateCount = 1 | 2 | 4
@@ -23,6 +27,8 @@ export interface CanvasViewport {
 }
 
 export interface CanvasNodeSettings {
+  title?: string
+  color?: NoteColor
   aspect_ratio?: ImageAspectRatio | VideoAspectRatio
   duration_seconds?: number
   resolution?: VideoResolution
@@ -95,7 +101,7 @@ export interface CanvasSummary {
 export interface CanvasResult {
   id: number
   node_id: string
-  kind: NodeType
+  kind: ResultKind
   text: string
   media_object_id: string | null
   poster_object_id: string | null
@@ -236,6 +242,64 @@ export type CanvasOp =
   | { op: 'set_viewport'; x: number; y: number; zoom: number }
   | { op: 'set_timeline'; timeline: CanvasTimeline }
   | { op: 'set_current_result'; node_id: string; result_id: number | null }
+
+/** 画布审片批注的持久化字段；署名快照保留，身份和媒体引用可因删除或导入为空。 */
+export interface CanvasCommentReply {
+  id: number
+  canvas_id: number
+  node_id: string | null
+  result_id: number | null
+  parent_id: number | null
+  target_type: CanvasCommentTargetType
+  anchor_x: number | null
+  anchor_y: number | null
+  timecode_ms: number | null
+  body: string
+  author_id: number | null
+  author_name: string
+  operation_id: string | null
+  resolved: boolean
+  resolved_by_id: number | null
+  resolved_by_name: string | null
+  resolved_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface CanvasCommentThread extends CanvasCommentReply {
+  replies: CanvasCommentReply[]
+  result_outdated: boolean
+}
+
+export interface CanvasCommentList {
+  items: CanvasCommentThread[]
+  unresolved_count: number
+  total_count: number
+}
+
+export interface CanvasCommentReplyCreateRequest {
+  body: string
+  operation_id?: string | null
+}
+
+export interface CanvasCommentCreateRequest extends CanvasCommentReplyCreateRequest {
+  target_type: CanvasCommentTargetType
+  node_id?: string | null
+  result_id?: number | null
+  anchor_x?: number | null
+  anchor_y?: number | null
+  timecode_ms?: number | null
+}
+
+export interface CanvasCommentPatchRequest {
+  resolved: boolean
+}
+
+export interface CanvasCommentListQuery {
+  status?: CanvasCommentStatus
+  target_type?: CanvasCommentTargetType
+  node_id?: string
+}
 
 export interface CanvasSourceLook {
   id: number

@@ -4,6 +4,7 @@ import {
   AppstoreOutlined,
   BorderOuterOutlined,
   CameraOutlined,
+  CommentOutlined,
   CopyOutlined,
   DeleteOutlined,
   DisconnectOutlined,
@@ -63,6 +64,7 @@ const GROUP_COLOR_OPTIONS: Array<{ key: GroupColor; label: string }> = [
 ]
 
 function typeIcon(type: NodeType) {
+  if (type === 'note') return <SnippetsOutlined />
   if (type === 'text') return <FileTextOutlined />
   if (type === 'script') return <OrderedListOutlined />
   if (type === 'image') return <PictureOutlined />
@@ -94,7 +96,11 @@ export interface CanvasContextMenuProps {
   onOpenInspector: (nodeId: string) => void
   onRunNode: (nodeId: string) => void
   onCancelNode: (nodeId: string) => void
-  onPreviewImage: (objectId: string, title: string) => void
+  onPreviewImage: (objectId: string, title: string, nodeId?: string, resultId?: number | null) => void
+  onNoteColorChange?: (nodeId: string, color: GroupColor) => void
+  onOpenVideoReview?: (nodeId: string) => void
+  canComment?: boolean
+  onOpenComments?: (nodeId: string) => void
   onCopySelected: (fallbackNodeId?: string, fallbackGroupId?: string) => void
   onDuplicateNode: (nodeId: string) => void
   onDeleteNodes: (nodeIds: string[]) => void
@@ -174,7 +180,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     const types: NodeType[] =
       sourceNode && menu.connectFrom
         ? allowedTypesForPort(sourceNode, menu.connectFrom.handleType)
-        : ['text', 'script', 'image', 'audio', 'video']
+        : ['text', 'script', 'image', 'audio', 'video', 'note']
     const directionHint =
       menu.connectFrom?.handleType === 'target'
         ? '新建上游节点并自动连入'
@@ -214,7 +220,9 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
                       ? '生图/上传'
                       : t === 'audio'
                         ? '配音/上传'
-                        : '生视频/上传'}
+                        : t === 'note'
+                          ? '导演笔记/备忘'
+                          : '生视频/上传'}
               </span>
             </button>
           ))
@@ -323,7 +331,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     if (!group) return null
     const members = props.nodes.filter((n) => n.group_id === group.id)
     const isGroupRunning = props.runningGroupIds.has(group.id)
-    const hasRunnable = members.some((n) => n.ref_type == null)
+    const hasRunnable = members.some((n) => n.ref_type == null && n.type !== 'note')
 
     return (
       <div
@@ -420,17 +428,16 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     const isMulti = props.selectedNodeIds.has(node.id) && props.selectedNodeIds.size > 1
     const targetIds = isMulti ? [...props.selectedNodeIds] : [node.id]
     const isRef = node.ref_type != null
+    const isNote = node.type === 'note'
     const isRunning = props.runningNodeIds.has(node.id)
     const downstreamTypes = allowedTypesForPort(node, 'source')
     const inCount = props.edges.filter((e) => e.target_id === node.id).length
     const outCount = props.edges.filter((e) => e.source_id === node.id).length
-    const previewImgId = isRef
-      ? node.reference?.deleted
-        ? null
-        : node.reference?.media_object_id ?? null
-      : node.type === 'image'
-        ? node.current_result?.media_object_id ?? null
-        : null
+    const previewImgId = node.type === 'image'
+      ? isRef
+        ? node.reference?.deleted ? null : node.reference?.media_object_id ?? null
+        : node.current_result?.media_object_id ?? null
+      : null
 
     return (
       <div
@@ -443,7 +450,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
         <div className="drama-canvas-menu-section-title">
           {isMulti ? `已选 ${targetIds.length} 个节点` : `${nodeTypeLabel(node.type)}节点操作`}
         </div>
-        {!isMulti && !isRef && capabilities.canGenerate && (
+        {!isMulti && !isRef && !isNote && capabilities.canGenerate && (
           <button
             type="button"
             className={`drama-canvas-menu-item${isRunning ? ' is-danger' : ''}`}
@@ -463,7 +470,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
           >
             <span className="drama-canvas-menu-item-main">
               <InfoCircleOutlined />
-              <span>打开详情与历史</span>
+              <span>{isNote ? '打开便签详情' : '打开详情与历史'}</span>
             </span>
           </button>
         )}
@@ -471,13 +478,54 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
           <button
             type="button"
             className="drama-canvas-menu-item"
-            onClick={() => run(() => props.onPreviewImage(previewImgId, node.reference?.title || '节点图片'))}
+            onClick={() => run(() => props.onPreviewImage(previewImgId, node.reference?.title || '节点图片', node.id, isRef ? null : node.current_result_id))}
           >
             <span className="drama-canvas-menu-item-main">
               <EyeOutlined />
               <span>查看高清大图</span>
             </span>
           </button>
+        )}
+        {!isMulti && props.canComment && props.onOpenComments && (
+          <button
+            type="button"
+            className="drama-canvas-menu-item"
+            onClick={() => run(() => props.onOpenComments?.(node.id))}
+          >
+            <span className="drama-canvas-menu-item-main">
+              <CommentOutlined />
+              <span>审片批注</span>
+            </span>
+          </button>
+        )}
+        {!isMulti && props.canComment && node.type === 'video' && props.onOpenVideoReview && (
+          <button
+            type="button"
+            className="drama-canvas-menu-item"
+            disabled={isRef ? node.reference?.deleted || !node.reference?.media_object_id : !node.current_result?.media_object_id}
+            onClick={() => run(() => props.onOpenVideoReview?.(node.id))}
+          >
+            <span className="drama-canvas-menu-item-main">
+              <VideoCameraOutlined />
+              <span>帧级审片</span>
+            </span>
+          </button>
+        )}
+        {!isMulti && isNote && capabilities.canEdit && props.onNoteColorChange && (
+          <div className="drama-canvas-menu-colors" aria-label="便签底色">
+            {GROUP_COLOR_OPTIONS.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                title={`便签底色：${item.label}`}
+                aria-label={`便签底色：${item.label}`}
+                aria-pressed={(node.settings.color ?? 'amber') === item.key}
+                className={`drama-canvas-color-dot${(node.settings.color ?? 'amber') === item.key ? ' is-active' : ''}`}
+                style={{ background: palette.canvasNotes[item.key].dot }}
+                onClick={() => run(() => props.onNoteColorChange?.(node.id, item.key))}
+              />
+            ))}
+          </div>
         )}
         {!isMulti && capabilities.canGenerate && node.type === 'image' && !isRunning && previewImgId && (
           <>
@@ -634,7 +682,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
               >
                 <span className="drama-canvas-menu-item-main">
                   <SnippetsOutlined />
-                  <span>创建副本（含结果媒体）</span>
+                  <span>{isNote ? '创建便签副本' : '创建副本（含结果媒体）'}</span>
                 </span>
               </button>
             )}
@@ -731,7 +779,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
       {capabilities.canEdit && (
         <>
           <div className="drama-canvas-menu-section-title">在此处新建</div>
-          {(['text', 'script', 'image', 'audio', 'video'] as NodeType[]).map((t) => (
+          {(['text', 'script', 'image', 'audio', 'video', 'note'] as NodeType[]).map((t) => (
             <button
               key={t}
               type="button"

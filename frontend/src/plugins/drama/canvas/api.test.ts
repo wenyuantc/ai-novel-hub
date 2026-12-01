@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Task, User } from '../../../api/types'
 import { useAuthStore } from '../../../stores/auth'
 import { canvasApi } from './api'
-import type { CanvasVideoEraseRequest } from './types'
+import type { CanvasCommentCreateRequest, CanvasVideoEraseRequest } from './types'
 
 const actor: User = {
   id: 31, username: '作者', created_at: '2026-12-01T00:00:00Z', is_admin: false,
@@ -82,5 +82,77 @@ describe('字幕导出与视频擦除API契约', () => {
         subtitles: null, clips: null, audio_tracks: null, resolution: null, aspect_ratio: null,
       }],
     ])
+  })
+})
+
+
+describe('五个审片批注API与身份守卫', () => {
+  it('列表使用状态、类型和节点查询参数，并传递中止信号', async () => {
+    const listing = { items: [], unresolved_count: 2, total_count: 5 }
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(listing))
+    vi.stubGlobal('fetch', fetch)
+    const signal = new AbortController().signal
+    expect(await canvasApi.listComments(9, { status: 'unresolved', target_type: 'video', node_id: 'node-1' },
+      { signal, isCurrent: () => true })).toEqual(listing)
+    expect(fetch.mock.calls[0][0]).toBe('/api/v1/plugins/drama/canvases/9/comments?status=unresolved&target_type=video&node_id=node-1')
+    expect(fetch.mock.calls[0][1]).toMatchObject({ credentials: 'include', method: 'GET', signal })
+  })
+
+  it('创建、回复、解决和删除均使用正确路径、请求体和跨标签页身份头', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_url, options) =>
+      options?.method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json({ id: 17 }))
+    vi.stubGlobal('fetch', fetch)
+    const create: CanvasCommentCreateRequest = { target_type: 'video', node_id: 'video-1', result_id: 8,
+      timecode_ms: 2400, anchor_x: 0.25, anchor_y: 0.75, body: '慢一点\n保留停顿',
+      operation_id: '12345678-1234-4234-8234-123456789012' }
+    await canvasApi.createComment(9, create, () => true)
+    await canvasApi.createCommentReply(9, 17, { body: '已调整', operation_id: '23456789-1234-4234-8234-123456789012' })
+    await canvasApi.patchComment(9, 17, { resolved: true })
+    expect(await canvasApi.deleteComment(9, 17)).toBeUndefined()
+    expect(fetch.mock.calls.map(([url, options]) => [url, options?.method, options?.body ? JSON.parse(String(options.body)) : null])).toEqual([
+      ['/api/v1/plugins/drama/canvases/9/comments', 'POST', create],
+      ['/api/v1/plugins/drama/canvases/9/comments/17/replies', 'POST', {
+        body: '已调整', operation_id: '23456789-1234-4234-8234-123456789012',
+      }],
+      ['/api/v1/plugins/drama/canvases/9/comments/17', 'PATCH', { resolved: true }],
+      ['/api/v1/plugins/drama/canvases/9/comments/17', 'DELETE', null],
+    ])
+    for (const [, options] of fetch.mock.calls) {
+      expect(options).toMatchObject({ credentials: 'include', headers: {
+        'X-Editor-Actor-Id': String(actor.id), 'X-Editor-Actor-Created-At': actor.created_at,
+      } })
+    }
+  })
+
+  it('列表作用域或信号已失效时不出站，迟到响应不交付旧批注内容', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({ items: [] }))
+    vi.stubGlobal('fetch', fetch)
+    await expect(canvasApi.listComments(9, {}, { isCurrent: () => false })).rejects.toMatchObject({ name: 'AbortError' })
+    const abort = new AbortController()
+    abort.abort()
+    await expect(canvasApi.listComments(9, {}, { signal: abort.signal })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetch).not.toHaveBeenCalled()
+    let current = true
+    fetch.mockImplementation(async () => {
+      current = false
+      return Response.json({ items: [{ body: '旧账号私有批注' }], total_count: 1, unresolved_count: 1 })
+    })
+    await expect(canvasApi.listComments(9, {}, { isCurrent: () => current })).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('批注写入支持撤权/离页作用域守卫，保留409幂等冲突码', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
+      detail: '该操作标识已用于另一条批注', code: 'canvas_comment_operation_conflict',
+    }, { status: 409 }))
+    vi.stubGlobal('fetch', fetch)
+    const body: CanvasCommentCreateRequest = { target_type: 'canvas', anchor_x: 0, anchor_y: 0, body: '备注' }
+    await expect(canvasApi.createComment(9, body, () => false)).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(canvasApi.createCommentReply(9, 1, { body: '答复' }, () => false)).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(canvasApi.patchComment(9, 1, { resolved: true }, () => false)).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(canvasApi.deleteComment(9, 1, () => false)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetch).not.toHaveBeenCalled()
+    await expect(canvasApi.createComment(9, body)).rejects.toMatchObject({
+      status: 409, body: { code: 'canvas_comment_operation_conflict' },
+    })
   })
 })

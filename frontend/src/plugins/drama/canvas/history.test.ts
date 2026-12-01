@@ -206,3 +206,22 @@ describe('字幕编辑的撤销与重做', () => {
     expect(applyOpsLocally(undone, history.popRedo()!.redoOps).timeline).toEqual(after.timeline)
   })
 })
+
+
+describe('便签正文和底色撤销重做', () => {
+  it('800ms合并编辑可完整撤销并重做正文与语义底色，标题保持', () => {
+    const before = makeCanvas([makeNode('note', { type: 'note', text: '初稿', settings: { title: '导演笔记', color: 'amber' } })])
+    const history = new CanvasUndoRedoHistory(50, 800)
+    const first: CanvasOp[] = [{ op: 'update_node', id: 'note', text: '改镜头', settings: { title: '导演笔记', color: 'blue' } }]
+    history.record(before, first, { label: '编辑便签', mergeKey: 'note:note', now: 1000 })
+    const interim = applyOpsLocally(before, first)
+    const second: CanvasOp[] = [{ op: 'update_node', id: 'note', text: '改镜头\n补情绪', settings: { title: '导演笔记', color: 'rose' } }]
+    history.record(interim, second, { label: '编辑便签', mergeKey: 'note:note', now: 1500 })
+    const after = applyOpsLocally(interim, second)
+    const undone = applyOpsLocally(after, history.popUndo()!.undoOps)
+    expect(undone.nodes[0]).toMatchObject({ type: 'note', text: '初稿', settings: { title: '导演笔记', color: 'amber' } })
+    expect(history.canUndo).toBe(false)
+    const restored = applyOpsLocally(undone, history.popRedo()!.redoOps)
+    expect(restored.nodes[0]).toMatchObject({ text: '改镜头\n补情绪', settings: { title: '导演笔记', color: 'rose' } })
+  })
+})

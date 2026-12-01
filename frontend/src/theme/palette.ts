@@ -71,6 +71,28 @@ export interface CanvasGroupTone {
 
 export type CanvasGroupColorKey = 'default' | 'blue' | 'green' | 'amber' | 'purple' | 'rose'
 
+export type CanvasNoteColorKey = CanvasGroupColorKey
+
+export interface CanvasNoteTone {
+  bg: string
+  headerBg: string
+  border: string
+  text: string
+  muted: string
+  dot: string
+}
+
+export interface CanvasCommentPalette {
+  pinBg: string
+  pinText: string
+  pinBorder: string
+  pinResolvedBg: string
+  pinResolvedText: string
+  pinActiveHalo: string
+  timelineMarker: string
+  timelineMarkerResolved: string
+}
+
 export interface CanvasMiniMapNodeTone {
   fill: string
   header: string
@@ -91,6 +113,7 @@ export interface CanvasMiniMapPalette {
     video: CanvasMiniMapNodeTone
     script: CanvasMiniMapNodeTone
     audio: CanvasMiniMapNodeTone
+    note: CanvasMiniMapNodeTone
   }
 }
 
@@ -118,6 +141,8 @@ export interface ChartPalette {
   minimap: CanvasMiniMapPalette
   /** 短剧画布分组框 6 语义色 */
   canvasGroups: Record<CanvasGroupColorKey, CanvasGroupTone>
+  canvasNotes: Record<CanvasNoteColorKey, CanvasNoteTone>
+  canvasComments: CanvasCommentPalette
 }
 
 const LIGHT: ChartPalette = {
@@ -147,7 +172,21 @@ const LIGHT: ChartPalette = {
       video: { fill: '#fcf9f2', header: '#b5803d', body: '#efe3cf', stroke: '#d8c4a4' },
       script: { fill: '#f9f6fc', header: '#7c5ca8', body: '#e8dff3', stroke: '#c8b8df' },
       audio: { fill: '#f4fafb', header: '#357f8c', body: '#d8ecef', stroke: '#add0d6' },
+      note: { fill: '#fff6dc', header: '#a16d14', body: '#f8e9bd', stroke: '#c9aa58' },
     },
+  },
+  canvasNotes: {
+    default: { bg: '#fffef9', headerBg: '#f4f2e7', border: '#b5b9ad', text: '#283b33', muted: '#59645a', dot: '#647067' },
+    blue: { bg: '#eef5ff', headerBg: '#dfecfd', border: '#7d9fc9', text: '#203b5c', muted: '#46617e', dot: '#3567a5' },
+    green: { bg: '#eff7ee', headerBg: '#e1eedc', border: '#80a577', text: '#274326', muted: '#486746', dot: '#3e7544' },
+    amber: { bg: '#fff6dc', headerBg: '#f8e9bd', border: '#c9aa58', text: '#574313', muted: '#725c28', dot: '#a16d14' },
+    purple: { bg: '#f7f0fc', headerBg: '#ecdff7', border: '#a78abd', text: '#493258', muted: '#695077', dot: '#795094' },
+    rose: { bg: '#fff0f0', headerBg: '#f8dddd', border: '#c18b8d', text: '#5d3236', muted: '#7b5055', dot: '#a25259' },
+  },
+  canvasComments: {
+    pinBg: '#285548', pinText: '#fffef9', pinBorder: '#f7f6f0',
+    pinResolvedBg: '#e2e8df', pinResolvedText: '#3c5846', pinActiveHalo: 'rgba(40, 85, 72, 0.24)',
+    timelineMarker: '#285548', timelineMarkerResolved: '#8a9e8d',
   },
   canvasGroups: {
     default: { border: '#aeb8ae', bg: 'rgba(238, 238, 229, 0.42)', headerBg: 'rgba(228, 231, 221, 0.85)', dot: '#647067' },
@@ -186,7 +225,21 @@ const DARK: ChartPalette = {
       video: { fill: '#363026', header: '#c99a5b', body: '#4a4132', stroke: '#6e5e44' },
       script: { fill: '#30293a', header: '#a282cf', body: '#413751', stroke: '#63537a' },
       audio: { fill: '#243538', header: '#5ea7b3', body: '#324a4f', stroke: '#4c7178' },
+      note: { fill: '#433a22', header: '#e6be73', body: '#51452a', stroke: '#a38b54' },
     },
+  },
+  canvasNotes: {
+    default: { bg: '#30382e', headerBg: '#3d4739', border: '#737f69', text: '#eff3e5', muted: '#c1cbb7', dot: '#b2bdb0' },
+    blue: { bg: '#253549', headerBg: '#30445c', border: '#6588b2', text: '#e3efff', muted: '#b7cee9', dot: '#8db6e6' },
+    green: { bg: '#283b2b', headerBg: '#344c35', border: '#709a71', text: '#e6f4df', muted: '#bed6b4', dot: '#a0c98c' },
+    amber: { bg: '#433a22', headerBg: '#51452a', border: '#a38b54', text: '#fff1c8', muted: '#dfce9c', dot: '#e6be73' },
+    purple: { bg: '#392d45', headerBg: '#473856', border: '#8c75a2', text: '#f3e7ff', muted: '#d3bde5', dot: '#c9a6e6' },
+    rose: { bg: '#442d32', headerBg: '#53373d', border: '#a5747d', text: '#ffe7e9', muted: '#e4bac1', dot: '#e99ca8' },
+  },
+  canvasComments: {
+    pinBg: '#a9c6af', pinText: '#1f3028', pinBorder: '#202823',
+    pinResolvedBg: '#3d4a40', pinResolvedText: '#c7d6c5', pinActiveHalo: 'rgba(169, 198, 175, 0.28)',
+    timelineMarker: '#a9c6af', timelineMarkerResolved: '#748a79',
   },
   canvasGroups: {
     default: { border: '#667567', bg: 'rgba(48, 59, 51, 0.42)', headerBg: 'rgba(62, 76, 64, 0.82)', dot: '#b2bdb0' },
