@@ -146,8 +146,28 @@ async def _clear_default(db: AsyncSession, user_id: int, model_type: str, except
     await db.execute(stmt.values(is_default=False))
 
 
+async def _resolve_create_api_key(
+    db: AsyncSession, cipher: SecretCipher, user_id: int, data: AIConfigCreate
+) -> str:
+    """解析新建配置密钥：填写新值优先采用，否则按需复用本人源配置已保存密钥。"""
+    provided_key = data.api_key.strip()
+    if data.source_config_id is None:
+        return provided_key
+    source = await get_config(db, user_id, data.source_config_id)
+    if provided_key:
+        return provided_key
+    try:
+        inherited_key = cipher.decrypt(source.api_key_enc).strip()
+    except ValueError as exc:
+        raise BadRequestError("源配置 API Key 解密失败，请重新填写 API Key") from exc
+    if not inherited_key and data.provider != "openai_compat":
+        raise BadRequestError("请输入 API Key")
+    return inherited_key
+
+
 async def create_config(db: AsyncSession, cipher: SecretCipher, user_id: int, data: AIConfigCreate) -> AIConfig:
     await _lock_authenticated_config_writer(db, user_id)
+    api_key = await _resolve_create_api_key(db, cipher, user_id, data)
     has_any = await db.scalar(
         select(AIConfig.id).where(AIConfig.user_id == user_id, AIConfig.model_type == data.model_type).limit(1)
     )
@@ -159,7 +179,7 @@ async def create_config(db: AsyncSession, cipher: SecretCipher, user_id: int, da
         name=data.name.strip(),
         provider=data.provider,
         base_url=_clean_base_url(data.base_url),
-        api_key_enc=cipher.encrypt(data.api_key.strip()),
+        api_key_enc=cipher.encrypt(api_key),
         model=data.model.strip(),
         model_type=data.model_type,
         is_default=is_default,

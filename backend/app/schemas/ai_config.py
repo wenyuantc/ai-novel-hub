@@ -66,6 +66,8 @@ class AIConfigCreate(BaseModel):
     base_url: str | None = Field(default=None, max_length=500)
     # openai_compat 指向本地 LLM（Ollama 等）时可为空
     api_key: str = Field(default="", max_length=1000)
+    # 复制创建时可选提供本人源配置 ID；当 api_key 留空时在服务端复用其加密密钥
+    source_config_id: int | None = Field(default=None, gt=0)
     model: str = Field(min_length=1, max_length=200)
     model_type: ModelType = "text"
     is_default: bool = False
