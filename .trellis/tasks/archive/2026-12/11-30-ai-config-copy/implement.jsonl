@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/directory-structure.md", "reason": "后端路由/Schema/Service 分层与 AIConfigOut 脱敏构建约定"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "后端 AppError 错误处理与解密降级契约"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "密钥加密掩码规则、SSRF 防护与 README 同步门禁"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "前端 AntD 表单、Modal 与可访问性规范"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "前端类型镜像与 PATCH/Create 语义"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端质量门禁、测试模式与 README 同步要求"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "前后端跨层契约核对清单"}
