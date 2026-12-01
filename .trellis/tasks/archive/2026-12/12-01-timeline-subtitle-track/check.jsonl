@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/backend/drama.md", "reason": "核验短剧画布接口、权限、节点忙碌保护与备份契约"}
+{"file": ".trellis/spec/backend/media-storage.md", "reason": "核验 FFmpeg 参数安全、协议白名单、临时目录清理与媒体生命周期"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "核验单书备份注册表反射规则与时间戳无损往返"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "核验后端质量门禁、SSRF 与安全规范"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核验前端质量门禁、noHardcodedColors 守卫与构建产物分包"}
+{"file": ".trellis/tasks/12-01-timeline-subtitle-track/research/codebase-survey.md", "reason": "核验调研中识别的全部关键边界与风险点"}
