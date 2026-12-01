@@ -34,7 +34,6 @@ import {
 import { errorMessage } from '../api/client'
 import type {
   AIConfig,
-  AIConfigCreate,
   AIConfigTestResult,
   ModelInfo,
   ModelType,
@@ -45,20 +44,23 @@ import { useAIConfigStore } from '../stores/aiConfigs'
 import VideoProbeModal from '../components/media/VideoProbeModal'
 import UsagePriceModal from '../components/aiUsage/UsagePriceModal'
 import { useAiUsageSession } from '../components/aiUsage/useAiUsageRequest'
+import {
+  AI_CONFIG_DECRYPT_FAILED_MASK,
+  AI_CONFIG_NAME_MAX,
+  type AIConfigFormValues,
+  type AIConfigModalMode,
+  apiKeyHint,
+  apiKeyPlaceholder,
+  buildConfigBaseBody,
+  buildCreateConfigPayload,
+  copyFormValues,
+  defaultCreateFormValues,
+  editFormValues,
+  isApiKeyRequired,
+  modalKeyConfigId,
+  modalTitle,
+} from '../utils/aiConfigs'
 import { formatTime } from '../utils/time'
-
-interface FormValues {
-  name: string
-  provider: ProviderName
-  base_url?: string
-  api_key?: string
-  model: string
-  model_type: ModelType
-  is_default: boolean
-  thinking_level: ThinkingLevel
-  context_window_k?: number | null
-  max_output_k?: number | null
-}
 
 const THINKING_OPTIONS = (Object.keys(THINKING_LABELS) as ThinkingLevel[]).map((v) => ({
   value: v,
@@ -112,8 +114,10 @@ const MODEL_TYPE_COLORS: Record<ModelType, string> = {
 export default function AIConfigPage() {
   const { message } = App.useApp()
   const { configs, loading, load } = useAIConfigStore()
-  const [editing, setEditing] = useState<AIConfig | null>(null)
-  const [modalOpen, setModalOpen] = useState(false)
+  const [modalState, setModalState] = useState<AIConfigModalMode | null>(null)
+  const modalOpen = modalState !== null
+  const editing = modalState?.mode === 'edit' ? modalState.config : null
+  const copySource = modalState?.mode === 'copy' ? modalState.source : null
   const [saving, setSaving] = useState(false)
   const usageSession = useAiUsageSession()
   const [priceTarget, setPriceTarget] = useState<{ identity: string; config: AIConfig } | null>(null)
@@ -126,7 +130,7 @@ export default function AIConfigPage() {
     : undefined
   const [testing, setTesting] = useState<number | null>(null)
   const [testResults, setTestResults] = useState<Record<number, AIConfigTestResult>>({})
-  const [form] = Form.useForm<FormValues>()
+  const [form] = Form.useForm<AIConfigFormValues>()
   const provider = Form.useWatch('provider', form)
   const modelType = Form.useWatch('model_type', form) ?? 'text'
   const [models, setModels] = useState<ModelInfo[]>([])
@@ -139,69 +143,39 @@ export default function AIConfigPage() {
   const refresh = () => load(true)
 
   const openCreate = () => {
-    setEditing(null)
-    form.setFieldsValue({
-      name: '',
-      provider: 'openai_compat',
-      base_url: '',
-      api_key: '',
-      model: '',
-      model_type: 'text',
-      is_default: !configs.some((c) => c.model_type === 'text'),
-      thinking_level: 'off',
-      context_window_k: null,
-      max_output_k: null,
-    })
+    form.setFieldsValue(defaultCreateFormValues(configs))
     setModels([])
-    setModalOpen(true)
+    setModalState({ mode: 'create' })
   }
 
-  const openEdit = (c: AIConfig) => {
-    setEditing(c)
-    form.setFieldsValue({
-      name: c.name,
-      provider: c.provider,
-      base_url: c.base_url ?? '',
-      api_key: '',
-      model: c.model,
-      model_type: c.model_type,
-      is_default: c.is_default,
-      thinking_level: c.thinking_level,
-      context_window_k: c.context_window_k,
-      max_output_k: c.max_output_k,
-    })
+  const openEdit = (config: AIConfig) => {
+    form.setFieldsValue(editFormValues(config))
     setModels([])
-    setModalOpen(true)
+    setModalState({ mode: 'edit', config })
+  }
+
+  const openCopy = (source: AIConfig) => {
+    form.setFieldsValue(copyFormValues(source))
+    setModels([])
+    setModalState({ mode: 'copy', source })
   }
 
   const handleSave = async () => {
+    if (saving || !modalState) return
     const v = await form.validateFields()
-    const isText = v.model_type === 'text'
-    const body: AIConfigCreate = {
-      name: v.name.trim(),
-      provider: v.provider,
-      base_url: v.base_url?.trim() ? v.base_url.trim() : null,
-      model: v.model.trim(),
-      model_type: v.model_type,
-      is_default: v.is_default,
-      // 图片 / 向量模型不使用思考与上下文参数，统一清空
-      thinking_level: isText ? v.thinking_level : 'off',
-      // null = 清空恢复默认
-      context_window_k: isText ? (v.context_window_k ?? null) : null,
-      max_output_k: isText ? (v.max_output_k ?? null) : null,
-    }
     const key = v.api_key?.trim() ?? ''
     setSaving(true)
     try {
-      if (editing) {
+      if (modalState.mode === 'edit') {
+        const base = buildConfigBaseBody(v)
         // 编辑时 Key 留空表示不修改
-        await aiConfigApi.update(editing.id, key ? { ...body, api_key: key } : body)
+        await aiConfigApi.update(modalState.config.id, key ? { ...base, api_key: key } : base)
         message.success('已保存')
       } else {
-        await aiConfigApi.create({ ...body, api_key: key })
-        message.success('已添加')
+        await aiConfigApi.create(buildCreateConfigPayload(v, copySource))
+        message.success(copySource ? '已复制并创建' : '已添加')
       }
-      setModalOpen(false)
+      setModalState(null)
       await refresh()
     } catch (err) {
       message.error(errorMessage(err))
@@ -220,8 +194,8 @@ export default function AIConfigPage() {
         provider: v.provider,
         base_url: v.base_url?.trim() ? v.base_url.trim() : null,
         api_key: key || null,
-        // 编辑时 Key 留空则使用已保存的 Key
-        config_id: editing?.id ?? null,
+        // 编辑或复制（源配置含有效 Key）时，Key 留空则由后端回退读取已保存的 Key
+        config_id: modalKeyConfigId(modalState),
       })
       setModels(list)
       if (list.length) message.success(`已获取 ${list.length} 个模型`)
@@ -381,13 +355,16 @@ export default function AIConfigPage() {
               title: '操作',
               key: 'actions',
               fixed: 'right',
-              width: 200,
+              width: 240,
               render: (_, r) => (
                 <Space size={0} wrap>
                   {r.model_type !== 'video' && <Button type="link" size="small" loading={testing === r.id}
                     onClick={() => void handleTest(r)}>测试</Button>}
                   <Button type="link" size="small" onClick={() => openEdit(r)}>
                     编辑
+                  </Button>
+                  <Button type="link" size="small" onClick={() => openCopy(r)}>
+                    复制
                   </Button>
                   {usageSession && r.model_type !== 'audio' && (
                     <Button type="link" size="small" onClick={() => setPriceTarget({ identity: usageSession.key, config: r })}>
@@ -427,18 +404,30 @@ export default function AIConfigPage() {
         session={usageSession} onClose={() => setPriceTarget(null)} />}
 
       <Modal
-        title={editing ? '编辑配置' : '新增配置'}
+        title={modalTitle(modalState)}
         open={modalOpen}
         onOk={() => void handleSave()}
-        onCancel={() => setModalOpen(false)}
+        onCancel={() => { if (!saving) setModalState(null) }}
         confirmLoading={saving}
-        okText="保存"
+        okText={editing ? '保存' : '创建'}
         cancelText="取消"
+        maskClosable={!saving}
+        closable={!saving}
+        keyboard={!saving}
+        cancelButtonProps={{ disabled: saving }}
         forceRender
       >
-        <Form form={form} layout="vertical">
+        {copySource && (
+          <Alert
+            type="info"
+            showIcon
+            message={`正在基于「${copySource.name}」复制创建新配置，可修改任意参数后创建`}
+            style={{ marginBottom: 16 }}
+          />
+        )}
+        <Form form={form} layout="vertical" disabled={saving}>
           <Form.Item name="name" label="名称" rules={[{ required: true, whitespace: true, message: '请输入名称' }]}>
-            <Input placeholder="例如：DeepSeek 主力" maxLength={100} />
+            <Input placeholder="例如：DeepSeek 主力" maxLength={AI_CONFIG_NAME_MAX} />
           </Form.Item>
           <Form.Item
             name="model_type"
@@ -489,22 +478,19 @@ export default function AIConfigPage() {
           <Form.Item
             name="api_key"
             label="API Key"
-            extra={
-              editing
-                ? `当前：${editing.api_key_masked || '（未设置）'}；留空表示不修改`
-                : provider === 'openai_compat' && modelType !== 'video'
-                  ? '本地 LLM（如 Ollama）可留空'
-                  : undefined
-            }
+            dependencies={['provider']}
+            extra={apiKeyHint(modalState, provider, modelType)}
             rules={[
               {
-                required: !editing && provider !== 'openai_compat',
+                required: isApiKeyRequired(modalState, provider),
                 whitespace: true,
-                message: '请输入 API Key',
+                message: copySource?.api_key_masked === AI_CONFIG_DECRYPT_FAILED_MASK
+                  ? '原配置 Key 无法解密，请重新输入 API Key'
+                  : '请输入 API Key',
               },
             ]}
           >
-            <Input.Password placeholder={editing ? '留空不修改' : 'sk-...'} autoComplete="new-password" />
+            <Input.Password placeholder={apiKeyPlaceholder(modalState)} autoComplete="new-password" />
           </Form.Item>
           <Form.Item
             label="模型"

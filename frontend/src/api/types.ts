@@ -368,6 +368,8 @@ export interface AIConfigCreate {
   provider: ProviderName
   base_url?: string | null
   api_key?: string
+  /** 复制创建时传入本人源配置 ID；当 api_key 留空时在服务端复用其加密密钥 */
+  source_config_id?: number | null
   model: string
   model_type?: ModelType
   is_default?: boolean
@@ -376,7 +378,7 @@ export interface AIConfigCreate {
   max_output_k?: number | null
 }
 
-export type AIConfigUpdate = Partial<AIConfigCreate>
+export type AIConfigUpdate = Partial<Omit<AIConfigCreate, 'source_config_id'>>
 
 export interface ModelListRequest {
   provider: ProviderName
