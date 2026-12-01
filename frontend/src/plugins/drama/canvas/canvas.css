@@ -1833,3 +1833,296 @@
     display: none;
   }
 }
+
+/* 字幕轨的时间坐标、编辑和成片预览 */
+.drama-canvas-timeline-dock {
+  max-height: min(62vh, 560px);
+  overflow: hidden;
+  background: var(--color-surface);
+}
+
+.drama-canvas-timeline-tracks {
+  max-height: 172px;
+  flex-shrink: 0;
+}
+
+.drama-canvas-subtitle-section {
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.drama-canvas-subtitle-toolbar,
+.drama-canvas-subtitle-track-help {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.drama-canvas-subtitle-track-help {
+  font-size: 11px;
+}
+
+.drama-canvas-subtitle-track-help .ant-select {
+  min-width: 110px;
+}
+
+.drama-canvas-subtitle-scroll {
+  overflow: auto;
+  max-height: 220px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-panel);
+}
+
+.drama-canvas-subtitle-axis {
+  position: relative;
+  min-height: 76px;
+}
+
+.drama-canvas-subtitle-tick {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  border-left: 1px solid var(--color-border);
+  padding: 2px 4px;
+  font-size: 10px;
+  color: var(--color-muted);
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-canvas-subtitle-bar {
+  position: absolute;
+  height: 40px;
+  display: flex;
+  border: 1px solid var(--color-primary);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--color-primary) 15%, var(--color-surface));
+  color: var(--color-surface-foreground);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+
+.drama-canvas-subtitle-body,
+.drama-canvas-subtitle-handle {
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  color: inherit;
+  cursor: grab;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.drama-canvas-subtitle-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  text-align: left;
+  justify-content: center;
+}
+
+.drama-canvas-subtitle-body span,
+.drama-canvas-subtitle-body small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drama-canvas-subtitle-body span {
+  font-size: 12px;
+}
+
+.drama-canvas-subtitle-body small {
+  font-size: 10px;
+  opacity: 0.8;
+}
+
+.drama-canvas-subtitle-handle {
+  width: 14px;
+  flex-shrink: 0;
+  cursor: ew-resize;
+  font-size: 18px;
+  touch-action: none;
+}
+
+.drama-canvas-subtitle-bar.is-dragging .drama-canvas-subtitle-body {
+  cursor: grabbing;
+}
+
+.drama-canvas-subtitle-body:disabled,
+.drama-canvas-subtitle-handle:disabled {
+  cursor: default;
+}
+
+.drama-canvas-subtitle-body:focus-visible,
+.drama-canvas-subtitle-handle:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.drama-canvas-subtitle-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.drama-canvas-subtitle-list {
+  max-height: 132px;
+  overflow: auto;
+  margin-top: 6px;
+}
+
+.drama-canvas-subtitle-list-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  border-bottom: 1px solid var(--color-border);
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+.drama-canvas-subtitle-time {
+  flex-shrink: 0;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.drama-canvas-subtitle-excerpt {
+  flex: 1;
+  min-width: 40px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.drama-canvas-subtitle-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drama-canvas-subtitle-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.drama-canvas-subtitle-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.drama-canvas-subtitle-form-grid .ant-input-number,
+.drama-canvas-subtitle-form-grid .ant-select {
+  width: 100%;
+}
+
+.drama-canvas-subtitle-form label.drama-canvas-subtitle-apply-style {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.drama-canvas-timeline-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.drama-canvas-timeline-preview-frame {
+  position: relative;
+  align-self: center;
+  overflow: hidden;
+  border-radius: 8px;
+}
+
+.drama-canvas-timeline-preview-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.drama-canvas-timeline-preview-captions {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.drama-canvas-timeline-preview-subtitle {
+  position: absolute;
+  width: max-content;
+  max-width: 92%;
+  text-align: center;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
+
+.drama-canvas-timeline-preview-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.drama-canvas-timeline-preview-controls .ant-slider {
+  flex: 1;
+  min-width: 120px;
+  margin-inline: 6px;
+}
+
+.drama-canvas-timeline-preview-transcript {
+  max-height: 100px;
+  overflow: auto;
+  white-space: pre-line;
+  font-size: 12px;
+  padding: 6px;
+  border-radius: var(--radius-control);
+  background: var(--color-panel);
+}
+
+@media (max-width: 600px) {
+  .drama-canvas-timeline-dock {
+    max-height: 65vh;
+  }
+
+  .drama-canvas-timeline-track-label {
+    width: 72px;
+    flex-wrap: wrap;
+    align-content: center;
+  }
+
+  .drama-canvas-subtitle-list-item {
+    flex-wrap: wrap;
+  }
+
+  .drama-canvas-subtitle-excerpt {
+    flex-basis: 55%;
+  }
+
+  .drama-canvas-subtitle-form-grid {
+    gap: 10px;
+  }
+}
+
+@media (pointer: coarse) {
+  .drama-canvas-subtitle-handle {
+    width: 22px;
+  }
+}

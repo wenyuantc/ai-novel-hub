@@ -60,6 +60,7 @@ export interface CanvasNodeActions {
   onOpenEpisodeWriteback: (nodeId: string) => void
   onOpenImageStudio: (nodeId: string, mediaObjectId: string) => void
   onOpenDirectorRig: (nodeId: string) => void
+  onOpenVideoErase: (nodeId: string) => void
   onRunNode: (nodeId: string) => void
   onCancelNode: (nodeId: string) => void
   onOpenInspector: (nodeId: string) => void
@@ -107,6 +108,7 @@ export const CanvasNodeActionContext = createContext<CanvasNodeActions>({
   onOpenEpisodeWriteback: noop,
   onOpenImageStudio: noop,
   onOpenDirectorRig: noop,
+  onOpenVideoErase: noop,
   onRunNode: noop,
   onCancelNode: noop,
   onOpenInspector: noop,

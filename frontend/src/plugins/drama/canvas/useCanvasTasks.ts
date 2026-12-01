@@ -12,8 +12,12 @@ import { useProjectStore } from '../../../stores/project'
 import { useTasksStore } from '../../../stores/tasks'
 import {
   applyTaskEventToNodeState,
+  applyTaskEventToNodeStates,
+  bindTaskToNodeStates,
+  clearTaskNodeStates,
+  canFollowCanvasTask,
   isCurrentCanvasTask,
-  matchTaskToNodeId,
+  matchTaskToNodeIds,
   type NodeTaskState,
 } from './taskState'
 import type { CanvasNode } from './types'
@@ -26,6 +30,8 @@ export interface UnmappedCanvasTask {
 
 interface TrackedStream {
   nodeId: string | null
+  nodeIds: string[]
+  identity: Pick<Task, 'id' | 'task_key'>
   controller: AbortController
   projectScope: ReturnType<typeof captureProjectFailureForRequest> | null
 }
@@ -85,22 +91,18 @@ export function useCanvasTasks({
   useEffect(() => {
     const controllers = controllersRef.current
     const unsubProject = useProjectStore.subscribe(() => {
-      const revokedNodes: string[] = []
+      const revokedTasks: Array<Pick<Task, 'id' | 'task_key'>> = []
       const revokedKeys: string[] = []
       for (const [key, entry] of controllers.entries()) {
         if (entry.projectScope && !entry.projectScope.isCurrent()) {
           entry.controller.abort()
           controllers.delete(key)
           revokedKeys.push(key)
-          if (entry.nodeId) revokedNodes.push(entry.nodeId)
+          revokedTasks.push(entry.identity)
         }
       }
-      if (revokedNodes.length > 0) {
-        setByNode((prev) => {
-          const next = { ...prev }
-          for (const nid of revokedNodes) delete next[nid]
-          return next
-        })
+      if (revokedTasks.length > 0) {
+        setByNode((prev) => revokedTasks.reduce((states, task) => clearTaskNodeStates(states, task), prev))
       }
       if (revokedKeys.length > 0) {
         const set = new Set(revokedKeys)
@@ -121,6 +123,7 @@ export function useCanvasTasks({
     async (
       initial: Task,
       mappedNodeId: string | null,
+      aliases: readonly string[] = [],
     ): Promise<'done' | 'failed' | 'cancelled' | 'interrupted' | 'detached'> => {
       if (!hasTaskIdentity(initial)) return 'detached'
       const key = taskInstanceKey(initial)
@@ -134,21 +137,18 @@ export function useCanvasTasks({
         typeof projectId === 'number' && Number.isSafeInteger(projectId) && projectId > 0
           ? captureProjectFailureForRequest(`/projects/${projectId}/tasks`)
           : null
-      controllersRef.current.set(key, { nodeId: mappedNodeId, controller, projectScope: projectFailure })
+      const nodeIds = [...new Set([...(mappedNodeId ? [mappedNodeId] : []), ...aliases])]
+      controllersRef.current.set(key, {
+        nodeId: mappedNodeId, nodeIds, identity, controller, projectScope: projectFailure,
+      })
 
       const isCurrent = () =>
         gen === generationRef.current &&
         controllersRef.current.get(key)?.controller === controller &&
         (!projectFailure || projectFailure.isCurrent())
 
-      if (mappedNodeId) {
-        setByNode((prev) => ({
-          ...prev,
-          [mappedNodeId]: applyTaskEventToNodeState(prev[mappedNodeId], mappedNodeId, {
-            type: 'start',
-            task: initial,
-          })!,
-        }))
+      if (nodeIds.length > 0) {
+        setByNode((prev) => bindTaskToNodeStates(prev, initial, nodeIds))
       } else {
         setUnmappedTasks((prev) => [
           ...prev.filter((item) => item.key !== key),
@@ -157,13 +157,9 @@ export function useCanvasTasks({
       }
 
       const updateNode = (event: Parameters<typeof applyTaskEventToNodeState>[2]) => {
-        const currentNodeId = controllersRef.current.get(key)?.nodeId
-        if (!currentNodeId) return
-        setByNode((prev) => {
-          const updated = applyTaskEventToNodeState(prev[currentNodeId], currentNodeId, event)
-          if (!updated) return prev
-          return { ...prev, [currentNodeId]: updated }
-        })
+        const aliases = controllersRef.current.get(key)?.nodeIds ?? []
+        if (aliases.length === 0) return
+        setByNode((prev) => applyTaskEventToNodeStates(prev, identity, aliases, event))
       }
 
       const updateUnmapped = (updater: (item: UnmappedCanvasTask) => UnmappedCanvasTask) => {
@@ -217,14 +213,7 @@ export function useCanvasTasks({
             },
             onProjectAccessDenied: () => {
               if (!isCurrent()) return
-              const nid = controllersRef.current.get(key)?.nodeId
-              if (nid) {
-                setByNode((prev) => {
-                  const next = { ...prev }
-                  delete next[nid]
-                  return next
-                })
-              }
+              setByNode((prev) => clearTaskNodeStates(prev, identity))
               setUnmappedTasks((prev) => prev.filter((item) => item.key !== key))
             },
           },
@@ -248,16 +237,8 @@ export function useCanvasTasks({
         return 'failed'
       } finally {
         if (gen === generationRef.current && controllersRef.current.get(key)?.controller === controller) {
-          const nid = controllersRef.current.get(key)?.nodeId
           controllersRef.current.delete(key)
-          if (nid) {
-            setByNode((prev) => {
-              if (prev[nid]?.task.id !== initial.id) return prev
-              const next = { ...prev }
-              delete next[nid]
-              return next
-            })
-          }
+          setByNode((prev) => clearTaskNodeStates(prev, identity))
           setUnmappedTasks((prev) => prev.filter((item) => item.key !== key))
         }
       }
@@ -275,22 +256,24 @@ export function useCanvasTasks({
         if (gen !== generationRef.current || !canEditRef.current()) return
         const matching = tasks.filter((task) => isCurrentCanvasTask(task, sid, cid))
         for (const task of matching) {
-          if (!canUseAIRef.current()) continue
-          const nid = matchTaskToNodeId(task.id, nodes)
+          if (!canFollowCanvasTask(task, { canEdit: canEditRef.current(), canUseAI: canUseAIRef.current() })) continue
+          const nodeIds = matchTaskToNodeIds(task, nodes)
+          const nid = nodeIds[0] ?? null
           const key = taskInstanceKey(task)
           const tracked = controllersRef.current.get(key)
           if (tracked) {
-            if (!tracked.nodeId && nid) {
+            if (nid) {
               tracked.nodeId = nid
-              setUnmappedTasks((prev) => prev.filter((item) => item.key !== key))
-              setByNode((prev) => ({
-                ...prev,
-                [nid]: { nodeId: nid, task, streamText: '', reconnecting: false },
-              }))
+              const aliases = [...new Set([...tracked.nodeIds, ...nodeIds])]
+              if (aliases.length !== tracked.nodeIds.length || aliases.some((id, index) => id !== tracked.nodeIds[index])) {
+                tracked.nodeIds = aliases
+                setUnmappedTasks((prev) => prev.filter((item) => item.key !== key))
+                setByNode((prev) => bindTaskToNodeStates(prev, task, aliases))
+              }
             }
             continue
           }
-          void followTask(task, nid)
+          void followTask(task, nid, nodeIds)
         }
       } catch (err) {
         if (gen === generationRef.current && canEditRef.current()) {
@@ -306,8 +289,10 @@ export function useCanvasTasks({
       nodeId: string,
       submit: () => Promise<Task>,
       waitForCompletion = false,
+      options: { requiresAI?: boolean } = {},
     ): Promise<'done' | 'failed' | 'cancelled' | 'interrupted' | 'detached'> => {
-      if (!canEditRef.current() || !canUseAIRef.current()) return 'detached'
+      const requiresAI = options.requiresAI ?? true
+      if (!canEditRef.current() || (requiresAI && !canUseAIRef.current())) return 'detached'
       if (submittingRef.current.has(nodeId)) return 'detached'
       const gen = generationRef.current
       const nextSub = new Set(submittingRef.current)
@@ -318,7 +303,9 @@ export function useCanvasTasks({
       let followPromise: Promise<'done' | 'failed' | 'cancelled' | 'interrupted' | 'detached'>
       try {
         const task = await submit()
-        if (gen !== generationRef.current || !canEditRef.current()) return 'detached'
+        if (gen !== generationRef.current || !canEditRef.current() || (requiresAI && !canUseAIRef.current())) {
+          return 'detached'
+        }
         useTasksStore.getState().track(task)
         followPromise = followTask(task, nodeId)
         refreshRef.current()

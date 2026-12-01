@@ -226,3 +226,26 @@ export const READER_TONES: Record<ReaderTone, { bg: string; text: string; second
 
 /** 书封文字色（底色按它压暗到对比度 ≥ 4.5） */
 export const COVER_TEXT = { onDark: '#ffffff' } as const
+
+
+/** 成片字幕使用固定素材颜色，与界面的明暗主题无关。 */
+export const SUBTITLE_STYLE_DEFAULTS = {
+  font_size: 24,
+  color: '#FFFFFF',
+  outline_color: '#000000',
+  position: 'bottom' as const,
+  margin_v: 36,
+  bg_opacity: 0,
+}
+
+export const SUBTITLE_COLOR_PRESETS = [
+  { label: '白色', value: '#FFFFFF' },
+  { label: '黑色', value: '#000000' },
+  { label: '黄色', value: '#FFE066' },
+  { label: '浅蓝', value: '#9ED8FF' },
+  { label: '浅绿', value: '#AEEDB1' },
+  { label: '粉色', value: '#FFC1DA' },
+]
+
+/** 二值擦除蒙版：白色擦除，黑色保留。 */
+export const VIDEO_ERASE_MASK_COLORS = { erase: '#FFFFFF', keep: '#000000' } as const

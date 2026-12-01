@@ -30,7 +30,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd'
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { errorMessage } from '../../../api/client'
 import { usePublishAgentContext } from '../../../hooks/useAgentPageContext'
@@ -83,6 +83,7 @@ import type {
   CanvasNodeSettings,
   CanvasOp,
   CanvasViewport,
+  CanvasVideoEraseRequest,
   CanvasWorkflowGraph,
   EdgeRole,
   GroupColor,
@@ -92,6 +93,8 @@ import type {
 import { useCanvasTasks } from './useCanvasTasks'
 import { BUILTIN_WORKFLOW_PRESETS } from './workflowPresets'
 import './canvas.css'
+
+const CanvasVideoEraseModal = lazy(() => import('./CanvasVideoEraseModal'))
 
 const SAVE_STATUS_META: Record<
   CanvasControllerSnapshot['saveStatus'],
@@ -182,6 +185,7 @@ function CanvasWorkspace({
   const [previewTarget, setPreviewTarget] = useState<{ objectId: string; title: string } | null>(null)
   const [imageStudioTarget, setImageStudioTarget] = useState<{ nodeId: string; mediaObjectId: string } | null>(null)
   const [directorRigNodeId, setDirectorRigNodeId] = useState<string | null>(null)
+  const [videoEraseNodeId, setVideoEraseNodeId] = useState<string | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [saveWfDraft, setSaveWfDraft] = useState<{
     graph: CanvasWorkflowGraph
@@ -1418,6 +1422,7 @@ function CanvasWorkspace({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (isEditableElement(event.target)) return
+      if (event.target instanceof Element && event.target.closest('.ant-modal-wrap, .ant-modal-content')) return
       if (
         renameOpen ||
         shortcutsOpen ||
@@ -1425,7 +1430,8 @@ function CanvasWorkspace({
         Boolean(promoteTarget) ||
         Boolean(previewTarget) ||
         Boolean(imageStudioTarget) ||
-        Boolean(directorRigNodeId)
+        Boolean(directorRigNodeId) ||
+        Boolean(videoEraseNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === videoEraseNodeId))
       ) {
         return
       }
@@ -1542,6 +1548,7 @@ function CanvasWorkspace({
     previewTarget,
     imageStudioTarget,
     directorRigNodeId,
+    videoEraseNodeId,
     selectedNodeIds,
     clipboard,
     controller,
@@ -1598,6 +1605,46 @@ function CanvasWorkspace({
     [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, controller, aiConfigs, cid, refreshFromServer, message],
   )
 
+  const handleOpenVideoErase = useCallback((nodeId: string) => {
+    if (!canEditNow() || getRunningNodeIdSet().has(nodeId)) return
+    const node = controller.getSnapshot().localCanvas.nodes.find((candidate) => candidate.id === nodeId)
+    const media = node?.ref_type != null ? node.reference?.media_object_id : node?.current_result?.media_object_id
+    if (node?.type !== 'video' || !media) return
+    setVideoEraseNodeId(nodeId)
+  }, [canEditNow, controller, getRunningNodeIdSet])
+
+  const handleSubmitVideoErase = useCallback(async (nodeId: string, request: CanvasVideoEraseRequest) => {
+    const requiresAI = request.mode === 'external_api'
+    const current = () => canEditNow() && (!requiresAI || canUseAINow())
+    if (!current()) throw new Error('权限已变化，无法发起视频擦除。')
+    if (!await ensureSavedBeforeNodeAction()) throw new Error('请先保存画布并处理版本冲突，再发起视频擦除。')
+    if (getRunningNodeIdSet().has(nodeId)) throw new Error('该节点正在处理其他任务，请等待完成或先取消。')
+    let submissionError: unknown
+    let submittedTaskId: number | null = null
+    const outcome = await startNodeRun(nodeId, async () => {
+      try {
+        const task = await canvasApi.eraseVideo(cid, nodeId, request, current)
+        submittedTaskId = task.id
+        return task
+      } catch (err) {
+        submissionError = err
+        throw err
+      }
+    }, false, { requiresAI })
+    if (outcome !== 'done') throw submissionError ?? new Error('擦除任务未能发起，请检查权限或稍后重试。')
+    await refreshFromServerAsync()
+    if (!current()) return
+    const target = controller.getSnapshot().localCanvas.nodes.find((node) =>
+      node.latest_result?.task_id === submittedTaskId || node.current_result?.task_id === submittedTaskId)
+    if (target && target.id !== nodeId) {
+      setSelectedNodeId(target.id)
+      setSelectedNodeIds(new Set([target.id]))
+      requestAnimationFrame(() => graphHandleRef.current?.focusNode(target.id))
+    }
+    message.success('擦除任务已发起，完成后会自动刷新；可通过节点上的取消按钮停止。')
+  }, [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, getRunningNodeIdSet, startNodeRun, cid,
+    refreshFromServerAsync, controller, message])
+
   const nodeActions = useMemo<CanvasNodeActions>(
     () => ({
       capabilities,
@@ -1613,6 +1660,7 @@ function CanvasWorkspace({
       onOpenEpisodeWriteback: (nid) => setPromoteTarget({ nodeId: nid, resultId: null, mode: 'episode_shots' }),
       onOpenImageStudio: (nid, mediaObjectId) => setImageStudioTarget({ nodeId: nid, mediaObjectId }),
       onOpenDirectorRig: (nid) => setDirectorRigNodeId(nid),
+      onOpenVideoErase: handleOpenVideoErase,
       onRunNode: (nid) => void handleRunNode(nid),
       onCancelNode: handleCancelNode,
       onOpenInspector: handleOpenInspector,
@@ -1648,6 +1696,7 @@ function CanvasWorkspace({
       handleGenerateGrid,
       handleSplitGrid,
       handleExpandShots,
+      handleOpenVideoErase,
       handleRunNode,
       handleCancelNode,
       handleOpenInspector,
@@ -1673,6 +1722,7 @@ function CanvasWorkspace({
   const directorRigNode = directorRigNodeId
     ? canvas.nodes.find((n) => n.id === directorRigNodeId) ?? null
     : null
+  const videoEraseNode = videoEraseNodeId ? canvas.nodes.find((node) => node.id === videoEraseNodeId) ?? null : null
   const conflict = snapshot.conflict
   const showInspector = inspectorOpen && Boolean(selectedNode)
 
@@ -2017,6 +2067,7 @@ function CanvasWorkspace({
               onDuplicateNode={(nid) => void handleDuplicateNode(nid)}
               onDeleteNode={handleDeleteSingleNode}
               onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
+              onOpenVideoErase={handleOpenVideoErase}
             />
           </aside>
         )}
@@ -2108,6 +2159,7 @@ function CanvasWorkspace({
             onDuplicateNode={(nid) => void handleDuplicateNode(nid)}
             onDeleteNode={handleDeleteSingleNode}
             onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
+            onOpenVideoErase={handleOpenVideoErase}
           />
         </Drawer>
       )}
@@ -2178,6 +2230,22 @@ function CanvasWorkspace({
           onClose={() => setDirectorRigNodeId(null)}
           onSubmit={(req) => handleSubmitImageEdit(directorRigNode.id, req)}
         />
+      )}
+
+      {/* 视频字幕/水印擦除弹窗，按需加载 */}
+      {videoEraseNode && capabilities.canEdit && (
+        <Suspense fallback={<Spin aria-label="正在加载视频擦除工具" />}>
+          <CanvasVideoEraseModal
+            key={`${videoEraseNode.id}-${videoEraseNode.current_result_id ?? videoEraseNode.reference?.media_object_id}`}
+            canvasId={cid}
+            node={videoEraseNode}
+            aiConfigs={aiConfigs}
+            canUseAI={capabilities.canUseAI}
+            isCurrent={canEditNow}
+            onClose={() => setVideoEraseNodeId(null)}
+            onSubmit={(request) => handleSubmitVideoErase(videoEraseNode.id, request)}
+          />
+        </Suspense>
       )}
 
       {/* 快捷键指南 */}

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { CanvasUndoRedoHistory, buildInverseOps, filterExecutableHistoryOps } from './history'
 import { applyOpsLocally } from './model'
 import type { CanvasDetail, CanvasEdge, CanvasGroup, CanvasNode, CanvasOp } from './types'
+import { SUBTITLE_STYLE_DEFAULTS } from '../../../theme/palette'
 
 function makeNode(id: string, overrides: Partial<CanvasNode> = {}): CanvasNode {
   return {
@@ -156,5 +157,52 @@ describe('CanvasUndoRedoHistory 逆向推导与跨保存撤销/重做', () => {
     expect(afterDel.edges).toHaveLength(0)
     const restoredDel = applyOpsLocally(afterDel, buildInverseOps(base, forwardDel))
     expect(restoredDel.edges).toEqual([{ source_id: 'i1', target_id: 'v1', role: 'first_frame' }])
+  })
+})
+
+
+describe('字幕编辑的撤销与重做', () => {
+  it('合并连续字幕编辑时完整恢复三轨与样式，历史独立于原输入', () => {
+    const before = makeCanvas([])
+    before.timeline = {
+      clips: [{ id: 'clip', node_id: 'video' }],
+      audio_tracks: [{ id: 'audio', node_id: 'voice' }],
+      subtitles: [{ ...SUBTITLE_STYLE_DEFAULTS, id: 'sub', text: '第一版', speaker: '林雾', start_ms: 0, end_ms: 1000 }],
+    }
+    const history = new CanvasUndoRedoHistory()
+    const first: CanvasOp[] = [{ op: 'set_timeline', timeline: {
+      ...before.timeline, subtitles: [{ ...before.timeline.subtitles[0], text: '编辑版', font_size: 40 }],
+    } }]
+    history.record(before, first, { mergeKey: 'timeline', now: 100 })
+    const middle = applyOpsLocally(before, first)
+    const secondTimeline = {
+      ...middle.timeline!,
+      subtitles: [{ ...middle.timeline!.subtitles[0], text: '定稿', bg_opacity: 0.5, margin_v: 70 }],
+    }
+    const second: CanvasOp[] = [{ op: 'set_timeline', timeline: secondTimeline }]
+    history.record(middle, second, { mergeKey: 'timeline', now: 200 })
+    const after = applyOpsLocally(middle, second)
+    const entry = history.popUndo()!
+    expect(history.canUndo).toBe(false)
+    const restored = applyOpsLocally(after, entry.undoOps)
+    expect(restored.timeline).toEqual(before.timeline)
+    secondTimeline.subtitles[0].text = '外部修改'
+    const redone = applyOpsLocally(restored, history.popRedo()!.redoOps)
+    expect(redone.timeline).toEqual(after.timeline)
+    expect(redone.timeline!.subtitles[0]).toMatchObject({ text: '定稿', font_size: 40, bg_opacity: 0.5, margin_v: 70 })
+  })
+
+  it('旧画布首次添加字幕后撤销回空三轨，重做仍保留字幕', () => {
+    const before = makeCanvas([])
+    const operations: CanvasOp[] = [{ op: 'set_timeline', timeline: {
+      clips: [], audio_tracks: [],
+      subtitles: [{ ...SUBTITLE_STYLE_DEFAULTS, id: 'sub', text: '新字幕', start_ms: 0, end_ms: 1000 }],
+    } }]
+    const history = new CanvasUndoRedoHistory()
+    history.record(before, operations)
+    const after = applyOpsLocally(before, operations)
+    const undone = applyOpsLocally(after, history.popUndo()!.undoOps)
+    expect(undone.timeline).toEqual({ clips: [], audio_tracks: [], subtitles: [] })
+    expect(applyOpsLocally(undone, history.popRedo()!.redoOps).timeline).toEqual(after.timeline)
   })
 })

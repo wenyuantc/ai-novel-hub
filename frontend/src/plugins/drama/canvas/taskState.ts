@@ -41,7 +41,18 @@ export function isCurrentCanvasTask(
   canvasId: number,
 ): boolean {
   const scope = task.plugin_scope
-  return task.kind === 'drama.canvas' && scope?.series_id === seriesId && scope?.canvas_id === canvasId
+  return (task.kind === 'drama.canvas' || task.kind === 'drama.canvas_video_erase') &&
+    scope?.series_id === seriesId && scope?.canvas_id === canvasId
+}
+
+/** 擦除包含无需 AI 的本地任务；编辑者可恢复进度，实际执行权限由后端复验。 */
+export function canFollowCanvasTask(
+  task: Pick<Task, 'kind'>,
+  access: { canEdit: boolean; canUseAI: boolean },
+): boolean {
+  return access.canEdit && (
+    task.kind === 'drama.canvas_video_erase' || (task.kind === 'drama.canvas' && access.canUseAI)
+  )
 }
 
 /** 通过节点的 latest_result.task_id 把后端活动任务精确匹配回节点。 */
@@ -51,6 +62,52 @@ export function matchTaskToNodeId(taskId: number, nodes: readonly CanvasNode[]):
     if (node.current_result?.task_id === taskId) return node.id
   }
   return null
+}
+
+/** 派生擦除同时占用目标与来源节点；匹配来自业务结果，不增加SSE订阅。 */
+export function matchTaskToNodeIds(
+  task: Pick<Task, 'id' | 'kind'>,
+  nodes: readonly CanvasNode[],
+): string[] {
+  const targetId = matchTaskToNodeId(task.id, nodes)
+  if (!targetId) return []
+  if (task.kind !== 'drama.canvas_video_erase') return [targetId]
+  const target = nodes.find((node) => node.id === targetId)!
+  const result = target.latest_result?.task_id === task.id ? target.latest_result : target.current_result
+  const sourceId = result?.params?.from_node_id
+  if (typeof sourceId !== 'string' || !nodes.some((node) => node.id === sourceId)) return [targetId]
+  return [...new Set([targetId, sourceId])]
+}
+
+function sameTaskIdentity(first: Pick<Task, 'id' | 'task_key'>, second: Pick<Task, 'id' | 'task_key'>): boolean {
+  return first.id === second.id && first.task_key === second.task_key
+}
+
+/** 多个节点共享同一任务状态，新增来源/目标别名时保留已经收到的进度与正文。 */
+export function bindTaskToNodeStates(
+  previous: Readonly<Record<string, NodeTaskState>>,
+  task: Task,
+  nodeIds: readonly string[],
+): Record<string, NodeTaskState> {
+  const existing = Object.values(previous).find((state) => sameTaskIdentity(state.task, task))
+  const next = { ...previous }
+  for (const nodeId of nodeIds) {
+    next[nodeId] = {
+      nodeId,
+      task: existing?.task ?? task,
+      streamText: existing?.streamText ?? '',
+      reconnecting: existing?.reconnecting ?? false,
+    }
+  }
+  return next
+}
+
+/** 终态、取消和撤权共用清理；旧实例不能移除后来任务的busy状态。 */
+export function clearTaskNodeStates(
+  previous: Readonly<Record<string, NodeTaskState>>,
+  task: Pick<Task, 'id' | 'task_key'>,
+): Record<string, NodeTaskState> {
+  return Object.fromEntries(Object.entries(previous).filter(([, state]) => !sameTaskIdentity(state.task, task)))
 }
 
 /** 根据任务实时事件更新单节点的任务状态（纯函数）。 */
@@ -106,6 +163,23 @@ export function applyTaskEventToNodeState(
     case 'reconnect':
       return { ...prev, reconnecting: true }
   }
+}
+
+/** 单条任务流的事件同步更新来源与目标，逐项核对不可复用任务身份。 */
+export function applyTaskEventToNodeStates(
+  previous: Readonly<Record<string, NodeTaskState>>,
+  task: Pick<Task, 'id' | 'task_key'>,
+  nodeIds: readonly string[],
+  event: Parameters<typeof applyTaskEventToNodeState>[2],
+): Record<string, NodeTaskState> {
+  const next = { ...previous }
+  for (const nodeId of nodeIds) {
+    const current = previous[nodeId]
+    if (!current || !sameTaskIdentity(current.task, task)) continue
+    const updated = applyTaskEventToNodeState(current, nodeId, event)
+    if (updated) next[nodeId] = updated
+  }
+  return next
 }
 
 /** 统一计算画布查看者 / 编辑者的交互能力开关。 */

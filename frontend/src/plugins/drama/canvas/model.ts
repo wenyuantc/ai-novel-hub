@@ -11,6 +11,7 @@ import type {
   CanvasRef,
   CanvasReplayResult,
   CanvasSources,
+  CanvasTimeline,
   CanvasTimelineClip,
   EdgeRole,
   NodeType,
@@ -268,16 +269,19 @@ export function buildRefPreview(sources: CanvasSources | null, refType: RefType,
   }
 }
 
+export function cloneTimeline(timeline: CanvasTimeline | undefined): CanvasTimeline {
+  return {
+    clips: (timeline?.clips ?? []).map((clip) => ({ ...clip })),
+    audio_tracks: (timeline?.audio_tracks ?? []).map((track) => ({ ...track })),
+    subtitles: (timeline?.subtitles ?? []).map((subtitle) => ({ ...subtitle })),
+  }
+}
+
 export function cloneCanvas(canvas: CanvasDetail): CanvasDetail {
   return {
     ...canvas,
     viewport: { ...canvas.viewport },
-    timeline: canvas.timeline
-      ? {
-          clips: (canvas.timeline.clips ?? []).map((c) => ({ ...c })),
-          audio_tracks: (canvas.timeline.audio_tracks ?? []).map((a) => ({ ...a })),
-        }
-      : { clips: [], audio_tracks: [] },
+    timeline: cloneTimeline(canvas.timeline),
     groups: (canvas.groups ?? []).map((group) => ({ ...group })),
     nodes: canvas.nodes.map((node) => ({
       ...node,
@@ -437,10 +441,7 @@ export function applyOpLocally(
     case 'set_timeline': {
       return {
         ...canvas,
-        timeline: {
-          clips: (op.timeline.clips ?? []).map((c) => ({ ...c })),
-          audio_tracks: (op.timeline.audio_tracks ?? []).map((a) => ({ ...a })),
-        },
+        timeline: cloneTimeline(op.timeline),
       }
     }
     case 'set_current_result': {
@@ -1065,10 +1066,10 @@ export function buildForceOverwriteOps(serverCanvas: CanvasDetail, localCanvas: 
   }
 
   // 6. 时间轴与视角
-  const st = JSON.stringify(serverCanvas.timeline ?? { clips: [], audio_tracks: [] })
-  const lt = JSON.stringify(localCanvas.timeline ?? { clips: [], audio_tracks: [] })
+  const st = JSON.stringify(cloneTimeline(serverCanvas.timeline))
+  const lt = JSON.stringify(cloneTimeline(localCanvas.timeline))
   if (st !== lt && localCanvas.timeline) {
-    ops.push({ op: 'set_timeline', timeline: localCanvas.timeline })
+    ops.push({ op: 'set_timeline', timeline: cloneTimeline(localCanvas.timeline) })
   }
   const sv = serverCanvas.viewport
   const lv = localCanvas.viewport

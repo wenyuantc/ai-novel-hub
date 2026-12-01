@@ -1,5 +1,6 @@
 import {
   CheckCircleOutlined,
+  ClearOutlined,
   CloseOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -24,12 +25,12 @@ import {
   Tag,
   Typography,
 } from 'antd'
-import dayjs from 'dayjs'
 import { useEffect, useMemo, useState } from 'react'
 import { errorMessage } from '../../../api/client'
 import type { AIConfig } from '../../../api/types'
 import MediaImage from '../../../components/media/MediaImage'
 import MediaVideo from '../../../components/media/MediaVideo'
+import { formatTime } from '../../../utils/time'
 import { canvasApi } from './api'
 import { MAX_RESULTS_PER_NODE, nodeDisplayTitle, nodeTypeLabel, refTypeLabel } from './model'
 import {
@@ -45,6 +46,8 @@ import type {
   CanvasResult,
   CanvasSources,
   ImageAspectRatio,
+  ResultSource,
+  ResultStatus,
   VideoAspectRatio,
   VideoResolution,
 } from './types'
@@ -52,6 +55,12 @@ import type {
 const IMAGE_RATIOS: ImageAspectRatio[] = ['16:9', '9:16', '1:1', '4:3', '3:4']
 const VIDEO_RATIOS: VideoAspectRatio[] = ['16:9', '9:16', '1:1']
 const VIDEO_RESOLUTIONS: VideoResolution[] = ['480p', '720p', '1080p']
+const RESULT_SOURCE_LABELS: Record<ResultSource, string> = {
+  uploaded: '上传', extracted: '抽帧', edited: '编辑', generated: '生成',
+}
+const RESULT_STATUS_LABELS: Record<ResultStatus, string> = {
+  pending: '排队中', generating: '处理中', ready: '已完成', failed: '失败', cancelled: '已取消',
+}
 
 export function PromoteModal({
   open,
@@ -162,6 +171,7 @@ export default function NodeDetailsPanel({
   onDuplicateNode,
   onDeleteNode,
   onOpenPromote,
+  onOpenVideoErase,
 }: {
   canvasId: number
   node: CanvasNode
@@ -185,12 +195,15 @@ export default function NodeDetailsPanel({
   onDuplicateNode: (nodeId: string) => void
   onDeleteNode: (nodeId: string) => void
   onOpenPromote: (nodeId: string, resultId: number | null) => void
+  onOpenVideoErase: (nodeId: string) => void
 }) {
   const isRef = node.ref_type != null
   const isRunning =
     Boolean(taskState) ||
     node.latest_result?.status === 'pending' ||
     node.latest_result?.status === 'generating'
+  const erasing = taskState?.task.kind === 'drama.canvas_video_erase'
+    || (isRunning && typeof node.latest_result?.params.erase_mode === 'string')
 
   const [results, setResults] = useState<CanvasResult[]>([])
   const [resultsLoading, setResultsLoading] = useState(!isRef && persisted)
@@ -304,16 +317,24 @@ export default function NodeDetailsPanel({
             </>
           )}
           {capabilities.canEdit && (
+            <>
+            {node.type === 'video' && !node.reference?.deleted && node.reference?.media_object_id && (
+              <Button icon={<ClearOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoErase(node.id)}>
+                去字幕/水印（派生新视频）
+              </Button>
+            )}
+            {isRunning && taskState && <Button danger icon={<StopOutlined />} onClick={() => onCancelNode(node.id)}>取消擦除</Button>}
             <Popconfirm
               title="从画布移除该引用节点？不会删除源素材。"
               okText="移除"
               cancelText="取消"
               onConfirm={() => onDeleteNode(node.id)}
             >
-              <Button danger icon={<DeleteOutlined />}>
+              <Button danger icon={<DeleteOutlined />} disabled={isRunning || submitting}>
                 从画布删除
               </Button>
             </Popconfirm>
+            </>
           )}
         </Space>
       ) : (
@@ -414,7 +435,7 @@ export default function NodeDetailsPanel({
             <Space wrap size={6}>
               {isRunning && taskState ? (
                 <Button danger icon={<StopOutlined />} onClick={() => onCancelNode(node.id)}>
-                  取消生成
+                  {erasing ? '取消擦除' : '取消生成'}
                 </Button>
               ) : (
                 capabilities.canGenerate && (
@@ -436,6 +457,11 @@ export default function NodeDetailsPanel({
                   onClick={() => onTriggerUpload(node.id)}
                 >
                   上传
+                </Button>
+              )}
+              {node.type === 'video' && node.current_result?.status === 'ready' && node.current_result.media_object_id && (
+                <Button icon={<ClearOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoErase(node.id)}>
+                  去字幕/水印
                 </Button>
               )}
               {(node.type === 'image' || node.type === 'video') &&
@@ -580,13 +606,14 @@ export default function NodeDetailsPanel({
                               当前
                             </Tag>
                           )}
-                          <Tag>{item.source === 'uploaded' ? '上传' : '生成'}</Tag>
+                          <Tag>{RESULT_SOURCE_LABELS[item.source]}</Tag>
+                          {typeof item.params.erase_mode === 'string' && <Tag color="processing">擦除</Tag>}
                           {item.status !== 'ready' && (
-                            <Tag color={item.status === 'failed' ? 'error' : 'processing'}>{item.status}</Tag>
+                            <Tag color={item.status === 'failed' ? 'error' : 'processing'}>{RESULT_STATUS_LABELS[item.status]}</Tag>
                           )}
                         </Space>
                         <Typography.Text type="secondary" style={{ fontSize: 11 }}>
-                          {dayjs(item.created_at).format('MM-DD HH:mm')}
+                          {formatTime(item.created_at, 'MM-DD HH:mm')}
                         </Typography.Text>
                       </div>
 
@@ -646,6 +673,7 @@ export default function NodeDetailsPanel({
                               size="small"
                               type="primary"
                               ghost
+                              disabled={erasing}
                               onClick={() => onSetCurrentResult(node.id, item.id)}
                             >
                               设为当前
@@ -666,8 +694,9 @@ export default function NodeDetailsPanel({
                             okText="删除"
                             cancelText="取消"
                             onConfirm={() => void onDeleteResult(node.id, item.id)}
+                            disabled={erasing}
                           >
-                            <Button size="small" danger>
+                            <Button size="small" danger disabled={erasing}>
                               删除
                             </Button>
                           </Popconfirm>

@@ -2,13 +2,18 @@ import { describe, expect, it } from 'vitest'
 import type { Task } from '../../../api/types'
 import {
   applyTaskEventToNodeState,
+  applyTaskEventToNodeStates,
+  bindTaskToNodeStates,
+  clearTaskNodeStates,
   canvasCapabilities,
+  canFollowCanvasTask,
   findPromoteTarget,
   isCurrentCanvasTask,
   matchTaskToNodeId,
+  matchTaskToNodeIds,
   promoteTargetsForNode,
 } from './taskState'
-import type { CanvasNode, CanvasSources } from './types'
+import type { CanvasNode, CanvasResult, CanvasSources } from './types'
 
 function makeTask(overrides: Partial<Task> = {}): Task {
   return {
@@ -104,6 +109,19 @@ describe('画布节点任务状态更新', () => {
     expect(state?.streamText).toBe('')
   })
 
+  it('擦除任务按画布作用域恢复，无AI编辑者可以追踪，查看者不可追踪', () => {
+    const erase = makeTask({ kind: 'drama.canvas_video_erase' })
+    expect(isCurrentCanvasTask(erase, 5, 9)).toBe(true)
+    expect(isCurrentCanvasTask(erase, 5, 8)).toBe(false)
+    expect(isCurrentCanvasTask(erase, 6, 9)).toBe(false)
+    expect(isCurrentCanvasTask({ ...erase, plugin_scope: null }, 5, 9)).toBe(false)
+    expect(canFollowCanvasTask(erase, { canEdit: true, canUseAI: false })).toBe(true)
+    expect(canFollowCanvasTask(erase, { canEdit: false, canUseAI: true })).toBe(false)
+    expect(canFollowCanvasTask(makeTask(), { canEdit: true, canUseAI: false })).toBe(false)
+    expect(canFollowCanvasTask(makeTask(), { canEdit: true, canUseAI: true })).toBe(true)
+    expect(canFollowCanvasTask(makeTask({ kind: 'drama.image' }), { canEdit: true, canUseAI: true })).toBe(false)
+  })
+
   it('通过 latest_result.task_id 把后台活动任务匹配回对应节点', () => {
     const nodes = [
       { id: 'n1', latest_result: { task_id: 10 }, current_result: null },
@@ -156,5 +174,69 @@ describe('查看者权限隔离与存回目标筛选', () => {
     })
 
     expect(promoteTargetsForNode('text', sampleSources)).toEqual([])
+  })
+})
+
+
+describe('派生视频擦除的双节点恢复与清理', () => {
+  function videoNode(id: string, result: CanvasResult | null = null): CanvasNode {
+    return {
+      id, canvas_id: 9, group_id: null, type: 'video', x: 0, y: 0, width: null, height: null,
+      ref_type: null, ref_id: null, text: '', settings: {}, current_result_id: null,
+      current_result: null, latest_result: result, result_count: result ? 1 : 0, reference: null,
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    }
+  }
+  function eraseResult(fromNode: unknown): CanvasResult {
+    return {
+      id: 3, node_id: 'target', kind: 'video', text: '', media_object_id: null,
+      poster_object_id: null, duration_ms: null, job_id: null, task_id: 42, status: 'generating',
+      params: { from_node_id: fromNode }, error_message: '', source: 'edited',
+      created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
+    }
+  }
+
+  it('从目标待完成结果恢复来源和目标，普通生成不读取擦除来源', () => {
+    const nodes = [videoNode('source'), videoNode('target', eraseResult('source'))]
+    expect(matchTaskToNodeIds(makeTask({ kind: 'drama.canvas_video_erase' }), nodes)).toEqual(['target', 'source'])
+    expect(matchTaskToNodeIds(makeTask(), nodes)).toEqual(['target'])
+    expect(matchTaskToNodeIds(makeTask({ id: 99, kind: 'drama.canvas_video_erase' }), nodes)).toEqual([])
+    expect(matchTaskToNodeIds(makeTask({ kind: 'drama.canvas_video_erase' }), [videoNode('target', eraseResult('target'))]))
+      .toEqual(['target'])
+    expect(matchTaskToNodeIds(makeTask({ kind: 'drama.canvas_video_erase' }), [videoNode('target', eraseResult('missing'))]))
+      .toEqual(['target'])
+    expect(matchTaskToNodeIds(makeTask({ kind: 'drama.canvas_video_erase' }), [videoNode('target', eraseResult(8))]))
+      .toEqual(['target'])
+  })
+
+  it('一个任务的状态和事件同步到两端，终态或撤权同时清理且不影响其他任务', () => {
+    const task = makeTask({ kind: 'drama.canvas_video_erase' })
+    let states = bindTaskToNodeStates({}, task, ['source'])
+    states = applyTaskEventToNodeStates(states, task, ['source'], { type: 'delta', text: '擦除处理中' })
+    states = applyTaskEventToNodeStates(states, task, ['source'], {
+      type: 'progress', progress: { status: 'running', stage: '保存视频', progress: 90 },
+    })
+    const nodeIds = matchTaskToNodeIds(task, [videoNode('source'), videoNode('target', eraseResult('source'))])
+    states = bindTaskToNodeStates(states, task, nodeIds)
+    expect(Object.keys(states).sort()).toEqual(['source', 'target'])
+    for (const nodeId of nodeIds) {
+      expect(states[nodeId]).toMatchObject({ nodeId, task: { id: task.id, progress: 90 }, streamText: '擦除处理中' })
+    }
+    states = applyTaskEventToNodeStates(states, task, nodeIds, { type: 'reconnect' })
+    expect(states.source.reconnecting && states.target.reconnecting).toBe(true)
+    const otherTask = makeTask({ id: 100 })
+    states = bindTaskToNodeStates(states, otherTask, ['unrelated'])
+    expect(clearTaskNodeStates(states, task)).toEqual({ unrelated: states.unrelated })
+  })
+
+  it('旧任务的迟到事件与清理不能污染或移除同整数ID的新实例', () => {
+    const oldTask = makeTask({ kind: 'drama.canvas_video_erase' })
+    const newTask = makeTask({ task_key: '22222222-2222-4222-8222-222222222222' })
+    let states = bindTaskToNodeStates({}, oldTask, ['source', 'target'])
+    states = bindTaskToNodeStates(states, newTask, ['source'])
+    const changed = applyTaskEventToNodeStates(states, oldTask, ['source', 'target'], { type: 'stage', stage: '旧事件' })
+    expect(changed.source.task).toEqual(newTask)
+    expect(changed.target.task.stage).toBe('旧事件')
+    expect(clearTaskNodeStates(changed, oldTask)).toEqual({ source: changed.source })
   })
 })

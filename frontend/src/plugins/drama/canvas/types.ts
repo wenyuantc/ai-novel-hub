@@ -13,6 +13,8 @@ export type FocalLengthKey = '24mm' | '35mm' | '50mm' | '85mm'
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4'
 export type VideoAspectRatio = '16:9' | '9:16' | '1:1'
 export type VideoResolution = '480p' | '720p' | '1080p'
+export type SubtitlePosition = 'bottom' | 'middle' | 'top'
+export type VideoEraseMode = 'ffmpeg_delogo' | 'external_api'
 
 export interface CanvasViewport {
   x: number
@@ -56,9 +58,28 @@ export interface CanvasTimelineAudioTrack {
   loop?: boolean
 }
 
+export interface CanvasSubtitleStyle {
+  font_size: number
+  color: string
+  outline_color: string
+  position: SubtitlePosition
+  margin_v: number
+  bg_opacity: number
+}
+
+/** 默认字段可省略；保存时由后端补全，兼容旧备份中未填写的样式。 */
+export interface CanvasTimelineSubtitle extends Partial<CanvasSubtitleStyle> {
+  id: string
+  text: string
+  start_ms: number
+  end_ms: number
+  speaker?: string
+}
+
 export interface CanvasTimeline {
   clips: CanvasTimelineClip[]
   audio_tracks: CanvasTimelineAudioTrack[]
+  subtitles: CanvasTimelineSubtitle[]
 }
 
 export interface CanvasSummary {
@@ -489,8 +510,45 @@ export interface CanvasExportRecord {
 }
 
 export interface CanvasExportCreateRequest {
-  clips?: CanvasTimelineClip[]
-  audio_tracks?: CanvasTimelineAudioTrack[]
-  resolution?: VideoResolution
-  aspect_ratio?: VideoAspectRatio
+  subtitles?: CanvasTimelineSubtitle[] | null
+  clips?: CanvasTimelineClip[] | null
+  audio_tracks?: CanvasTimelineAudioTrack[] | null
+  resolution?: VideoResolution | null
+  aspect_ratio?: VideoAspectRatio | null
+}
+
+
+export interface VideoEraseRegion {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface CanvasVideoEraseRequest {
+  mode?: VideoEraseMode
+  regions: VideoEraseRegion[]
+  result_id?: number | null
+  output_mode?: 'new_version' | 'new_node'
+  start_ms?: number | null
+  end_ms?: number | null
+  ai_config_id?: number | null
+  expected_config_instance_key?: string | null
+  mask_data_url?: string | null
+}
+
+export interface CanvasVideoEraseCapabilities {
+  ffmpeg_delogo: boolean
+  deployment_external_api: boolean
+  supports_openai_compat_config: boolean
+}
+
+
+/** 后端保留的业务响应结构；当前擦除POST实际返回通用Task。 */
+export interface CanvasVideoEraseOut {
+  node_id: string
+  task_id: number
+  task_key: string
+  mode: VideoEraseMode
+  canvas: CanvasDetail | null
 }

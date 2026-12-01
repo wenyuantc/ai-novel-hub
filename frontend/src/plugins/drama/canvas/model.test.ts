@@ -6,12 +6,14 @@ import {
   coalesceOpList,
   coalesceOps,
   collectReadyVideoClips,
+  cloneCanvas,
   computeTimelineDurationMs,
   outputKind,
   replayOpsOnServer,
   validateConnection,
 } from './model'
-import type { CanvasDetail, CanvasEdge, CanvasNode, CanvasOp, NodeType, RefType } from './types'
+import type { CanvasDetail, CanvasEdge, CanvasNode, CanvasOp, CanvasTimeline, NodeType, RefType } from './types'
+import { SUBTITLE_STYLE_DEFAULTS } from '../../../theme/palette'
 
 function makeNode(
   id: string,
@@ -234,7 +236,7 @@ describe('409 冲突重放与整图覆盖差量', () => {
     const base = makeCanvas(nodes, [{ source_id: 'i1', target_id: 'v1', role: 'first_frame' }])
     const updated = applyOpsLocally(base, [
       { op: 'update_edge', source_id: 'i1', target_id: 'v1', role: 'last_frame' },
-      { op: 'set_timeline', timeline: { clips: [{ id: 'c1', node_id: 'v1' }], audio_tracks: [] } },
+      { op: 'set_timeline', timeline: { clips: [{ id: 'c1', node_id: 'v1' }], audio_tracks: [], subtitles: [] } },
     ])
     expect(updated.edges[0].role).toBe('last_frame')
     expect(updated.timeline?.clips).toHaveLength(1)
@@ -302,5 +304,59 @@ describe('409 冲突重放与整图覆盖差量', () => {
     )
     // 3000 + 4000 - 500 = 6500
     expect(totalMs).toBe(6500)
+  })
+})
+
+
+describe('字幕时间线状态与冲突恢复', () => {
+  function timeline(): CanvasTimeline {
+    return {
+      clips: [{ id: 'clip', node_id: 'video', trim_start_ms: 200, trim_end_ms: 1900, transition: 'fade' }],
+      audio_tracks: [{ id: 'voice', node_id: 'audio', offset_ms: 100, volume: 0.7 }],
+      subtitles: [{
+        ...SUBTITLE_STYLE_DEFAULTS,
+        id: 'subtitle', text: '保留字幕\n与第二行', speaker: '林雾', start_ms: 100, end_ms: 1500,
+        font_size: 36, position: 'top', margin_v: 48, bg_opacity: 0.4,
+      }],
+    }
+  }
+
+  it('克隆、乐观更新和撤销快照完整保留三轨，字幕对象不共享引用', () => {
+    const original = { ...makeCanvas([makeNode('video', 'video'), makeNode('audio', 'audio')]), timeline: timeline() }
+    const cloned = cloneCanvas(original)
+    expect(cloned.timeline).toEqual(original.timeline)
+    expect(cloned.timeline?.subtitles?.[0]).not.toBe(original.timeline.subtitles?.[0])
+    cloned.timeline!.subtitles![0].text = '改过的文案'
+    expect(original.timeline.subtitles?.[0].text).toBe('保留字幕\n与第二行')
+
+    const replacement = timeline()
+    const applied = applyOpsLocally(original, [{ op: 'set_timeline', timeline: replacement }])
+    expect(applied.timeline).toEqual(replacement)
+    replacement.subtitles![0].bg_opacity = 0.9
+    expect(applied.timeline?.subtitles?.[0].bg_opacity).toBe(0.4)
+    expect(original.timeline.subtitles?.[0].bg_opacity).toBe(0.4)
+  })
+
+  it('409重放与强制覆盖都保留字幕正文、说话人、时间及全部样式', () => {
+    const base = makeCanvas([makeNode('video', 'video'), makeNode('audio', 'audio')])
+    const pending: CanvasOp[] = [{ op: 'set_timeline', timeline: timeline() }]
+    const server = { ...cloneCanvas(base), revision: 8, name: '服务端已修改' }
+    const replay = replayOpsOnServer(server, pending, base)
+    expect(replay.canAutoReplay).toBe(true)
+    expect(replay.replayedCanvas.timeline).toEqual(timeline())
+    const operations = buildForceOverwriteOps(server, replay.replayedCanvas)
+    const subtitleOp = operations.find((op) => op.op === 'set_timeline')
+    expect(subtitleOp).toEqual(pending[0])
+    replay.replayedCanvas.timeline!.subtitles![0].text = '本地后续编辑'
+    expect(subtitleOp?.op === 'set_timeline' && subtitleOp.timeline.subtitles?.[0].text)
+      .toBe('保留字幕\n与第二行')
+  })
+
+  it('仅修改字幕也生成保存操作，旧画布省略时间线与空三轨视为相同', () => {
+    const server = makeCanvas([])
+    expect(buildForceOverwriteOps(server, cloneCanvas(server))).toEqual([])
+    const local = cloneCanvas(server)
+    local.timeline!.subtitles = timeline().subtitles
+    expect(buildForceOverwriteOps(server, local)).toEqual([{ op: 'set_timeline', timeline: local.timeline }])
   })
 })

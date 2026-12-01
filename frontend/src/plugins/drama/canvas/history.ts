@@ -1,6 +1,6 @@
 /** 画布会话级撤销/重做历史栈（跨越 450ms 自动防抖提交，通过逆向 CanvasOp 实现完整可逆编辑）。 */
 
-import { applyOpLocally, coalesceOpList, edgeKey, validateConnection, validateEdgeRole } from './model'
+import { applyOpLocally, cloneTimeline, coalesceOpList, edgeKey, validateConnection, validateEdgeRole } from './model'
 import type { CanvasDetail, CanvasOp, CanvasSources } from './types'
 
 export interface HistoryEntry {
@@ -180,12 +180,7 @@ export function buildInverseOps(
       case 'set_timeline': {
         undoUpdates.push({
           op: 'set_timeline',
-          timeline: before.timeline
-            ? {
-                clips: (before.timeline.clips ?? []).map((c) => ({ ...c })),
-                audio_tracks: (before.timeline.audio_tracks ?? []).map((a) => ({ ...a })),
-              }
-            : { clips: [], audio_tracks: [] },
+          timeline: cloneTimeline(before.timeline),
         })
         break
       }
@@ -351,7 +346,9 @@ export class CanvasUndoRedoHistory {
     forwardOps: readonly CanvasOp[],
     options: { label?: string; mergeKey?: string; now?: number; sources?: CanvasSources | null } = {},
   ): void {
-    const meaningful = forwardOps.filter((op) => op.op !== 'set_viewport')
+    const meaningful = forwardOps
+      .filter((op) => op.op !== 'set_viewport')
+      .map((op) => op.op === 'set_timeline' ? { ...op, timeline: cloneTimeline(op.timeline) } : op)
     if (meaningful.length === 0) return
     const undoOps = buildInverseOps(beforeCanvas, meaningful, options.sources ?? null)
     if (undoOps.length === 0) return

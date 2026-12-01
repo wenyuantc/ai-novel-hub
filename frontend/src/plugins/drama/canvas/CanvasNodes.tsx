@@ -2,6 +2,7 @@ import {
   AppstoreOutlined,
   BgColorsOutlined,
   CameraOutlined,
+  ClearOutlined,
   CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -70,6 +71,8 @@ function NodeHeader({
   const refDeleted = Boolean(node.reference?.deleted)
   const latest = node.latest_result
   const isRunning = Boolean(taskState) || latest?.status === 'pending' || latest?.status === 'generating'
+  const erasing = taskState?.task.kind === 'drama.canvas_video_erase'
+    || (isRunning && typeof latest?.params.erase_mode === 'string')
   const canPromote =
     capabilities.canPromote &&
     !isRef &&
@@ -98,14 +101,19 @@ function NodeHeader({
             {refDeleted ? '来源已删除' : (node.reference?.title ?? '剧内素材')}
           </span>
         )}
-        {!isRef && isRunning && (
+        {isRunning && (
           <Tag color="processing" style={{ marginInlineEnd: 0 }}>
-            {taskState?.reconnecting ? '重连中' : '生成中'}
+            {taskState?.reconnecting ? '重连中' : erasing ? '擦除中' : '生成中'}
           </Tag>
         )}
         {!isRef && !isRunning && latest?.status === 'failed' && (
           <Tag color="error" style={{ marginInlineEnd: 0 }}>
             失败
+          </Tag>
+        )}
+        {!isRef && !isRunning && node.current_result?.source === 'edited' && (
+          <Tag style={{ marginInlineEnd: 0 }}>
+            {typeof node.current_result.params.erase_mode === 'string' ? '已擦除' : '编辑'}
           </Tag>
         )}
         {!isRef && !isRunning && node.is_stale && (
@@ -117,13 +125,13 @@ function NodeHeader({
         )}
       </div>
       <div className="drama-canvas-node-actions nodrag">
-        {!isRef && isRunning && capabilities.canEdit && taskState && (
-          <Tooltip title="取消生成">
+        {isRunning && capabilities.canEdit && taskState && (
+          <Tooltip title={erasing ? '取消擦除' : '取消生成'}>
             <Button
               size="small"
               type="text"
               danger
-              aria-label="取消生成"
+              aria-label={erasing ? '取消擦除' : '取消生成'}
               icon={<StopOutlined />}
               onClick={() => actions.onCancelNode(node.id)}
             />
@@ -797,11 +805,16 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
         {isRef && mediaId && actions.capabilities.canEdit && (
           <div className="drama-canvas-node-footer nodrag">
             <span className="drama-canvas-meta-chip">分镜视频</span>
+            <Button size="small" type="link" icon={<ClearOutlined />} disabled={isRunning || submitting}
+              onClick={(event) => { event.stopPropagation(); actions.onOpenVideoErase(node.id) }}>
+              去字幕/水印
+            </Button>
             <Tooltip title="抽取当前视频尾帧并自动连出下一镜头视频节点">
               <Button
                 size="small"
                 type="link"
                 icon={<StepForwardOutlined />}
+                disabled={isRunning || submitting}
                 style={{ paddingInline: 4 }}
                 onClick={(event) => {
                   event.stopPropagation()
@@ -822,20 +835,26 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
           onTogglePrompt={() => setInlinePromptOpen((v) => !v)}
           extra={
             mediaId && !isRunning && actions.capabilities.canEdit ? (
-              <Tooltip title="抽取当前视频尾帧为图片节点，并自动以首帧连接下一镜头视频节点">
-                <Button
-                  size="small"
-                  type="link"
-                  icon={<StepForwardOutlined />}
-                  style={{ paddingInline: 4 }}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    actions.onExtractFrame(node.id, 'last', true)
-                  }}
-                >
-                  抽尾帧续拍
+              <>
+                <Button size="small" type="link" icon={<ClearOutlined />} disabled={submitting}
+                  onClick={(event) => { event.stopPropagation(); actions.onOpenVideoErase(node.id) }}>
+                  去字幕/水印
                 </Button>
-              </Tooltip>
+                <Tooltip title="抽取当前视频尾帧为图片节点，并自动以首帧连接下一镜头视频节点">
+                  <Button
+                    size="small"
+                    type="link"
+                    icon={<StepForwardOutlined />}
+                    style={{ paddingInline: 4 }}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      actions.onExtractFrame(node.id, 'last', true)
+                    }}
+                  >
+                    抽尾帧续拍
+                  </Button>
+                </Tooltip>
+              </>
             ) : null
           }
         />

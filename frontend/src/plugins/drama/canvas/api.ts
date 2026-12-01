@@ -18,6 +18,8 @@ import type {
   CanvasSources,
   CanvasSplitGridOut,
   CanvasSummary,
+  CanvasVideoEraseCapabilities,
+  CanvasVideoEraseRequest,
   CanvasWorkflow,
   CanvasWorkflowGraph,
   CanvasWritebackEpisodeShotsOut,
@@ -98,6 +100,21 @@ export const canvasApi = {
     dramaWrite<CanvasExtractFrameOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/extract-frame`, {
       method: 'POST',
       body: body ?? { position: 'last', spawn_next_video: true, predict_next_prompt: true },
+      isCurrent,
+    }),
+
+  videoEraseCapabilities: (canvasId: number) =>
+    api.get<CanvasVideoEraseCapabilities>(`${BASE}/canvases/${canvasId}/video-erase/capabilities`),
+
+  eraseVideo: (
+    canvasId: number,
+    nodeId: string,
+    body: CanvasVideoEraseRequest,
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<Task>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/erase-video`, {
+      method: 'POST',
+      body,
       isCurrent,
     }),
 
