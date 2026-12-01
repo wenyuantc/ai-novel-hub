@@ -645,3 +645,7 @@ dayjs.locale('zh-cn')
 ## 视频模型
 
 视频配置仅列支持的厂商，隐藏文本参数。`AIConfigPage` 选择 `model_type=video` 且 `provider=openai_compat` 时显示「获取模型」，使用所填 Base URL 下的 `/models` 列出当前 Key 可用的模型；结果可能混有非视频模型，仍允许手动输入。`volcengine`、`minimax`、`aliyun_wan` 只手动填写。辅助按钮使用 `htmlType="button"`；Base URL 校验失败只展示字段错误，不发起列表请求。测试生成展示费用提示、可选参考图、阶段与取消按钮，成功后用鉴权的 `MediaVideo` 播放。弹窗重开与断线重连应重新取得原任务状态。价格输入为每秒，账单展示视频秒数。详见[媒体模型契约](../backend/ai-media-models.md)。
+
+## 模型配置复制
+
+`AIConfigPage` 弹窗以 `AIConfigModalMode`（`create | edit | copy`）显式区分模式，表格每行操作列提供「复制」按钮。复制表单初始化及请求体构造集中在 `utils/aiConfigs.ts`：`copyConfigName` 拼接 `（副本）` 并按字符上限 100 安全截断（不切开代理对）；`copyFormValues` 预填源配置并默认取消 `is_default`，避免意外抢占原默认；`canReuseCopiedApiKey` 仅在原掩码非空且不为 `（解密失败）` 时为真——留空创建经 `buildCreateConfigPayload` 携带 `source_config_id` 由服务端复用加密密钥，点击「获取模型」经 `modalKeyConfigId` 传入源配置 ID；原 Key 为 `（解密失败）` 时要求重新输入，原无 Key 的 `openai_compat` 配置切至须鉴权提供方时要求补填 Key。测试：`utils/aiConfigs.test.ts` 与 `pages/AIConfigPage.test.ts`。

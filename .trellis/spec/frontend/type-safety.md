@@ -111,7 +111,7 @@ TypeScript ~5.8，启用严格模式（`frontend/tsconfig.app.json`：`strict`�
 | 管理员用户 | 省略is_active=不变；角色整体替换走专用PUT并带authorization_revision，旧is_admin字段禁止；禁用会递增 `token_version`（目标用户的会话 → 401） | `admin_service.update_user` |
 | AI 配置 | 省略 `api_key` 或传 `''` 保留已存储的密钥；只要出现 `base_url`（包括 `null`/`''`）就会被应用，`null` = provider 默认值 | `ai_config_service.update_config` 中的 `if data.api_key:` / `if "base_url" in fields:` |
 
-前端的相应做法（`AIConfigPage.handleSave`）：始终发送 `base_url`（`v.base_url?.trim() ? v.base_url.trim() : null`），`api_key` 仅在非空时发送。`AIConfigUpdate = Partial<AIConfigCreate>`。
+前端的相应做法（`AIConfigPage.handleSave` + `utils/aiConfigs.ts`）：始终发送 `base_url`（`v.base_url?.trim() ? v.base_url.trim() : null`），编辑时 `api_key` 仅在非空时发送；`AIConfigCreate` 另含可选 `source_config_id?: number | null`（复制时仅在 `api_key` 留空且源配置 `canReuseCopiedApiKey` 为真时传入，填新 Key 时不传），`AIConfigUpdate = Partial<Omit<AIConfigCreate, 'source_config_id'>>`。
 
 ### 时间戳
 

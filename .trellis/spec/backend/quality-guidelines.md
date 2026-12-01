@@ -397,6 +397,7 @@ return "***"                                                    # "" -> ""
 ```
 
 - PATCH 时省略 `api_key` 或传 `""` 会保留已存储的 key。
+- POST `/ai-configs`（`AIConfigCreate`）支持可选 `source_config_id: int | None = Field(default=None, gt=0)` 用于复制配置：在 `_lock_authenticated_config_writer` 内先经 `get_config(db, user_id, source_config_id)` 校验归属（不存在或属他人 → 404）；提供非空 `api_key` 时优先采用，留空则经 `cipher.decrypt(source.api_key_enc)` 还原并重新加密写入新实例（独立 `id` 与 `instance_key`）。源密文解密失败 → 400 `"源配置 API Key 解密失败，请重新填写 API Key"`；有效密钥为空且 `provider != "openai_compat"` → 400 `"请输入 API Key"`。
 - 轮换 `ENCRYPTION_KEY` 会导致已存储的 key 无法解密：列表显示 `（解密失败）`，
   生成时返回 400 `API Key 解密失败，请检查 ENCRYPTION_KEY 是否被更换`。
 
@@ -427,7 +428,9 @@ return "***"                                                    # "" -> ""
   `test_cookie_secure_flag`、`test_registration_disabled`、`test_duplicate_username`、
   `test_invalid_token_rejected`、`test_register_login_logout_me`（登出后 cookie 被清除，`/me` 返回 401）。
 - `backend/tests/test_ai_configs.py::test_api_key_masked_and_encrypted` —— `api_key_masked == "sk-***1234"`，
-  `"api_key" not in cfg`，数据库中的值 != 明文且可解密还原；`test_update_keeps_key_when_omitted`。
+  `"api_key" not in cfg`，数据库中的值 != 明文且可解密还原；`test_update_keeps_key_when_omitted`；
+  复制创建覆盖 `test_copy_config_reuses_source_key_and_preserves_original`、`test_copy_config_overrides_key_when_provided`、
+  `test_copy_config_rejects_other_user_or_missing_source`、`test_copy_config_handles_corrupted_or_empty_source_key`。
 
 ### 7. 错误写法 vs 正确写法
 
