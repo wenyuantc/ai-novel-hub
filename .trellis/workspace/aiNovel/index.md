@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 91
+- **Total Sessions**: 92
 - **Last Active**: 2026-12-01
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~837 | Active |
+| `journal-2.md` | ~861 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 92 | 2026-12-01 | 时间线字幕轨、台词自动入轨、成片字幕烧录与视频擦除 | `d0aa9e6`, `4eb93d1`, `000a91b` | `timeline_subtitle_track` |
 | 91 | 2026-12-01 | 模型配置增加复制功能 | `6f29912`, `bf4f80b`, `4866dd0` | `main` |
 | 90 | 2026-11-30 | 首页增加短剧与无限创作画布介绍 | `2f728f1`, `b226da8` | `main` |
 | 89 | 2026-11-30 | 功能插件体系父任务（admin-plugin-packages）集成验收与收尾归档 | `53f28e5`, `e1678d8` | `main` |

@@ -835,3 +835,27 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Next Steps
 
 - 无遗留代码事项；本地已推送后可在浏览器手动走查点击复制弹窗创建及获取模型交互
+
+
+## Session 92: 时间线字幕轨、台词自动入轨、成片字幕烧录与视频擦除
+<!-- trellis-session: v=2 fp=70631168863f1901 -->
+
+**Date**: 2026-12-01
+**Task**: 时间线字幕轨、台词自动入轨、成片字幕烧录与视频擦除
+**Branch**: `timeline_subtitle_track`
+
+### Summary
+
+实现 TODO #35 全部 5 项交付物：扩展 DramaCanvas.timeline 字幕契约与单书备份 v22 后置重映射；FFmpeg ASS 安全转义硬烧录、中文字体探测与降级告警；视频节点本地 delogo 与第三方 API 擦除（含忙碌删除保护与分镜派生节点）；前端可视化字幕轨、上游台词一键入轨、SRT 读写、样式预览及弹窗快捷键拦截修复；同步 drama/media-storage 规范、README 与 TODOS，前后端受影响回归门禁全绿。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d0aa9e6` | feat(drama): 支持画布时间线字幕契约、FFmpeg 烧录、单书备份重映射与视频擦除后端 |
+| `4eb93d1` | feat(drama): 新增画布时间线字幕轨、上游台词入轨、SRT 读写与视频擦除前端界面 |
+| `000a91b` | docs(drama): 同步时间线字幕与视频擦除规范、README 及 TODOS 状态 |
+
+### Status
+
+[OK] **Completed**
