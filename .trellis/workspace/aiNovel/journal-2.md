@@ -883,3 +883,27 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 94: 功能插件动态设置框架与短剧 18 项参数配置化
+<!-- trellis-session: v=2 fp=d32f2c4ba32e0308 -->
+
+**Date**: 2026-12-01
+**Task**: 功能插件动态设置框架与短剧 18 项参数配置化
+**Branch**: `main`
+
+### Summary
+
+为功能插件框架新增声明式 settings_schema、独立持久化表 feature_plugin_settings（0091 迁移与安全降级、sqlite_restore 整库备份校验）、管理端 GET/PATCH 与运行时开放只读 GET /api/v1/plugins/{id}/settings 接口、/admin/plugins 卡片设置入口与 /admin/plugins/:pluginId/settings 通用设置页（支持自定义覆写）及前端运行时 usePluginSettings；将短剧 3 组 18 项写死业务配额全面迁移为动态配置，单书备份导入切换为安全封顶校验，并同步 /developers 插件开发文档、README 与 .trellis/spec/ 规范。经 AGY 独立验收：后端 ruff 通过、631 passed / 0 failed；前端 eslint、324 文件 2296 测试与生产构建全部通过。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `269a9c5` | feat(plugins): 新增功能插件动态设置框架、0091 迁移、开放接口及短剧 18 项参数后端配置化 |
+| `1dcbe0e` | feat(plugins): 新增管理后台插件设置页、运行时设置同步、短剧前端动态配额与开发文档 |
+| `d243fa5` | docs(plugins): 同步功能插件动态设置与短剧动态配额规范及 README |
+
+### Status
+
+[OK] **Completed**
