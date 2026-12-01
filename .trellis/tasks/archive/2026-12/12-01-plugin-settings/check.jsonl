@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/feature-plugins.md", "reason": "核查插件设置声明、乐观锁、审计与文档一致性"}
+{"file": ".trellis/spec/frontend/feature-plugins.md", "reason": "核查插件设置界面权限、冲突与主题适配"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端测试隔离、迁移契约与 README 同步门禁"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端类型安全、build、单测与 README 同步门禁"}

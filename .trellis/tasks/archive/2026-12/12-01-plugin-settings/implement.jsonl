@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/feature-plugins.md", "reason": "后端功能插件清单、启停状态、权限、审计与文档一致性契约"}
+{"file": ".trellis/spec/frontend/feature-plugins.md", "reason": "前端功能插件注册、配置刷新与管理页规范"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧插件数据模型、画布配额与单书备份规范"}
+{"file": ".trellis/spec/backend/system-settings.md", "reason": "系统设置乐观锁、来源投影与管理 UI 范式"}
+{"file": ".trellis/tasks/12-01-plugin-settings/research/codebase-audit.md", "reason": "插件框架与短剧 18 项写死参数位置盘点"}
