@@ -797,3 +797,41 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Next Steps
 
 - 无遗留代码事项；如需补充浅色主题桌面截图可在支持浅色偏好的浏览环境打开 / 查看 #drama
+
+
+## Session 91: 模型配置增加复制功能
+<!-- trellis-session: v=2 fp=2de36051d6c4211e -->
+
+**Date**: 2026-12-01
+**Task**: 模型配置增加复制功能
+**Branch**: `main`
+
+### Summary
+
+在模型配置页增加复制功能与复制创建弹窗，并在后端支持安全复用源配置加密 API Key。
+
+### Main Changes
+
+- 后端 AIConfigCreate 支持可选 source_config_id，在写屏障内校验归属并在留空时复用加密 API Key（填新值覆盖、损坏/切无鉴权异常拒绝、生成独立 id 与 instance_key）
+- 前端 AIConfigPage 操作列增加「复制」按钮及 AIConfigModalMode，抽出 utils/aiConfigs.ts 处理副本命名、预填与请求构造，并更新 README 与前后端规范文档
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `6f29912` | feat(backend): 支持基于已有模型配置复制创建并安全复用密钥 |
+| `bf4f80b` | feat(frontend): 模型配置页增加复制功能与创建弹窗 |
+| `4866dd0` | docs: 同步模型配置复制的规范契约与 README 说明 |
+
+### Testing
+
+- [OK] backend: uv run ruff check . 与 uv run pytest -n 4 --dist loadfile（8051 passed, 158 skipped, 19 xfailed）；test_ai_configs 等定向 44 passed
+- [OK] frontend: npm run lint、npm run build（AIConfigPage 23.98 kB）与 npm test（316 文件 2114 用例）全部通过
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 无遗留代码事项；本地已推送后可在浏览器手动走查点击复制弹窗创建及获取模型交互
