@@ -253,5 +253,126 @@
     "source": "n3",
     "target": "n4",
     "allowed": true
+  },
+  {
+    "name": "note连text拒绝",
+    "nodes": [
+      { "id": "n1", "type": "note", "ref_type": null },
+      { "id": "n2", "type": "text", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "text连note拒绝",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "note", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "note连script拒绝",
+    "nodes": [
+      { "id": "n1", "type": "note", "ref_type": null },
+      { "id": "n2", "type": "script", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "script连note拒绝",
+    "nodes": [
+      { "id": "n1", "type": "script", "ref_type": null },
+      { "id": "n2", "type": "note", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "note连image拒绝",
+    "nodes": [
+      { "id": "n1", "type": "note", "ref_type": null },
+      { "id": "n2", "type": "image", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "image连note拒绝",
+    "nodes": [
+      { "id": "n1", "type": "image", "ref_type": null },
+      { "id": "n2", "type": "note", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "note连audio拒绝",
+    "nodes": [
+      { "id": "n1", "type": "note", "ref_type": null },
+      { "id": "n2", "type": "audio", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "audio连note拒绝",
+    "nodes": [
+      { "id": "n1", "type": "audio", "ref_type": null },
+      { "id": "n2", "type": "note", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "note连video拒绝",
+    "nodes": [
+      { "id": "n1", "type": "note", "ref_type": null },
+      { "id": "n2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "video连note拒绝",
+    "nodes": [
+      { "id": "n1", "type": "video", "ref_type": null },
+      { "id": "n2", "type": "note", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "note连note拒绝",
+    "nodes": [
+      { "id": "n1", "type": "note", "ref_type": null },
+      { "id": "n2", "type": "note", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
   }
 ]

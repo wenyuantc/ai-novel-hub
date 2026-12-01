@@ -11,9 +11,12 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 
 from app.plugins.drama.episode_schemas import PositiveId, Revision, Title
 
-NodeType = Literal["text", "image", "video", "audio", "script"]
+NodeType = Literal["text", "image", "video", "audio", "script", "note"]
+ResultKind = Literal["text", "image", "video", "audio", "script"]
 RefType = Literal["look", "scene", "prop", "shot"]
 GroupColor = Literal["default", "blue", "green", "amber", "purple", "rose"]
+NoteColor = GroupColor
+CommentTargetType = Literal["canvas", "image", "video", "audio", "node"]
 EdgeRole = Literal["default", "first_frame", "last_frame", "reference", "audio"]
 ResultStatus = Literal["pending", "generating", "ready", "failed", "cancelled"]
 ResultSource = Literal["generated", "uploaded", "extracted", "edited"]
@@ -116,9 +119,23 @@ class CanvasNodeSettings(StrictModel):
     speed: Annotated[float, Field(ge=0.5, le=2.0)] | None = None
     emotion: Annotated[str, Field(max_length=32)] | None = None
     generate_audio: bool | None = None
+    title: Annotated[str, Field(max_length=100)] | None = None
+    color: NoteColor | None = None
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def clean_note_title(cls, value):
+        if not isinstance(value, str):
+            return value
+        return "".join(c for c in value if unicodedata.category(c) != "Cc").strip()
 
 
 def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any]:
+    if node_type == "note":
+        if set(raw) - {"title", "color"}:
+            raise ValueError("便签节点仅支持设置标题与底色")
+    elif {"title", "color"} & set(raw):
+        raise ValueError("仅便签节点支持设置标题与底色")
     parsed = CanvasNodeSettings.model_validate(raw)
     cleaned = parsed.model_dump(exclude_none=True)
     if node_type == "text":
@@ -143,6 +160,10 @@ def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any
         forbidden = set(cleaned) - {"ai_config_id", "voice", "speed", "emotion"}
         if forbidden:
             raise ValueError("音频节点仅支持设置音色、语速、情绪与模型配置")
+    elif node_type == "note":
+        cleaned.setdefault("color", "amber")
+    else:
+        raise ValueError("不支持的画布节点类型")
     return cleaned
 
 
@@ -168,7 +189,7 @@ class CanvasSummaryOut(StrictModel):
 class CanvasResultOut(StrictModel):
     id: int
     node_id: str
-    kind: NodeType
+    kind: ResultKind
     text: str
     media_object_id: str | None
     poster_object_id: str | None
@@ -253,6 +274,68 @@ class CanvasDetailOut(StrictModel):
     edges: list[CanvasEdgeOut]
     created_at: datetime
     updated_at: datetime
+
+
+# ---------------- 审片批注（不递增画布 revision） ----------------
+
+
+class CanvasCommentReplyCreate(StrictModel):
+    body: Annotated[str, Field(min_length=1, max_length=2000)]
+    operation_id: UUIDStr | None = None
+
+    @field_validator("body", mode="before")
+    @classmethod
+    def clean_body(cls, value):
+        if not isinstance(value, str):
+            return value
+        value = value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+        return "".join(c for c in value if c == "\n" or unicodedata.category(c) != "Cc").strip()
+
+
+class CanvasCommentCreate(CanvasCommentReplyCreate):
+    target_type: CommentTargetType
+    node_id: UUIDStr | None = None
+    result_id: PositiveId | None = None
+    anchor_x: FiniteFloat | None = None
+    anchor_y: FiniteFloat | None = None
+    timecode_ms: Annotated[int, Field(strict=True, ge=0, le=3_600_000)] | None = None
+
+
+class CanvasCommentPatch(StrictModel):
+    resolved: bool
+
+
+class CanvasCommentReplyOut(StrictModel):
+    id: int
+    canvas_id: int
+    node_id: str | None
+    result_id: int | None
+    parent_id: int | None
+    target_type: CommentTargetType
+    anchor_x: float | None
+    anchor_y: float | None
+    timecode_ms: int | None
+    body: str
+    author_id: int | None
+    author_name: str
+    operation_id: str | None
+    resolved: bool
+    resolved_by_id: int | None
+    resolved_by_name: str | None
+    resolved_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class CanvasCommentThreadOut(CanvasCommentReplyOut):
+    result_outdated: bool = False
+    replies: list[CanvasCommentReplyOut] = Field(default_factory=list)
+
+
+class CanvasCommentListOut(StrictModel):
+    items: list[CanvasCommentThreadOut]
+    unresolved_count: int
+    total_count: int
 
 
 # ---------------- 批量操作 ----------------
@@ -748,7 +831,11 @@ class CanvasWorkflowNodeItem(StrictModel):
 
     @model_validator(mode="after")
     def sanitize_settings(self):
-        cleaned = {k: v for k, v in (self.settings or {}).items() if k != "ai_config_id"}
+        cleaned = (
+            self.settings
+            if self.type == "note"
+            else {k: v for k, v in self.settings.items() if k != "ai_config_id"}
+        )
         self.settings = validate_node_settings(self.type, cleaned)
         return self
 

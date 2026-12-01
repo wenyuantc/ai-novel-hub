@@ -1,5 +1,7 @@
-"""短剧无限创作画布的作品备份规则：三张结构表 + 文本结果导出，引用重映射与导入图校验。"""
+"""短剧画布的作品备份规则：结构、文本结果与审片批注的重映射及校验。"""
 
+import hashlib
+import json
 from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
@@ -12,7 +14,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import BadRequestError
 from app.plugins.drama import canvas_models as cm
 from app.plugins.drama import models as m
-from app.plugins.drama.canvas_schemas import CanvasTimelineIn, CanvasViewport, validate_node_settings
+from app.plugins.drama.canvas_schemas import (
+    CANVAS_TEXT_MAX,
+    CanvasCommentCreate,
+    CanvasTimelineIn,
+    CanvasViewport,
+    validate_node_settings,
+)
 from app.plugins.drama.services.canvas import (
     MAX_CANVASES_PER_SERIES,
     MAX_GROUPS_PER_CANVAS,
@@ -20,6 +28,7 @@ from app.plugins.drama.services.canvas import (
     MAX_RESULTS_PER_NODE,
     validate_connection,
 )
+from app.plugins.drama.services.canvas_comments import MAX_COMMENTS_PER_CANVAS, validate_comment_anchor
 from app.services.project_transfer import remap
 from app.services.project_transfer.rules import TableRule
 
@@ -64,6 +73,8 @@ def remap_result_params(value: Any, ctx: remap.RemapContext) -> dict[str, Any]:
 
 
 def remap_node_row(values: dict[str, Any], ctx: remap.RemapContext) -> dict[str, Any]:
+    if values.get("type") == "note":
+        values = {**values, "settings": validate_node_settings("note", values.get("settings") or {})}
     ref_type = values.get("ref_type")
     ref_id = values.get("ref_id")
     if ref_type in _REF_TABLES and isinstance(ref_id, int):
@@ -134,17 +145,45 @@ CANVAS_TRANSFER_RULES = (
         exclude=("media_object_id", "poster_object_id", "duration_ms", "job_id", "task_id"),
         json_refs={"params": remap_result_params},
     ),
+    TableRule(
+        "drama_canvas_comments",
+        cm.DramaCanvasComment,
+        lambda pid: cm.DramaCanvasComment.canvas_id.in_(_canvases(pid)),
+        fk={
+            "canvas_id": "drama_canvases",
+            "node_id": "drama_canvas_nodes",
+            "parent_id": "drama_canvas_comments",
+        },
+        deferred=frozenset({"parent_id"}),
+        # 媒体结果、原实例身份与去重凭据均不跨作品恢复。
+        exclude=("result_id", "result_id_snapshot", "author_id", "resolved_by_id", "operation_id"),
+    ),
 )
 
 
 async def canvas_backup_state(db: AsyncSession, pid: int) -> tuple:
-    return tuple(
+    canvases = tuple(
         await db.execute(
             select(cm.DramaCanvas.id, cm.DramaCanvas.revision)
             .where(cm.DramaCanvas.series_id.in_(_series(pid)))
             .order_by(cm.DramaCanvas.id)
         )
     )
+    # 批注不改变画布 revision。逐行摘要也捕捉同秒更新、非最大时间行修改，
+    # 以及外键 SET NULL（数据库不会自动更新 updated_at）引起的变化。
+    digest = hashlib.sha256()
+    count = 0
+    rows = await db.stream(
+        select(cm.DramaCanvasComment.__table__)
+        .where(cm.DramaCanvasComment.canvas_id.in_(_canvases(pid)))
+        .order_by(cm.DramaCanvasComment.id)
+        .execution_options(yield_per=500)
+    )
+    async for row in rows:
+        digest.update(json.dumps(tuple(row), ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8"))
+        digest.update(b"\n")
+        count += 1
+    return canvases, (count, digest.hexdigest())
 
 
 async def canvas_has_media_results(db: AsyncSession, pid: int) -> bool:
@@ -174,6 +213,7 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
     nodes = tables["drama_canvas_nodes"]
     edges = tables["drama_canvas_edges"]
     results = tables["drama_canvas_results"]
+    comments = tables["drama_canvas_comments"]
 
     # 画布上限与基础字段
     canvas_series: dict[int, int] = {}
@@ -248,6 +288,8 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
         ntype = row.get("type")
         if ntype not in cm.CANVAS_NODE_TYPES:
             raise BadRequestError("短剧画布节点类型不合法")
+        if ntype == "note" and len(row.get("text", "")) > CANVAS_TEXT_MAX:
+            raise BadRequestError(f"短剧画布便签正文不能超过 {CANVAS_TEXT_MAX} 字")
         width, height = row.get("width"), row.get("height")
         if (width is not None and width <= 0) or (height is not None and height <= 0):
             raise BadRequestError("短剧画布节点尺寸必须为正数")
@@ -265,8 +307,11 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
                     raise BadRequestError("短剧画布节点引用了其他短剧的素材")
         else:
             raw_settings = row.get("settings") or {}
-            cleaned = {k: v for k, v in raw_settings.items() if k != "ai_config_id"}
             try:
+                # 便签不能借 ai_config_id 的跨实例清理路径夹带 AI 参数。
+                cleaned = raw_settings if ntype == "note" else {
+                    k: v for k, v in raw_settings.items() if k != "ai_config_id"
+                }
                 validate_node_settings(ntype, cleaned)
             except Exception as exc:  # noqa: BLE001
                 raise BadRequestError("短剧画布节点参数不合法") from exc
@@ -285,6 +330,8 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
         for item in (*timeline.clips, *timeline.audio_tracks):
             if node_canvas.get(item.node_id) != row["id"]:
                 raise BadRequestError("短剧画布时间线跨画布或引用了不存在的节点")
+            if nodes_by_canvas[row["id"]][item.node_id].type == "note":
+                raise BadRequestError("短剧画布便签节点不能加入时间线")
 
     # 连线校验（同画布、禁自连、禁重边、类型与角色规则、禁环）
     edges_by_canvas: dict[int, set[tuple[str, str]]] = {}
@@ -323,3 +370,64 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
         per_node_results[nid] += 1
         if per_node_results[nid] > MAX_RESULTS_PER_NODE:
             raise BadRequestError(f"短剧画布单节点结果数量超过上限 {MAX_RESULTS_PER_NODE}")
+
+    _validate_comments(comments, canvas_series, node_canvas, nodes_by_canvas)
+
+
+def _validate_comments(
+    comments: list[dict[str, Any]],
+    canvases: dict[int, int],
+    node_canvas: dict[str, int],
+    nodes_by_canvas: dict[int, dict[str, _BackupNode]],
+) -> None:
+    by_id = {row["id"]: row for row in comments}
+    per_canvas = Counter()
+    for row in comments:
+        cid, nid, target = row["canvas_id"], row.get("node_id"), row["target_type"]
+        per_canvas[cid] += 1
+        if per_canvas[cid] > MAX_COMMENTS_PER_CANVAS:
+            raise BadRequestError(f"单块画布审片批注数量超过上限 {MAX_COMMENTS_PER_CANVAS}")
+        if cid not in canvases or (nid is not None and node_canvas.get(nid) != cid):
+            raise BadRequestError("短剧画布审片批注跨画布或引用了不存在的节点")
+        if target not in cm.CANVAS_COMMENT_TARGET_TYPES:
+            raise BadRequestError("短剧画布审片批注目标类型不合法")
+        author = row["author_name"]
+        if not author.strip() or len(author) > 64:
+            raise BadRequestError("短剧画布审片批注署名须为 1 到 64 字")
+        resolved = row.get("resolved", False)
+        resolver, resolved_at = row.get("resolved_by_name"), row.get("resolved_at")
+        if resolved:
+            if not isinstance(resolver, str) or not resolver.strip() or len(resolver) > 64 or resolved_at is None:
+                raise BadRequestError("已解决审片批注缺少有效的解决署名或时间")
+        elif resolver is not None or resolved_at is not None:
+            raise BadRequestError("未解决审片批注不能包含解决署名或时间")
+
+        parent_id = row.get("parent_id")
+        x, y, timecode = row.get("anchor_x"), row.get("anchor_y"), row.get("timecode_ms")
+        if parent_id is not None:
+            parent = by_id.get(parent_id)
+            if parent is None or parent_id == row["id"] or parent.get("parent_id") is not None:
+                raise BadRequestError("审片批注回复必须引用顶层批注，不能自引用或嵌套第三层")
+            if (parent["canvas_id"], parent.get("node_id"), parent["target_type"]) != (cid, nid, target):
+                raise BadRequestError("审片批注回复不能跨画布、跨节点或改变目标类型")
+            if x is not None or y is not None or timecode is not None or resolved:
+                raise BadRequestError("审片批注回复不能包含锚点、时间码或已解决状态")
+            # 用父批注的锚点验证回复正文，回复自身不重复存储定位信息。
+            x, y, timecode = parent.get("anchor_x"), parent.get("anchor_y"), parent.get("timecode_ms")
+        try:
+            parsed = CanvasCommentCreate(
+                target_type=target, node_id=nid, anchor_x=x, anchor_y=y,
+                timecode_ms=timecode, body=row["body"],
+            )
+        except ValueError as exc:
+            raise BadRequestError("短剧画布审片批注正文、坐标或时间码不合法") from exc
+        if parsed.body != row["body"]:
+            raise BadRequestError("短剧画布审片批注正文必须已清理控制字符及首尾空白")
+        node = nodes_by_canvas.get(cid, {}).get(nid)
+        try:
+            validate_comment_anchor(
+                target, node_type=node.type if node is not None else None, node_id=nid,
+                result_id=None, anchor_x=x, anchor_y=y, timecode_ms=timecode,
+            )
+        except ValueError as exc:
+            raise BadRequestError(f"短剧画布审片批注锚点不合法：{exc}") from exc

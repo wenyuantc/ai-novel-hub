@@ -43,7 +43,10 @@ def compute_input_fingerprint(
         for k in _STALE_RELEVANT_SETTINGS
         if k in settings and settings[k] is not None
     }
-    ordered_upstreams = sorted(upstreams, key=lambda item: (item.edge_role, item.node_id))
+    ordered_upstreams = sorted(
+        (item for item in upstreams if item.out_kind != "note"),
+        key=lambda item: (item.edge_role, item.node_id),
+    )
     payload = {
         "type": node_type,
         "text": (node_text or "").strip(),
@@ -101,7 +104,12 @@ def compute_canvas_stale_map(
     indegree: dict[str, int] = {n.id: 0 for n in nodes}
 
     for edge in edges:
-        if edge.source_id in nodes_by_id and edge.target_id in nodes_by_id:
+        if (
+            edge.source_id in nodes_by_id
+            and edge.target_id in nodes_by_id
+            and nodes_by_id[edge.source_id].type != "note"
+            and nodes_by_id[edge.target_id].type != "note"
+        ):
             role = getattr(edge, "role", "default") or "default"
             incoming[edge.target_id].append((edge.source_id, role))
             outgoing[edge.source_id].append(edge.target_id)
@@ -129,7 +137,7 @@ def compute_canvas_stale_map(
     stale_map: dict[str, tuple[bool, str]] = {}
     for nid in topo:
         node = nodes_by_id[nid]
-        if node.ref_type is not None:
+        if node.type == "note" or node.ref_type is not None:
             stale_map[nid] = (False, "")
             continue
         cur = current_results_by_id.get(node.current_result_id) if node.current_result_id is not None else None

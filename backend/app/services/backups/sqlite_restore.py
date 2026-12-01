@@ -22,6 +22,19 @@ def _snapshot_revision(path: Path) -> str:
         versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
         if len(versions) != 1 or not isinstance(revision := versions[0][0], str) or not revision.isdecimal():
             raise ValueError("无法识别快照的迁移版本")
+        comments = "drama_canvas_comments"
+        if (comments in tables) != (int(revision) >= 90):
+            raise ValueError("快照的短剧画布审片批注表和迁移版本不一致")
+        comment_columns = {
+            "id", "canvas_id", "node_id", "result_id", "result_id_snapshot", "parent_id", "target_type",
+            "anchor_x", "anchor_y",
+            "timecode_ms", "body", "author_id", "author_name", "operation_id", "resolved", "resolved_by_id",
+            "resolved_by_name", "resolved_at", "created_at", "updated_at",
+        }
+        if comments in tables and not comment_columns <= {
+            row[1] for row in db.execute("PRAGMA table_info(drama_canvas_comments)")
+        }:
+            raise ValueError("快照的短剧画布审片批注表不完整")
         drama_canvas_v3 = {
             "drama_canvas_exports": {
                 "id", "canvas_id", "task_id", "status", "params", "media_object_id", "duration_ms",

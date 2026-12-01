@@ -13,6 +13,7 @@ from app.models.ai_external_jobs import AiExternalJob
 from app.models.media import MediaObject
 from app.plugins.drama.canvas_models import (
     DramaCanvas,
+    DramaCanvasComment,
     DramaCanvasEdge,
     DramaCanvasExport,
     DramaCanvasGroup,
@@ -77,6 +78,8 @@ def validate_edge_role(
     edge_key: tuple[str, str] | None = None,
 ) -> str | None:
     """校验连线角色与首尾帧唯一性约束；返回中文错误或 None。"""
+    if source.type == "note" or target.type == "note":
+        return "便签节点不支持连线"
     src_kind = output_kind(source)
     if role in ("first_frame", "last_frame"):
         if src_kind != "image" or target.type != "video":
@@ -113,6 +116,8 @@ def validate_connection(
     target = nodes_by_id.get(target_id)
     if source is None or target is None:
         return "连线的源节点或目标节点不存在"
+    if source.type == "note" or target.type == "note":
+        return "便签节点不支持连线"
     if source_id == target_id:
         return "不能将节点连接到自身"
     if (source_id, target_id) in edges:
@@ -398,6 +403,7 @@ async def delete_canvas(db: AsyncSession, actor: int, canvas_id: int) -> None:
     series, canvas = await get_canvas(db, actor, canvas_id, write=True)
     node_ids = list(await db.scalars(select(DramaCanvasNode.id).where(DramaCanvasNode.canvas_id == canvas.id)))
     await require_nodes_idle(db, series.project_id, node_ids)
+    await _delete_canvas_comments(db, canvas.id)
     await discard_canvas_exports(db, series.project_id, [canvas.id])
     await db.execute(delete(DramaCanvasExport).where(DramaCanvasExport.canvas_id == canvas.id))
     if node_ids:
@@ -414,6 +420,15 @@ async def delete_canvas(db: AsyncSession, actor: int, canvas_id: int) -> None:
     await db.execute(delete(DramaCanvasGroup).where(DramaCanvasGroup.canvas_id == canvas.id))
     await db.delete(canvas)
     await db.commit()
+
+
+async def _delete_canvas_comments(db: AsyncSession, canvas_id: int, *, node_id: str | None = None) -> None:
+    """先删回复再删根，避免自引用清理时将回复临时变为非法的无锚点根批注。"""
+    conditions = [DramaCanvasComment.canvas_id == canvas_id]
+    if node_id is not None:
+        conditions.append(DramaCanvasComment.node_id == node_id)
+    await db.execute(delete(DramaCanvasComment).where(*conditions, DramaCanvasComment.parent_id.is_not(None)))
+    await db.execute(delete(DramaCanvasComment).where(*conditions))
 
 
 async def build_canvas_detail(db: AsyncSession, series: DramaSeries, canvas: DramaCanvas) -> CanvasDetailOut:
@@ -687,6 +702,7 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                 if node is None:
                     raise NotFoundError("画布节点不存在")
                 await require_nodes_idle(db, series.project_id, [node.id])
+                await _delete_canvas_comments(db, canvas.id, node_id=node.id)
                 node_results = list(
                     await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.node_id == node.id))
                 )
@@ -767,6 +783,8 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                 node = nodes_by_id.get(op.node_id)
                 if node is None:
                     raise NotFoundError("画布节点不存在")
+                if node.type == "note":
+                    raise BadRequestError("便签节点不支持设置当前结果")
                 if node.ref_type is not None:
                     raise BadRequestError("引用节点不支持切换结果")
                 if op.result_id is None:

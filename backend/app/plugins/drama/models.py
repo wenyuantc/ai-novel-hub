@@ -228,7 +228,10 @@ class DramaEpisodeModelPreference(Base):
 
 
 # 独立模块不导入本文件，避免插件登记期间的模型循环导入。
+from app.plugins.drama.canvas_models import CANVAS_COMMENT_TARGET_TYPES as CANVAS_COMMENT_TARGET_TYPES  # noqa: E402
+from app.plugins.drama.canvas_models import CANVAS_NOTE_COLORS as CANVAS_NOTE_COLORS  # noqa: E402
 from app.plugins.drama.canvas_models import DramaCanvas as DramaCanvas  # noqa: E402
+from app.plugins.drama.canvas_models import DramaCanvasComment as DramaCanvasComment  # noqa: E402
 from app.plugins.drama.canvas_models import DramaCanvasEdge as DramaCanvasEdge  # noqa: E402
 from app.plugins.drama.canvas_models import DramaCanvasExport as DramaCanvasExport  # noqa: E402
 from app.plugins.drama.canvas_models import DramaCanvasGroup as DramaCanvasGroup  # noqa: E402

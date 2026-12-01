@@ -14,6 +14,7 @@ from app.core.security import hash_password
 from app.models import AnnotationMessage, Project, Task, User
 from app.models.entities import FINISHED_TASK_STATUSES
 from app.models.two_step import TwoStepFactor
+from app.plugins.drama.canvas_models import DramaCanvasComment
 from app.schemas.admin import (
     AdminResourceUsage,
     AdminUserCreate,
@@ -270,6 +271,14 @@ async def delete_user(db: AsyncSession, actor: User, user_id: int) -> None:
             await db.execute(update(AnnotationMessage).where(authored).values(
                 author_name="已注销用户", operation_id=None,
             ))
+        canvas_authored = DramaCanvasComment.author_id == user_id
+        if await db.scalar(select(DramaCanvasComment.id).where(canvas_authored).limit(1)) is not None:
+            await db.execute(update(DramaCanvasComment).where(canvas_authored).values(
+                author_name="已注销用户", operation_id=None,
+            ))
+        canvas_resolved = DramaCanvasComment.resolved_by_id == user_id
+        if await db.scalar(select(DramaCanvasComment.id).where(canvas_resolved).limit(1)) is not None:
+            await db.execute(update(DramaCanvasComment).where(canvas_resolved).values(resolved_by_name="已注销用户"))
         await db.delete(user)
         await audit.commit(flush_fn=_flush_user_delete)
 

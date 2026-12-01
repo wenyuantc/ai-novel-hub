@@ -29,7 +29,7 @@ import re
 import types
 import typing
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from functools import cache
 from typing import Any
@@ -111,6 +111,7 @@ TABLE_LABELS: dict[str, str] = {
     "scenes": "场景",
     "annotation_threads": "批注讨论",
     "annotation_messages": "批注留言",
+    "drama_canvas_comments": "画布审片批注",
     "scene_moves": "场景移动记录",
     "scene_documents": "场景格式",
     "scene_sections": "正文区块",
@@ -633,6 +634,9 @@ _V20_DRAMA_CANVAS_TABLES = (
 # v21 引入短剧画布分组框表及节点分组归属。
 _V21_DRAMA_CANVAS_GROUP_TABLES = ("drama_canvas_groups",)
 
+# v23 引入画布便签与审片批注；用户/媒体身份字段不跨作品导入。
+_V23_DRAMA_CANVAS_COMMENT_TABLES = ("drama_canvas_comments",)
+
 
 def _migrate_v18_to_v19(data: dict[str, Any]) -> dict[str, Any]:
     if isinstance(tables := data.get("tables"), dict):
@@ -697,8 +701,23 @@ def _migrate_v21_to_v22(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _migrate_v22_to_v23(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        for name in _V23_DRAMA_CANVAS_COMMENT_TABLES:
+            if tables.get(name, []) != []:
+                raise BadRequestError("旧版备份不支持短剧画布审片批注资料，请使用原始版本文件")
+            tables[name] = []
+        nodes = tables.get("drama_canvas_nodes")
+        if isinstance(nodes, list) and any(isinstance(row, dict) and row.get("type") == "note" for row in nodes):
+            raise BadRequestError("旧版备份不支持短剧画布便签节点，请使用原始版本文件")
+    return data
+
+
 def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
     """按版本逐级升级到当前版本。"""
+    # 必须先检查原始文件，不能让较早的迁移把未来资料静默丢弃。
+    if version < 23:
+        _migrate_v22_to_v23(data)
     if version < 14 and isinstance(tables := data.get("tables"), dict):
         if any(table in tables and tables[table] != [] for table in REVISION_TABLES):
             raise BadRequestError("旧版备份不支持批量修订历史，请使用原始版本文件")
@@ -735,6 +754,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         19: _migrate_v19_to_v20,
         20: _migrate_v20_to_v21,
         21: _migrate_v21_to_v22,
+        22: _migrate_v22_to_v23,
     }
     while version < VERSION:
         data = steps[version](data)
@@ -1871,6 +1891,19 @@ class _Importer:
                 .execution_options(synchronize_session=False)
             )
 
+    async def _canvas_comments(self, rule: TableRule, rows: list[dict[str, Any]]) -> None:
+        """先恢复根批注，再写回复，避免临时无锚点根行违反数据库 CHECK。"""
+        roots = sorted((row for row in rows if row.get("parent_id") is None), key=lambda row: row["id"])
+        replies = sorted((row for row in rows if row.get("parent_id") is not None), key=lambda row: row["id"])
+        await self._table(rule, roots)
+        root_ids = self.maps[rule.table]
+        root_objects = self.objects[rule.table]
+        # 注册表仍声明自引用 deferred；批注已校验为严格两层，回复可直接引用
+        # 已分配的父 ID，因此无需先写 NULL 再 UPDATE，原 updated_at 直接保留。
+        await self._table(replace(rule, deferred=frozenset()), replies)
+        self.maps[rule.table] = {**root_ids, **self.maps[rule.table]}
+        self.objects[rule.table] = root_objects + self.objects[rule.table]
+
     async def _backfill(self) -> None:
         for rule, new_id, col, old, updated_at in self.deferred:
             target = self.maps[rule.fk[col]].get(old)
@@ -1946,6 +1979,9 @@ class _Importer:
             rows = self.backup.tables.get(rule.table) or []
             if rule.table == "relationship_types":
                 await self._relationship_types(rows)
+                continue
+            if rule.table == "drama_canvas_comments":
+                await self._canvas_comments(rule, rows)
                 continue
             await self._table(rule, rows)
         await self._backfill()

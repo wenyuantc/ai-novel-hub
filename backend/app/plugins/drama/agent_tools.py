@@ -24,11 +24,13 @@ from app.plugins.drama.canvas_models import (
     DramaCanvasWorkflow,
 )
 from app.plugins.drama.canvas_schemas import (
+    CANVAS_TEXT_MAX,
     CanvasOpsRequest,
     EdgeRole,
     GroupColor,
     ImageAspectRatio,
     NodeType,
+    NoteColor,
     RefType,
     UUIDStr,
     VideoResolution,
@@ -121,6 +123,8 @@ async def _require_project_canvas(
 
 
 def _default_node_size(node_type: str) -> tuple[float, float]:
+    if node_type == "note":
+        return 260.0, 200.0
     if node_type == "script":
         return 340.0, 320.0
     if node_type == "audio":
@@ -299,8 +303,8 @@ async def _op_get_canvas(ctx: ToolCtx, args: CanvasGetArgs) -> dict[str, Any]:
                 "ref_type": n.ref_type,
                 "ref_id": n.ref_id,
                 "ref_title": n.reference.title if n.reference else None,
-                "text": n.text[:400],
-                "settings": n.settings,
+                "text": "" if n.type == "note" else n.text[:400],
+                "settings": {"color": n.settings.get("color", "amber")} if n.type == "note" else n.settings,
                 "status": n.current_result.status if n.current_result else (
                     n.latest_result.status if n.latest_result else "empty"
                 ),
@@ -350,6 +354,8 @@ class AgentNodeSettings(EmptyArgs):
     speed: float | None = Field(default=None, ge=0.5, le=2.0, description="音频语速：0.5 到 2.0")
     emotion: str | None = Field(default=None, max_length=32, description="音频情绪标签")
     generate_audio: bool | None = Field(default=None, description="视频节点是否开启原生音轨")
+    title: str | None = Field(default=None, max_length=100, description="仅便签节点：标题")
+    color: NoteColor | None = Field(default=None, description="仅便签节点：6 种语义底色，默认 amber")
 
 
 class AgentBuildGroupItem(EmptyArgs):
@@ -360,18 +366,20 @@ class AgentBuildGroupItem(EmptyArgs):
 
 class AgentBuildNodeItem(EmptyArgs):
     key: str = Field(min_length=1, max_length=40, description="本批次节点临时键，供 edges 引用")
-    type: NodeType = Field(description="节点类型：text | script | image | audio | video")
-    text: str = Field(default="", max_length=8000, description="提示词/台词/剧情文本")
+    type: NodeType = Field(description="节点类型：text | script | image | audio | video | note（便签不能运行或连线）")
+    text: str = Field(default="", max_length=CANVAS_TEXT_MAX, description="提示词/台词/剧情文本或便签备注")
     group_key: str | None = Field(default=None, max_length=40, description="归属分组的 key")
     ref_type: RefType | None = Field(default=None, description="可选：引用剧内资产类型 look|scene|prop|shot")
     ref_id: int | None = Field(default=None, gt=0, description="可选：引用剧内资产 ID")
     settings: AgentNodeSettings = Field(
         default_factory=AgentNodeSettings,
-        description="节点参数（如 aspect_ratio/shot_count/voice）",
+        description="节点参数（如 aspect_ratio/shot_count/voice；便签仅 title/color）",
     )
 
     @model_validator(mode="after")
     def _validate_item(self):
+        if self.type != "note" and len(self.text) > 8000:
+            raise ValueError("生成节点文本不能超过 8000 字")
         if (self.ref_type is None) != (self.ref_id is None):
             raise ValueError("ref_type 与 ref_id 必须同时提供或同时省略")
         validate_node_settings(self.type, self.settings.model_dump(exclude_none=True))
@@ -482,7 +490,11 @@ async def _preview_build_graph(ctx: ToolCtx, args: CanvasBuildGraphArgs) -> dict
             "field": f"canvas.{canvas.id}.add_node.{n.key}",
             "label": f"新建 {n.type} 节点 ({n.key})",
             "before": None,
-            "after": (f"引用 {n.ref_type}#{n.ref_id}" if n.ref_type else n.text[:80] or "空节点"),
+            "after": (
+                "便签正文" if n.type == "note"
+                else f"引用 {n.ref_type}#{n.ref_id}" if n.ref_type
+                else n.text[:80] or "空节点"
+            ),
         }
         for n in args.nodes
     ] + [
@@ -523,7 +535,7 @@ async def _op_build_graph(ctx: ToolCtx, args: CanvasBuildGraphArgs) -> dict[str,
 
 class AgentNodeUpdateItem(EmptyArgs):
     node_id: UUIDStr
-    text: str | None = Field(default=None, max_length=8000)
+    text: str | None = Field(default=None, max_length=CANVAS_TEXT_MAX)
     settings: AgentNodeSettings | None = None
     group_id: UUIDStr | None = None
 
@@ -564,13 +576,15 @@ async def _build_update_ops(ctx: ToolCtx, args: CanvasUpdateNodesArgs):
         op: dict[str, Any] = {"op": "update_node", "id": u.node_id}
         fields = u.model_fields_set
         if "text" in fields and u.text is not None:
+            if node.type != "note" and len(u.text) > 8000:
+                raise BadRequestError("生成节点文本不能超过 8000 字")
             op["text"] = u.text
             diff.append(
                 {
                     "field": f"node.{u.node_id}.text",
                     "label": f"节点 {u.node_id[:8]} 文本",
-                    "before": node.text[:80],
-                    "after": u.text[:80],
+                    "before": "便签正文" if node.type == "note" else node.text[:80],
+                    "after": "便签正文" if node.type == "note" else u.text[:80],
                 }
             )
         if "settings" in fields and u.settings is not None:
@@ -580,8 +594,8 @@ async def _build_update_ops(ctx: ToolCtx, args: CanvasUpdateNodesArgs):
                 {
                     "field": f"node.{u.node_id}.settings",
                     "label": f"节点 {u.node_id[:8]} 参数",
-                    "before": node.settings,
-                    "after": op["settings"],
+                    "before": {"color": node.settings.get("color", "amber")} if node.type == "note" else node.settings,
+                    "after": {"color": op["settings"]["color"]} if node.type == "note" else op["settings"],
                 }
             )
         if "group_id" in fields:
@@ -802,7 +816,7 @@ async def _build_delete_ops(ctx: ToolCtx, args: CanvasDeleteElementsArgs):
                 {
                     "field": f"node.{nid}",
                     "label": f"删除 {node.type} 节点 ({nid[:8]})",
-                    "before": node.text[:60] or node.type,
+                    "before": "便签正文" if node.type == "note" else node.text[:60] or node.type,
                     "after": None,
                 }
             )
@@ -879,12 +893,14 @@ async def _resolve_run_order(
         if grp is None:
             raise NotFoundError("指定分组不存在")
         for n in all_nodes:
-            if n.group_id == args.group_id and n.ref_type is None:
+            if n.group_id == args.group_id and n.ref_type is None and n.type != "note":
                 target_set.add(n.id)
     for nid in args.node_ids:
         node = by_id.get(nid)
         if node is None:
             raise NotFoundError(f"节点不存在：{nid}")
+        if node.type == "note":
+            raise BadRequestError(f"节点 {nid[:8]} 为便签节点，不能直接生成")
         if node.ref_type is not None:
             raise BadRequestError(f"节点 {nid[:8]} 为只读引用节点，不能直接生成")
         target_set.add(nid)
@@ -975,7 +991,7 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="drama_canvas_update_nodes",
-        description="批量更新短剧画布已有节点的提示词文本、参数设置、归属分组或连线角色（首帧/尾帧/参考/音轨）（需用户确认）。",
+        description="批量更新短剧画布已有节点的提示词文本、便签正文/标题/底色、参数设置、归属分组或连线角色（首帧/尾帧/参考/音轨）（需用户确认）。",
         schema=CanvasUpdateNodesArgs,
         kind="small",
         operation=_op_update_nodes,
@@ -1002,7 +1018,7 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="drama_canvas_run_nodes",
-        description="提议按上下游拓扑顺序依次启动指定节点或整组节点的后台生成任务（需用户确认）。",
+        description="提议按上下游拓扑顺序依次启动指定节点或整组节点的后台生成任务；整组跳过便签，显式指定便签会拒绝（需用户确认）。",
         schema=CanvasRunNodesArgs,
         kind="task",
         operation=_op_run_nodes,

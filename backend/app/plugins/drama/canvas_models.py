@@ -1,16 +1,32 @@
 """短剧无限创作画布的数据模型：结构（画布、节点、连线）与结果分表存储。"""
 
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import JSON, CheckConstraint, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
 
-CANVAS_NODE_TYPES = ("text", "image", "video", "audio", "script")
+CANVAS_NODE_TYPES = ("text", "image", "video", "audio", "script", "note")
 CANVAS_REF_TYPES = ("look", "scene", "prop", "shot")
 CANVAS_GROUP_COLORS = ("default", "blue", "green", "amber", "purple", "rose")
+CANVAS_NOTE_COLORS = CANVAS_GROUP_COLORS
+CANVAS_COMMENT_TARGET_TYPES = ("canvas", "image", "video", "audio", "node")
 CANVAS_EDGE_ROLES = ("default", "first_frame", "last_frame", "reference", "audio")
 CANVAS_RESULT_STATUSES = ("pending", "generating", "ready", "failed", "cancelled")
 CANVAS_RESULT_SOURCES = ("generated", "uploaded", "extracted", "edited")
@@ -68,7 +84,7 @@ class DramaCanvasNode(TimestampMixin, Base):
 
     __tablename__ = "drama_canvas_nodes"
     __table_args__ = (
-        CheckConstraint("type IN ('text','image','video','audio','script')", name="type"),
+        CheckConstraint("type IN ('text','image','video','audio','script','note')", name="type"),
         CheckConstraint("(ref_type IS NULL) = (ref_id IS NULL)", name="ref_pair"),
         CheckConstraint("ref_type IS NULL OR ref_type IN ('look','scene','prop','shot')", name="ref_type"),
         CheckConstraint("ref_id IS NULL OR ref_id >= 0", name="ref_id"),
@@ -163,6 +179,60 @@ class DramaCanvasResult(TimestampMixin, Base):
     params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
     error_message: Mapped[str] = mapped_column(Text, default="", server_default="")
     source: Mapped[str] = mapped_column(String(16), default="generated", server_default="generated")
+
+
+class DramaCanvasComment(TimestampMixin, Base):
+    """独立于结构修订号的审片批注；仅允许顶层批注与一层回复。"""
+
+    __tablename__ = "drama_canvas_comments"
+    __table_args__ = (
+        CheckConstraint("target_type IN ('canvas','image','video','audio','node')", name="target_type"),
+        CheckConstraint("(anchor_x IS NULL) = (anchor_y IS NULL)", name="anchor_pair"),
+        CheckConstraint("timecode_ms IS NULL OR (timecode_ms >= 0 AND timecode_ms <= 3600000)", name="timecode"),
+        CheckConstraint(
+            "parent_id IS NOT NULL OR target_type <> 'canvas' OR "
+            "(node_id IS NULL AND anchor_x IS NOT NULL AND anchor_y IS NOT NULL AND timecode_ms IS NULL)",
+            name="canvas_anchor",
+        ),
+        CheckConstraint("parent_id IS NOT NULL OR target_type = 'canvas' OR node_id IS NOT NULL", name="node_required"),
+        CheckConstraint("parent_id IS NULL OR parent_id <> id", name="parent_not_self"),
+        CheckConstraint(
+            "parent_id IS NULL OR (anchor_x IS NULL AND anchor_y IS NULL AND timecode_ms IS NULL AND NOT resolved)",
+            name="reply_clean",
+        ),
+        UniqueConstraint("author_id", "operation_id", name="uq_drama_canvas_comments_author_operation"),
+        Index("ix_drama_canvas_comments_canvas_parent", "canvas_id", "parent_id", "id"),
+        Index("ix_drama_canvas_comments_node", "node_id", "id"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    canvas_id: Mapped[int] = mapped_column(ForeignKey("drama_canvases.id", ondelete="CASCADE"), index=True)
+    node_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("drama_canvas_nodes.id", ondelete="CASCADE"), nullable=True
+    )
+    result_id: Mapped[int | None] = mapped_column(
+        ForeignKey("drama_canvas_results.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    # 媒体结果被删除后，仍可区别“曾绑定版本”与单书导入的无绑定状态。
+    result_id_snapshot: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("drama_canvas_comments.id", ondelete="CASCADE"), index=True, nullable=True
+    )
+    target_type: Mapped[str] = mapped_column(String(16))
+    anchor_x: Mapped[float | None] = mapped_column(Float, nullable=True)
+    anchor_y: Mapped[float | None] = mapped_column(Float, nullable=True)
+    timecode_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    body: Mapped[str] = mapped_column(Text)
+    author_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    author_name: Mapped[str] = mapped_column(String(64))
+    operation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    resolved: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    resolved_by_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    resolved_by_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class DramaCanvasWorkflow(TimestampMixin, Base):

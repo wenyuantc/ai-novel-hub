@@ -813,7 +813,7 @@ async def test_timeline_backup_v22_roundtrip_remaps_video_audio_and_preserves_su
     assert saved.status_code == 200, saved.text
     saved_timeline = saved.json()["timeline"]
     exported = await _backup(client, project["id"])
-    assert (exported["version"], exported["app_schema"]) == (22, "0089")
+    assert (exported["version"], exported["app_schema"]) == (23, "0090")
     old_row = exported["tables"]["drama_canvases"][0]
     assert old_row["timeline"] == saved_timeline
     restored = await _import(client, exported)

@@ -26,6 +26,8 @@ KIND = "drama.canvas"
 
 
 def model_type_for_node(node_type: str) -> str:
+    if node_type == "note":
+        raise BadRequestError("便签节点不支持 AI 生成")
     if node_type == "script":
         return "text"
     if node_type in ("text", "image", "video", "audio"):
@@ -82,7 +84,12 @@ def assemble_inputs(
     max_reference_images: int | None = None,
 ) -> AssembledInputs:
     """纯函数：按从上到下、从左到右排序上游节点，分离首尾帧/参考图/音轨并计算输入指纹。"""
-    ordered = sorted(upstreams, key=lambda item: (item.y, item.x, item.node_id))
+    if target_type == "note":
+        raise BadRequestError("便签节点不支持生成或输入预览")
+    ordered = sorted(
+        (item for item in upstreams if item.node_type != "note"),
+        key=lambda item: (item.y, item.x, item.node_id),
+    )
     upstream_texts: list[str] = []
     text_node_ids: list[str] = []
     first_frame_node: dict[str, Any] | None = None
@@ -228,7 +235,9 @@ async def load_upstream_snapshots(
     up_nodes = list(
         await db.scalars(
             select(DramaCanvasNode).where(
-                DramaCanvasNode.canvas_id == canvas.id, DramaCanvasNode.id.in_(source_ids)
+                DramaCanvasNode.canvas_id == canvas.id,
+                DramaCanvasNode.id.in_(source_ids),
+                DramaCanvasNode.type != "note",
             )
         )
     )
@@ -377,6 +386,8 @@ async def prepare_node_inputs(
     max_reference_images: int | None,
     strict: bool = True,
 ) -> AssembledInputs:
+    if node.type == "note":
+        raise BadRequestError("便签节点不支持生成或输入预览")
     if node.ref_type is not None:
         raise BadRequestError("引用节点只读，不能直接生成")
     snapshots = await load_upstream_snapshots(db, series, canvas, node)
@@ -420,6 +431,8 @@ async def preview_node_inputs(
     ctx,
 ) -> dict[str, Any]:
     series, canvas, node = await canvas_svc.get_canvas_node(db, actor_id, canvas_id, node_id, write=False)
+    if node.type == "note":
+        raise BadRequestError("便签节点不支持输入预览")
     if node.ref_type is not None:
         raise BadRequestError("引用节点不支持生成")
     _, access, _ = await project_access.resolve_access(db, actor_id, series.project_id)
@@ -475,6 +488,8 @@ async def start_run(
     if not isinstance(actor, authz.AuthenticatedActor) or db.new or db.dirty or db.deleted:
         raise ConflictError("原认证身份无法验证", extra={"code": "task_actor_unavailable"})
     series, canvas, node = await canvas_svc.get_canvas_node(db, actor_id, canvas_id, node_id, write=False)
+    if node.type == "note":
+        raise BadRequestError("便签节点不支持 AI 生成")
     if node.ref_type is not None:
         raise BadRequestError("引用节点只读，不能直接生成")
     node_settings = node.settings or {}

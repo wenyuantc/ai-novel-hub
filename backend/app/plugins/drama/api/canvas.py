@@ -7,6 +7,12 @@ from fastapi import APIRouter, Path, Query, Response, UploadFile
 from app.core.deps import CurrentUser, DbDep, EditorUser, SettingsDep, TaskEngineDep
 from app.plugins.drama.api.episodes import ResourceId
 from app.plugins.drama.canvas_schemas import (
+    CanvasCommentCreate,
+    CanvasCommentListOut,
+    CanvasCommentPatch,
+    CanvasCommentReplyCreate,
+    CanvasCommentReplyOut,
+    CanvasCommentThreadOut,
     CanvasCreate,
     CanvasDetailOut,
     CanvasDuplicateRequest,
@@ -38,10 +44,12 @@ from app.plugins.drama.canvas_schemas import (
     CanvasWorkflowPatch,
     CanvasWritebackEpisodeShotsOut,
     CanvasWritebackEpisodeShotsRequest,
+    CommentTargetType,
     UUIDStr,
 )
 from app.plugins.drama.services import canvas as svc
 from app.plugins.drama.services import (
+    canvas_comments,
     canvas_export,
     canvas_image_edit,
     canvas_media,
@@ -94,6 +102,45 @@ async def delete_canvas(cid: ResourceId, user: EditorUser, db: DbDep):
 @router.post("/canvases/{cid}/ops", response_model=CanvasDetailOut)
 async def apply_canvas_ops(cid: ResourceId, body: CanvasOpsRequest, user: EditorUser, db: DbDep):
     return await svc.apply_ops(db, user.id, cid, body)
+
+
+@router.get("/canvases/{cid}/comments", response_model=CanvasCommentListOut)
+async def list_canvas_comments(
+    cid: ResourceId,
+    user: CurrentUser,
+    db: DbDep,
+    status: canvas_comments.CommentStatus = Query(default="all"),
+    target_type: CommentTargetType | None = Query(default=None),
+    node_id: UUIDStr | None = Query(default=None),
+):
+    return await canvas_comments.list_comments(db, user, cid, status=status, target_type=target_type, node_id=node_id)
+
+
+@router.post("/canvases/{cid}/comments", status_code=201, response_model=CanvasCommentThreadOut)
+async def create_canvas_comment(cid: ResourceId, body: CanvasCommentCreate, user: EditorUser, db: DbDep):
+    return await canvas_comments.create_comment(db, user, cid, body)
+
+
+@router.post(
+    "/canvases/{cid}/comments/{comment_id}/replies", status_code=201, response_model=CanvasCommentReplyOut,
+)
+async def reply_to_canvas_comment(
+    cid: ResourceId, comment_id: ResourceId, body: CanvasCommentReplyCreate, user: EditorUser, db: DbDep,
+):
+    return await canvas_comments.create_reply(db, user, cid, comment_id, body)
+
+
+@router.patch("/canvases/{cid}/comments/{comment_id}", response_model=CanvasCommentThreadOut)
+async def patch_canvas_comment(
+    cid: ResourceId, comment_id: ResourceId, body: CanvasCommentPatch, user: EditorUser, db: DbDep,
+):
+    return await canvas_comments.patch_comment(db, user, cid, comment_id, body)
+
+
+@router.delete("/canvases/{cid}/comments/{comment_id}", status_code=204)
+async def delete_canvas_comment(cid: ResourceId, comment_id: ResourceId, user: EditorUser, db: DbDep):
+    await canvas_comments.delete_comment(db, user, cid, comment_id)
+    return Response(status_code=204)
 
 
 @router.get("/canvases/{cid}/nodes/{nid}/inputs")

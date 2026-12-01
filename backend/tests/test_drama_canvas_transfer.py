@@ -1,15 +1,17 @@
-"""短剧无限创作画布的作品备份 v20 导出、导入重映射、校验与旧版兼容测试。"""
+"""短剧画布作品备份 v23 的结构、审片批注、并发快照与旧版兼容。"""
 
 import json
 from copy import deepcopy
+from datetime import UTC, datetime
 from io import BytesIO
 from uuid import uuid4
 
 import pytest
 from PIL import Image
+from sqlalchemy import delete, select, update
 
 from app.core.errors import BadRequestError, ConflictError
-from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasNode, DramaCanvasResult
+from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasComment, DramaCanvasNode, DramaCanvasResult
 from app.schemas.transfer import BackupOptions
 from app.services.project_transfer import exporter
 from app.services.project_transfer.importer import parse_backup
@@ -150,7 +152,7 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
 
     # 2. 导出 v21 备份：含分组、结构与文本结果，不含图片结果和 current_result_id
     exported = await _backup(client, pid)
-    assert (exported["version"], exported["app_schema"]) == (22, "0089")
+    assert (exported["version"], exported["app_schema"]) == (23, "0090")
     tables = exported["tables"]
     assert len(tables["drama_canvases"]) == 1
     assert len(tables["drama_canvas_groups"]) == 1
@@ -291,3 +293,234 @@ async def test_canvas_concurrent_edit_blocks_export(app, client, system_admin):
     async with app.state.sessionmaker() as db:
         with pytest.raises(ConflictError, match="插件资料已变化"):
             await exporter.validate_export(db, plan)
+
+
+async def _review_project(app, client, system_admin):
+    await _enable_drama(system_admin)
+    user = await register(client)
+    pid = (await create_project(client))["id"]
+    sid = (await client.post(f"{BASE}/projects/{pid}/series", json={"title": "审片往返"})).json()["id"]
+    cid = (await client.post(f"{BASE}/series/{sid}/canvases", json={"name": "导演板"})).json()["id"]
+    node_ids = {kind: str(uuid4()) for kind in ("note", "image", "video", "audio", "text")}
+    operations = [
+        {"op": "add_node", "id": nid, "type": kind, "x": index * 200, "y": 50,
+         "text": "# 导演备忘\n- 保留情绪" if kind == "note" else kind,
+         "settings": {"title": "导演备忘", "color": "purple"} if kind == "note" else {}}
+        for index, (kind, nid) in enumerate(node_ids.items())
+    ]
+    result = await client.post(f"{BASE}/canvases/{cid}/ops", json={"revision": 0, "ops": operations})
+    assert result.status_code == 200, result.text
+    created = datetime(2021, 6, 1, 12, 0, 0, tzinfo=UTC)
+    updated = datetime(2021, 7, 2, 13, 14, 15, 123456, tzinfo=UTC)
+    async with app.state.sessionmaker.begin() as db:
+        media = DramaCanvasResult(node_id=node_ids["video"], kind="video", status="failed", text="", params={})
+        db.add(media)
+        await db.flush()
+        base = {"canvas_id": cid, "author_id": user["id"], "author_name": "原审片人",
+                "created_at": created, "updated_at": updated}
+        roots = [
+            DramaCanvasComment(**base, target_type="canvas", anchor_x=-123.5, anchor_y=456.75, body="画布打点"),
+            DramaCanvasComment(**base, target_type="image", node_id=node_ids["image"],
+                               anchor_x=0.25, anchor_y=0.75, body="图片局部"),
+            DramaCanvasComment(**base, target_type="video", node_id=node_ids["video"], timecode_ms=2400,
+                               anchor_x=0.4, anchor_y=0.6, result_id=media.id, result_id_snapshot=media.id,
+                               operation_id=str(uuid4()), body="视频帧局部", resolved=True,
+                               resolved_by_id=user["id"], resolved_by_name="原导演", resolved_at=updated),
+            DramaCanvasComment(**base, target_type="video", node_id=node_ids["video"],
+                               timecode_ms=0, body="纯视频时间码"),
+            DramaCanvasComment(**base, target_type="audio", node_id=node_ids["audio"],
+                               timecode_ms=3_600_000, body="音频时间码"),
+            DramaCanvasComment(**base, target_type="node", node_id=node_ids["note"], body="便签节点批注"),
+        ]
+        db.add_all(roots)
+        await db.flush()
+        for root in (roots[0], roots[2]):
+            db.add(DramaCanvasComment(**base, target_type=root.target_type, node_id=root.node_id,
+                                     parent_id=root.id, operation_id=str(uuid4()), body=f"回复：{root.body}"))
+        result_id = media.id
+    return user, pid, cid, node_ids, result_id
+
+
+def _normalized_comments(rows, nodes):
+    bodies = {row["id"]: row["body"] for row in rows}
+    types = {row["id"]: row["type"] for row in nodes}
+    return sorted(({
+        **{key: value for key, value in row.items() if key not in {"id", "canvas_id", "node_id", "parent_id"}},
+        "node_type": types.get(row.get("node_id")), "parent_body": bodies.get(row.get("parent_id")),
+    } for row in rows), key=lambda row: row["body"])
+
+
+async def test_v23_note_and_all_comment_anchors_roundtrip_preserves_threads_and_timestamps(app, client, system_admin):
+    _, pid, cid, old_nodes, _ = await _review_project(app, client, system_admin)
+    exported = await _backup(client, pid)
+    assert (exported["version"], exported["app_schema"]) == (23, "0090")
+    comments = exported["tables"]["drama_canvas_comments"]
+    assert len(comments) == 8
+    assert {row["target_type"] for row in comments} == {"canvas", "image", "video", "audio", "node"}
+    for row in comments:
+        assert not {"author_id", "resolved_by_id", "operation_id", "result_id", "result_id_snapshot"} & row.keys()
+    # 外部文件的行序无需按父子或 ID 排列；导入不能依赖相邻或排序猜父关系。
+    exported["tables"]["drama_canvas_comments"] = list(reversed(comments))
+    imported_pid = (await _import(client, exported))["project"]["id"]
+    reexported = await _backup(client, imported_pid)
+    restored = reexported["tables"]["drama_canvas_comments"]
+    assert _normalized_comments(comments, exported["tables"]["drama_canvas_nodes"]) == _normalized_comments(
+        restored, reexported["tables"]["drama_canvas_nodes"],
+    )
+    new_nodes = reexported["tables"]["drama_canvas_nodes"]
+    assert set(old_nodes.values()).isdisjoint(row["id"] for row in new_nodes)
+    note = next(row for row in new_nodes if row["type"] == "note")
+    assert note["text"] == "# 导演备忘\n- 保留情绪"
+    assert note["settings"] == {"title": "导演备忘", "color": "purple"}
+    assert (note["x"], note["y"]) == (0.0, 50.0)
+    new_cid = reexported["tables"]["drama_canvases"][0]["id"]
+    assert new_cid != cid
+    listed = await client.get(f"{BASE}/canvases/{new_cid}/comments")
+    assert listed.status_code == 200, listed.text
+    assert all(not row["result_outdated"] for row in listed.json()["items"])
+    async with app.state.sessionmaker() as db:
+        imported_rows = list(await db.scalars(
+            select(DramaCanvasComment).where(DramaCanvasComment.canvas_id == new_cid)
+        ))
+        assert all(row.author_id is None and row.operation_id is None and row.result_id is None
+                   and row.result_id_snapshot is None and row.resolved_by_id is None for row in imported_rows)
+
+
+async def test_v22_without_notes_or_comments_still_imports(app, client, system_admin):
+    _, pid, _, _, _ = await _review_project(app, client, system_admin)
+    exported = await _backup(client, pid)
+    exported["version"] = 22
+    exported["app_schema"] = "0089"
+    exported["tables"].pop("drama_canvas_comments")
+    exported["tables"]["drama_canvas_nodes"] = [row for row in exported["tables"]["drama_canvas_nodes"]
+                                                 if row["type"] != "note"]
+    imported_pid = (await _import(client, exported))["project"]["id"]
+    restored = await _backup(client, imported_pid)
+    assert restored["tables"]["drama_canvas_comments"] == []
+    assert {row["type"] for row in restored["tables"]["drama_canvas_nodes"]} == {"text", "image", "video", "audio"}
+
+
+@pytest.mark.parametrize("version", [1, 6, 12, 18, 19, 20, 21, 22])
+@pytest.mark.parametrize("future_table,rows,message", [
+    ("drama_canvas_nodes", [{"type": "note"}], "便签节点"),
+    ("drama_canvas_comments", [{"body": "夹带批注"}], "审片批注"),
+])
+def test_every_legacy_version_rejects_note_or_comment_smuggling_before_migration(version, future_table, rows, message):
+    data = {"format": "ainovel.project", "version": version, "project": {}, "tables": {future_table: rows}}
+    with pytest.raises(BadRequestError, match=message):
+        parse_backup(json.dumps(data).encode())
+
+
+@pytest.mark.parametrize("change", ["create", "body_same_timestamp", "resolve", "delete", "anonymize", "result_delete"])
+async def test_comment_changes_block_export_even_without_revision_or_timestamp_changes(
+    app, client, system_admin, change,
+):
+    user, pid, cid, _, result_id = await _review_project(app, client, system_admin)
+    async with app.state.sessionmaker() as db:
+        plan = await exporter.prepare_export(db, user["id"], pid, BackupOptions())
+        revision = await db.scalar(select(DramaCanvas.revision).where(DramaCanvas.id == cid))
+    async with app.state.sessionmaker.begin() as db:
+        comment = await db.scalar(select(DramaCanvasComment).where(DramaCanvasComment.body == "图片局部"))
+        if change == "create":
+            db.add(DramaCanvasComment(canvas_id=cid, target_type="canvas", anchor_x=0, anchor_y=0,
+                                     body="新批注", author_name="审片人"))
+        elif change == "body_same_timestamp":
+            await db.execute(update(DramaCanvasComment).where(DramaCanvasComment.id == comment.id)
+                             .values(body="修改但保持时间", updated_at=comment.updated_at))
+        elif change == "resolve":
+            comment.resolved = True
+            comment.resolved_by_name = "另一导演"
+            comment.resolved_at = datetime.now(UTC)
+        elif change == "delete":
+            await db.delete(comment)
+        elif change == "anonymize":
+            await db.execute(update(DramaCanvasComment).where(DramaCanvasComment.id == comment.id)
+                             .values(author_id=None, author_name="已注销用户", updated_at=comment.updated_at))
+        else:
+            await db.execute(delete(DramaCanvasResult).where(DramaCanvasResult.id == result_id))
+    async with app.state.sessionmaker() as db:
+        assert await db.scalar(select(DramaCanvas.revision).where(DramaCanvas.id == cid)) == revision
+        with pytest.raises(ConflictError, match="插件资料已变化"):
+            await exporter.validate_export(db, plan)
+
+
+async def test_v23_backup_rejects_invalid_comment_graphs_anchors_and_note_payloads(app, client, system_admin):
+    _, pid, _, node_ids, _ = await _review_project(app, client, system_admin)
+    exported = await _backup(client, pid)
+    by_body = {row["body"]: row for row in exported["tables"]["drama_canvas_comments"]}
+    reply_id = by_body["回复：画布打点"]["id"]
+    patches = [
+        ("图片局部", {"anchor_x": 1.01}),
+        ("图片局部", {"anchor_y": None}),
+        ("图片局部", {"node_id": node_ids["video"]}),
+        ("图片局部", {"timecode_ms": 0}),
+        ("视频帧局部", {"timecode_ms": -1}),
+        ("视频帧局部", {"timecode_ms": 3_600_001}),
+        ("视频帧局部", {"anchor_x": -0.01}),
+        ("视频帧局部", {"resolved_at": None}),
+        ("音频时间码", {"anchor_x": 0.2, "anchor_y": 0.3}),
+        ("便签节点批注", {"timecode_ms": 100}),
+        ("画布打点", {"node_id": node_ids["image"]}),
+        ("画布打点", {"anchor_x": 1_000_001}),
+        ("画布打点", {"body": " \x00 "}),
+        ("画布打点", {"body": "字" * 2001}),
+        ("画布打点", {"author_name": " "}),
+        ("画布打点", {"resolved_by_name": "伪造解决者"}),
+        ("回复：视频帧局部", {"parent_id": reply_id}),
+        ("回复：画布打点", {"parent_id": reply_id}),
+        ("回复：画布打点", {"parent_id": 999999}),
+        ("回复：画布打点", {"anchor_x": 0, "anchor_y": 0}),
+        ("回复：画布打点", {"target_type": "node", "node_id": node_ids["note"]}),
+    ]
+    for body, patch in patches:
+        corrupted = deepcopy(exported)
+        row = next(row for row in corrupted["tables"]["drama_canvas_comments"] if row["body"] == body)
+        row.update(patch)
+        with pytest.raises(BadRequestError):
+            parse_backup(json.dumps(corrupted).encode())
+
+    for settings in ({"ai_config_id": 1}, {"aspect_ratio": "16:9"}, {"color": "red"}, {"title": "长" * 101}):
+        corrupted = deepcopy(exported)
+        note = next(row for row in corrupted["tables"]["drama_canvas_nodes"] if row["type"] == "note")
+        note["settings"] = settings
+        with pytest.raises(BadRequestError, match="节点参数"):
+            parse_backup(json.dumps(corrupted).encode())
+
+    too_many = deepcopy(exported)
+    original = by_body["画布打点"]
+    too_many["tables"]["drama_canvas_comments"] = [
+        {**original, "id": 10000 + index} for index in range(1001)
+    ]
+    with pytest.raises(BadRequestError, match="1000"):
+        parse_backup(json.dumps(too_many).encode())
+
+    missing = deepcopy(exported)
+    missing["tables"].pop("drama_canvas_comments")
+    with pytest.raises(BadRequestError, match="缺少短剧画布表"):
+        parse_backup(json.dumps(missing).encode())
+
+    timeline = deepcopy(exported)
+    timeline["tables"]["drama_canvases"][0]["timeline"] = {
+        "clips": [{"id": "note-clip", "node_id": node_ids["note"]}],
+    }
+    with pytest.raises(BadRequestError, match="便签节点不能加入时间线"):
+        parse_backup(json.dumps(timeline).encode())
+
+
+async def test_v22_smuggled_note_or_comments_returns_http_400(app, client, system_admin):
+    _, pid, _, _, _ = await _review_project(app, client, system_admin)
+    exported = await _backup(client, pid)
+    for feature in ("note", "comments"):
+        legacy = deepcopy(exported)
+        legacy["version"] = 22
+        if feature == "note":
+            legacy["tables"]["drama_canvas_comments"] = []
+        else:
+            legacy["tables"]["drama_canvas_nodes"] = [
+                row for row in legacy["tables"]["drama_canvas_nodes"] if row["type"] != "note"
+            ]
+        response = await client.post("/api/v1/projects/import/preview", files={
+            "file": ("legacy.ainovel.json", json.dumps(legacy).encode(), "application/json"),
+        })
+        assert response.status_code == 400, response.text
+        assert ("便签" if feature == "note" else "审片批注") in response.text
