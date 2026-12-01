@@ -3,7 +3,7 @@
 from collections import defaultdict, deque
 from typing import Protocol
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
@@ -184,6 +184,32 @@ async def get_canvas_node(
     return series, canvas, node
 
 
+async def _active_node_task(
+    db: AsyncSession,
+    project_id: int,
+    node_ids: list[str],
+    *,
+    kinds: tuple[str, ...] = ("drama.canvas", "drama.canvas_video_erase"),
+) -> int | None:
+    keys = [f"drama.canvas_node:{nid}" for nid in node_ids]
+    return await db.scalar(
+        select(Task.id)
+        .where(
+            Task.project_id == project_id,
+            Task.kind.in_(kinds),
+            Task.status.in_(("queued", "running", "paused")),
+            or_(
+                Task.resource_key.in_(keys),
+                and_(
+                    Task.kind == "drama.canvas_video_erase",
+                    Task.input["request"]["node_id"].as_string().in_(node_ids),
+                ),
+            ),
+        )
+        .limit(1)
+    )
+
+
 async def require_nodes_idle(db: AsyncSession, project_id: int, node_ids: list[str]) -> None:
     if not node_ids:
         return
@@ -197,17 +223,7 @@ async def require_nodes_idle(db: AsyncSession, project_id: int, node_ids: list[s
     )
     if active_result is not None:
         raise ConflictError("画布节点正在生成，请先取消任务后再删除", extra={"code": "canvas_node_busy"})
-    keys = [f"drama.canvas_node:{nid}" for nid in node_ids]
-    active_task = await db.scalar(
-        select(Task.id)
-        .where(
-            Task.project_id == project_id,
-            Task.kind == "drama.canvas",
-            Task.status.in_(("queued", "running", "paused")),
-            Task.resource_key.in_(keys),
-        )
-        .limit(1)
-    )
+    active_task = await _active_node_task(db, project_id, node_ids)
     if active_task is not None:
         raise ConflictError("画布节点正在生成，请先取消任务后再删除", extra={"code": "canvas_node_busy"})
 
@@ -745,7 +761,7 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                 canvas.viewport = {"x": op.x, "y": op.y, "zoom": op.zoom}
 
             elif isinstance(op, OpSetTimeline):
-                canvas.timeline = dict(op.timeline)
+                canvas.timeline = op.timeline.model_dump(mode="json")
 
             elif isinstance(op, OpSetCurrentResult):
                 node = nodes_by_id.get(op.node_id)
@@ -803,6 +819,9 @@ async def delete_result(db: AsyncSession, actor: int, result_id: int) -> None:
         raise NotFoundError("画布结果不存在")
     if row.status in ACTIVE_RESULT_STATUSES:
         raise ConflictError("结果正在生成，请先取消任务后再删除")
+    # 擦除的派生目标和被冻结的源节点都不可删历史；其他生成任务沿用既有行为。
+    if await _active_node_task(db, series.project_id, [node.id], kinds=("drama.canvas_video_erase",)) is not None:
+        raise ConflictError("视频正在擦除，请先取消任务后再删除", extra={"code": "canvas_node_busy"})
     was_current = node.current_result_id == row.id
     if was_current:
         node.current_result_id = None

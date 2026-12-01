@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     # 单次 AI 请求超时（秒）
     ai_request_timeout: float = Field(default=300.0, gt=0)
     video_job_timeout_seconds: int = Field(default=1800, gt=0, le=86400)
+    video_erase_api_url: str = ""
+    video_erase_api_key: str = Field(default="", repr=False)
+    video_erase_api_timeout_seconds: float = Field(default=300.0, gt=0, le=3600)
     # 留空时从 PATH 查找；支持 .env 和容器环境变量指定本机可执行文件。
     ffmpeg_bin: str = Field(default="", max_length=4096)
     ffprobe_bin: str = Field(default="", max_length=4096)

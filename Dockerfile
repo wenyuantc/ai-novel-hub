@@ -16,7 +16,7 @@ WORKDIR /app/backend
 
 # 固定PG16客户端，避免发行版默认客户端低于来源服务器；gpgconf随gnupg安装。
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl gnupg tzdata ffmpeg \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg tzdata ffmpeg fontconfig fonts-wqy-microhei \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/keyrings/postgresql.asc \
     && echo 'deb [signed-by=/usr/share/keyrings/postgresql.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main' \
        > /etc/apt/sources.list.d/pgdg.list \

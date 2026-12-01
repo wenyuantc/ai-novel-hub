@@ -53,7 +53,8 @@ class CanvasExportJob:
             or row.canvas_id != self.request.canvas_id
             or row.task_id != self.execution.task_id
             or row.status not in {"pending", "processing"}
-            or row.params != self.params
+            or not isinstance(row.params, dict)
+            or {k: v for k, v in row.params.items() if k != "subtitle_burn_warning"} != self.params
         ):
             raise ConflictError("画布成片导出的来源或执行身份已变化")
         return row
@@ -149,6 +150,7 @@ class CanvasExportHandler:
                         project_id=job.request.project_id,
                         output=output,
                         settings=ctx.settings,
+                        write_guard=job.require_write,
                     )
                 yield "stage", {"stage": "正在保存成片 MP4", "progress": 90}
                 async with ctx.sessionmaker() as db, aclosing(exports.file_chunks(output)) as chunks:

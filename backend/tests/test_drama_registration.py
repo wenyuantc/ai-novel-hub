@@ -9,12 +9,17 @@ def test_drama_registers_text_image_video_and_merge_tasks():
     kinds = {kind for handler in manifest.task_handlers for kind in handler.kinds}
     assert kinds == {
         "drama.rewrite", "drama.extract", "drama.storyboard", "drama.prompts", "drama.image", "drama.video",
-        "drama.merge", "drama.canvas", "drama.canvas_export",
+        "drama.merge", "drama.canvas", "drama.canvas_export", "drama.canvas_video_erase",
     }
     assert all(registry.plugin_of_kind(kind) == "drama" for kind in kinds)
     assert registry.handler("drama.video").admission_model_type == "video"
     assert registry.handler("drama.merge").non_ai_admission is True
     assert registry.handler("drama.canvas_export").non_ai_admission is True
+    erase_handler = registry.handler("drama.canvas_video_erase")
+    assert erase_handler.non_ai_admission is True
+    assert erase_handler.atomic_finalization is True
+    assert erase_handler.collaboration_execution_ready is True
+    assert erase_handler.execution_identity_aware is True
     assert {
         "drama_asset_images", "drama_shot_videos", "drama_exports", "drama_canvas_exports",
     } <= manifest.not_exported.keys()

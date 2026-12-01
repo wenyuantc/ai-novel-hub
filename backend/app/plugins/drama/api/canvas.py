@@ -31,6 +31,8 @@ from app.plugins.drama.canvas_schemas import (
     CanvasSplitGridOut,
     CanvasSplitGridRequest,
     CanvasSummaryOut,
+    CanvasVideoEraseCapabilitiesOut,
+    CanvasVideoEraseRequest,
     CanvasWorkflowCreate,
     CanvasWorkflowOut,
     CanvasWorkflowPatch,
@@ -46,6 +48,7 @@ from app.plugins.drama.services import (
     canvas_refs,
     canvas_run,
     canvas_storyboard,
+    canvas_video_erase,
     canvas_workflows,
     canvas_writeback,
 )
@@ -274,6 +277,23 @@ async def edit_canvas_node_image(
     engine: TaskEngineDep,
 ):
     return await canvas_image_edit.start_image_edit(db, engine, user.id, cid, nid, body)
+
+
+@router.get("/canvases/{cid}/video-erase/capabilities", response_model=CanvasVideoEraseCapabilitiesOut)
+async def canvas_video_erase_capabilities(cid: ResourceId, user: CurrentUser, db: DbDep, settings: SettingsDep):
+    return await canvas_video_erase.get_erase_capabilities(db, user.id, cid, settings=settings)
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/erase-video", status_code=202, response_model=TaskOut)
+async def erase_canvas_node_video(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasVideoEraseRequest,
+    user: EditorUser,
+    db: DbDep,
+    engine: TaskEngineDep,
+):
+    return await canvas_video_erase.start_video_erase(db, engine, user.id, cid, nid, body)
 
 
 @router.get("/canvases/{cid}/exports", response_model=list[CanvasExportOut])

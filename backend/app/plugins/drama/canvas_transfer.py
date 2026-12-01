@@ -1,6 +1,7 @@
 """短剧无限创作画布的作品备份规则：三张结构表 + 文本结果导出，引用重映射与导入图校验。"""
 
 from collections import Counter
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -11,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import BadRequestError
 from app.plugins.drama import canvas_models as cm
 from app.plugins.drama import models as m
-from app.plugins.drama.canvas_schemas import CanvasViewport, validate_node_settings
+from app.plugins.drama.canvas_schemas import CanvasTimelineIn, CanvasViewport, validate_node_settings
 from app.plugins.drama.services.canvas import (
     MAX_CANVASES_PER_SERIES,
     MAX_GROUPS_PER_CANVAS,
@@ -72,13 +73,28 @@ def remap_node_row(values: dict[str, Any], ctx: remap.RemapContext) -> dict[str,
     return values
 
 
+def remap_canvas_timeline(value: Any, ctx: remap.RemapContext) -> dict[str, Any]:
+    if not isinstance(value, dict) or not value:
+        return {}
+    mapped = deepcopy(value)
+    node_map = ctx.maps.get("drama_canvas_nodes", {})
+    for track in ("clips", "audio_tracks"):
+        if track in mapped:
+            mapped[track] = [
+                {**item, "node_id": node_map[item["node_id"]]}
+                for item in mapped[track]
+                if item["node_id"] in node_map
+            ]
+    return mapped
+
+
 CANVAS_TRANSFER_RULES = (
     TableRule(
         "drama_canvases",
         cm.DramaCanvas,
         lambda pid: cm.DramaCanvas.series_id.in_(_series(pid)),
         fk={"series_id": "drama_series"},
-        exclude=("timeline",),
+        json_refs={"timeline": remap_canvas_timeline},
         json_plain=("viewport",),
     ),
     TableRule(
@@ -256,6 +272,19 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
                 raise BadRequestError("短剧画布节点参数不合法") from exc
         node_canvas[nid] = cid
         nodes_by_canvas.setdefault(cid, {})[nid] = _BackupNode(ntype, ref_type)
+
+    # 时间线节点引用需在所有节点归属确定后校验。
+    for row in canvases:
+        raw_timeline = row.get("timeline")
+        if raw_timeline is None or raw_timeline == {}:
+            continue
+        try:
+            timeline = CanvasTimelineIn.model_validate(raw_timeline)
+        except Exception as exc:  # noqa: BLE001
+            raise BadRequestError("短剧画布时间线参数不合法") from exc
+        for item in (*timeline.clips, *timeline.audio_tracks):
+            if node_canvas.get(item.node_id) != row["id"]:
+                raise BadRequestError("短剧画布时间线跨画布或引用了不存在的节点")
 
     # 连线校验（同画布、禁自连、禁重边、类型与角色规则、禁环）
     edges_by_canvas: dict[int, set[tuple[str, str]]] = {}

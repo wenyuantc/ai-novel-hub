@@ -1,6 +1,8 @@
 """短剧无限创作画布的 HTTP 契约与批量操作校验。"""
 
 import math
+import re
+import unicodedata
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -21,6 +23,8 @@ VideoResolution = Literal["480p", "720p", "1080p"]
 CandidateCount = Literal[1, 2, 4]
 ShotCount = Literal[4, 6, 9, 12]
 ImageEditMode = Literal["inpaint", "outpaint", "upscale", "remove_bg", "camera_angle"]
+SubtitlePosition = Literal["bottom", "middle", "top"]
+VideoEraseMode = Literal["ffmpeg_delogo", "external_api"]
 
 CANVAS_TEXT_MAX = 20_000
 MAX_OPS_PER_BATCH = 500
@@ -374,9 +378,82 @@ class OpSetViewport(StrictModel):
     zoom: ZoomFloat
 
 
+class TimelineClipIn(StrictModel):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    node_id: UUIDStr
+    trim_start_ms: Annotated[int, Field(ge=0, le=3_600_000)] = 0
+    trim_end_ms: Annotated[int, Field(gt=0, le=3_600_000)] | None = None
+    mute: bool = False
+    transition: Literal["cut", "fade", "dissolve"] = "cut"
+    transition_ms: Annotated[int, Field(ge=0, le=3000)] = 400
+
+    @model_validator(mode="after")
+    def check_trim(self):
+        if self.trim_end_ms is not None and self.trim_end_ms <= self.trim_start_ms:
+            raise ValueError("裁剪结束时间必须大于开始时间")
+        return self
+
+
+class TimelineAudioTrackIn(StrictModel):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    node_id: UUIDStr
+    track_type: Literal["voiceover", "bgm", "sfx"] = "voiceover"
+    offset_ms: Annotated[int, Field(ge=0, le=3_600_000)] = 0
+    volume: Annotated[float, Field(ge=0.0, le=2.0)] = 1.0
+    fade_in_ms: Annotated[int, Field(ge=0, le=10_000)] = 0
+    fade_out_ms: Annotated[int, Field(ge=0, le=10_000)] = 0
+    loop: bool = False
+
+
+class TimelineSubtitleIn(StrictModel):
+    id: Annotated[str, Field(min_length=1, max_length=64)]
+    text: Annotated[str, Field(min_length=1, max_length=1000)]
+    start_ms: Annotated[int, Field(strict=True, ge=0, le=3_600_000)]
+    end_ms: Annotated[int, Field(strict=True, gt=0, le=3_600_000)]
+    speaker: Annotated[str, Field(max_length=64)] = ""
+    font_size: Annotated[int, Field(strict=True, ge=12, le=96)] = 24
+    color: str = "#FFFFFF"
+    outline_color: str = "#000000"
+    position: SubtitlePosition = "bottom"
+    margin_v: Annotated[int, Field(strict=True, ge=0, le=360)] = 36
+    bg_opacity: Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)] = 0.0
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def clean_id(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("text", "speaker", mode="before")
+    @classmethod
+    def clean_text(cls, value):
+        if not isinstance(value, str):
+            return value
+        value = value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+        return "".join(c for c in value if c == "\n" or unicodedata.category(c) != "Cc").strip()
+
+    @field_validator("color", "outline_color")
+    @classmethod
+    def check_color(cls, value: str) -> str:
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", value) is None:
+            raise ValueError("字幕颜色必须为 #RRGGBB 格式")
+        return value.upper()
+
+    @model_validator(mode="after")
+    def check_times(self):
+        if self.end_ms <= self.start_ms:
+            raise ValueError("字幕结束时间必须大于开始时间")
+        return self
+
+
+class CanvasTimelineIn(StrictModel):
+    clips: list[TimelineClipIn] = Field(default_factory=list, max_length=200)
+    audio_tracks: list[TimelineAudioTrackIn] = Field(default_factory=list, max_length=50)
+    subtitles: list[TimelineSubtitleIn] = Field(default_factory=list, max_length=500)
+
+
 class OpSetTimeline(StrictModel):
     op: Literal["set_timeline"]
-    timeline: dict[str, Any]
+    timeline: CanvasTimelineIn
 
 
 class OpSetCurrentResult(StrictModel):
@@ -734,34 +811,8 @@ class CanvasWorkflowOut(StrictModel):
 # ---------------- M5 画布时间线多轨导出 ----------------
 
 
-class TimelineClipIn(StrictModel):
-    id: Annotated[str, Field(min_length=1, max_length=64)]
-    node_id: UUIDStr
-    trim_start_ms: Annotated[int, Field(ge=0, le=3_600_000)] = 0
-    trim_end_ms: Annotated[int, Field(gt=0, le=3_600_000)] | None = None
-    mute: bool = False
-    transition: Literal["cut", "fade", "dissolve"] = "cut"
-    transition_ms: Annotated[int, Field(ge=0, le=3000)] = 400
-
-    @model_validator(mode="after")
-    def check_trim(self):
-        if self.trim_end_ms is not None and self.trim_end_ms <= self.trim_start_ms:
-            raise ValueError("裁剪结束时间必须大于开始时间")
-        return self
-
-
-class TimelineAudioTrackIn(StrictModel):
-    id: Annotated[str, Field(min_length=1, max_length=64)]
-    node_id: UUIDStr
-    track_type: Literal["voiceover", "bgm", "sfx"] = "voiceover"
-    offset_ms: Annotated[int, Field(ge=0, le=3_600_000)] = 0
-    volume: Annotated[float, Field(ge=0.0, le=2.0)] = 1.0
-    fade_in_ms: Annotated[int, Field(ge=0, le=10_000)] = 0
-    fade_out_ms: Annotated[int, Field(ge=0, le=10_000)] = 0
-    loop: bool = False
-
-
 class CanvasExportCreate(StrictModel):
+    subtitles: list[TimelineSubtitleIn] | None = Field(default=None, max_length=500)
     clips: list[TimelineClipIn] | None = Field(default=None, max_length=200)
     audio_tracks: list[TimelineAudioTrackIn] | None = Field(default=None, max_length=50)
     resolution: VideoResolution | None = None
@@ -769,6 +820,7 @@ class CanvasExportCreate(StrictModel):
 
 
 class CanvasExportTaskRequest(StrictModel):
+    subtitles: list[TimelineSubtitleIn] = Field(default_factory=list, max_length=500)
     project_id: PositiveId
     series_id: PositiveId
     canvas_id: PositiveId
@@ -789,3 +841,56 @@ class CanvasExportOut(StrictModel):
     error_message: str
     created_at: datetime
     updated_at: datetime
+
+
+# ---------------- 视频字幕与水印擦除 ----------------
+
+
+class VideoEraseRegion(StrictModel):
+    x: Annotated[float, Field(ge=0.0, lt=1.0, allow_inf_nan=False)]
+    y: Annotated[float, Field(ge=0.0, lt=1.0, allow_inf_nan=False)]
+    w: Annotated[float, Field(gt=0.0, le=1.0, allow_inf_nan=False)]
+    h: Annotated[float, Field(gt=0.0, le=1.0, allow_inf_nan=False)]
+
+    @model_validator(mode="after")
+    def check_bounds(self):
+        if self.x + self.w > 1.0001 or self.y + self.h > 1.0001:
+            raise ValueError("擦除区域不能超出视频边界")
+        self.w = min(self.w, 1.0 - self.x)
+        self.h = min(self.h, 1.0 - self.y)
+        return self
+
+
+class CanvasVideoEraseRequest(StrictModel):
+    mode: VideoEraseMode = "ffmpeg_delogo"
+    regions: list[VideoEraseRegion] = Field(min_length=1, max_length=8)
+    result_id: PositiveId | None = None
+    output_mode: Literal["new_version", "new_node"] = "new_version"
+    start_ms: Annotated[int, Field(strict=True, ge=0, le=3_600_000)] | None = None
+    end_ms: Annotated[int, Field(strict=True, gt=0, le=3_600_000)] | None = None
+    ai_config_id: PositiveId | None = None
+    expected_config_instance_key: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    )
+    mask_data_url: Annotated[str, Field(max_length=4_000_000)] | None = None
+
+    @model_validator(mode="after")
+    def check_times(self):
+        if self.end_ms is not None and self.end_ms <= (self.start_ms or 0):
+            raise ValueError("擦除结束时间必须大于开始时间")
+        return self
+
+
+class CanvasVideoEraseOut(StrictModel):
+    node_id: str
+    task_id: int
+    task_key: str
+    mode: VideoEraseMode
+    canvas: CanvasDetailOut | None = None
+
+
+class CanvasVideoEraseCapabilitiesOut(StrictModel):
+    ffmpeg_delogo: bool
+    deployment_external_api: bool
+    supports_openai_compat_config: bool = True

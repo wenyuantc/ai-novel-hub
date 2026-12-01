@@ -668,6 +668,13 @@ def _migrate_v20_to_v21(data: dict[str, Any]) -> dict[str, Any]:
 
 def _migrate_v21_to_v22(data: dict[str, Any]) -> dict[str, Any]:
     if isinstance(tables := data.get("tables"), dict):
+        canvases = tables.get("drama_canvases")
+        if isinstance(canvases, list):
+            for row in canvases:
+                if isinstance(row, dict):
+                    if row.get("timeline") not in (None, {}):
+                        raise BadRequestError("旧版备份不支持画布时间线资料，请使用原始版本文件")
+                    row["timeline"] = {}
         edges = tables.get("drama_canvas_edges")
         if isinstance(edges, list):
             for row in edges:
@@ -1710,6 +1717,9 @@ class _Importer:
             elif rule.table == "chapter_versions" and col_name == "scene_snapshot":
                 # 规划与所有真实身份插入完成后统一映射；不能提前丢失 unit/tag 引用。
                 v = None
+            elif rule.table == "drama_canvases" and col_name == "timeline":
+                # 节点 UUID 直到后续插表才生成，时间线由 _canvas_timelines 后置回填。
+                v = {}
             elif col_name in rule.json_refs:
                 if rule.table == "setting_progressions" and col_name == "value":
                     v = remap.setting_event_value(v, row.get("field_key"), self.ctx)
@@ -1885,6 +1895,26 @@ class _Importer:
                 rule.model.id == self.maps[rule.table][row["id"]]
             ).values(**values).execution_options(synchronize_session=False))
 
+    async def _canvas_timelines(self) -> None:
+        rule = transfer_catalog().by_table.get("drama_canvases")
+        if rule is None:
+            return
+        for row in self.backup.tables.get(rule.table, []):
+            if not row.get("timeline"):
+                continue
+            values = {"timeline": rule.json_refs["timeline"](row["timeline"], self.ctx)}
+            # 阻止 onupdate 改写备份时间戳，保证导出→导入→导出逐值一致。
+            values["updated_at"] = (
+                _convert(rule.model.__table__.c.updated_at, row["updated_at"])
+                if row.get("updated_at") is not None else rule.model.updated_at
+            )
+            await self.db.execute(
+                update(rule.model)
+                .where(rule.model.id == self.maps[rule.table][row["id"]])
+                .values(**values)
+                .execution_options(synchronize_session=False)
+            )
+
     async def _retrieval(self) -> None:
         docs = [d for d in self.objects.get("kb_documents") or [] if isinstance(d, KbDocument)]
         memories = [m for m in self.objects.get("story_memories") or [] if isinstance(m, StoryMemory)]
@@ -1920,6 +1950,7 @@ class _Importer:
             await self._table(rule, rows)
         await self._backfill()
         await self._scene_history()
+        await self._canvas_timelines()
         await self._project_refs()
         # 时间线才是最新值来源；在导入事务内取得项目屏障并重建全部主体，失败时一起回滚。
         await project_lifecycle.lock_active(self.db, self.project_id)

@@ -5,9 +5,11 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import struct
-from collections.abc import Sequence
+import unicodedata
+from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +22,10 @@ _MAX_OUTPUT = 64 * 1024
 
 
 class FfmpegError(BadRequestError):
-    pass
+    def __init__(self, detail: str, *, stderr: str = ""):
+        super().__init__(detail)
+        # 仅用于内部区分字幕运行环境故障；不加入公开响应。
+        self.stderr = stderr[-_MAX_OUTPUT:]
 
 
 def binary(name: str, *, settings=None) -> str:
@@ -89,8 +94,11 @@ async def _run(name: str, args: Sequence[str], *, deadline: float = 1800, settin
         except TimeoutError as exc:
             raise FfmpegError("视频处理超时，请减少本次导出的分镜数量后重试") from exc
         if code:
-            logger.warning("%s failed (exit=%s): %s", name, code, stderr[-4096:].decode("utf-8", errors="replace"))
-            raise FfmpegError("视频处理失败，请检查分镜视频是否完整以及 FFmpeg 是否支持 H.264/AAC")
+            diagnostic = stderr.decode("utf-8", errors="replace")
+            logger.warning("%s failed (exit=%s): %s", name, code, diagnostic[-4096:])
+            raise FfmpegError(
+                "视频处理失败，请检查分镜视频是否完整以及 FFmpeg 是否支持 H.264/AAC", stderr=diagnostic,
+            )
         return stdout
     finally:
         await asyncio.shield(_stop(process))
@@ -100,7 +108,7 @@ async def _run(name: str, args: Sequence[str], *, deadline: float = 1800, settin
 async def _probe(path: str | Path, *, settings=None) -> dict:
     source = await asyncio.to_thread(os.path.abspath, path)
     raw = await _run("ffprobe", [
-        "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json", source,
+        "-show_entries", "format=duration:stream=codec_type,codec_name,width,height", "-of", "json", source,
     ], deadline=30, settings=settings)
     try:
         result = json.loads(raw)
@@ -320,6 +328,173 @@ class TimelineAudioSpec:
     loop: bool = False
 
 
+@dataclass(frozen=True)
+class TimelineSubtitleSpec:
+    id: str
+    text: str
+    start_ms: int
+    end_ms: int
+    speaker: str = ""
+    font_size: int = 24
+    color: str = "#FFFFFF"
+    outline_color: str = "#000000"
+    position: str = "bottom"
+    margin_v: int = 36
+    bg_opacity: float = 0.0
+
+
+def _escape_ass_text(text: str) -> str:
+    """保留可读文案，但不允许用户生成 ASS 覆写标签或反斜杠控制序列。"""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = "".join(
+        " " if char == "\t" else char
+        for char in normalized
+        if char in "\n\t" or unicodedata.category(char) not in {"Cc", "Cs"}
+    )
+    # 全角括号不能被 libass 解释为 override block；零宽空格阻断用户的 \N/\n/\h。
+    return cleaned.replace("\\", "\\\u200b").replace("{", "｛").replace("}", "｝").replace("\n", "\\N")
+
+
+def _ass_timestamp(centiseconds: int) -> str:
+    seconds, cs = divmod(centiseconds, 100)
+    minutes, seconds = divmod(seconds, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}:{minutes:02d}:{seconds:02d}.{cs:02d}"
+
+
+def _ass_color(color: str, alpha: int = 0) -> str:
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
+        raise FfmpegError("字幕颜色无效")
+    return f"&H{alpha:02X}{color[5:7]}{color[3:5]}{color[1:3]}".upper()
+
+
+def build_ass_document(
+    subtitles: Sequence[TimelineSubtitleSpec], *, width: int, height: int, font_family: str = "Sans",
+) -> str:
+    """按输出尺寸构造 ASS；相同的六项样式仅写入一次。"""
+    if min(width, height) <= 0:
+        raise FfmpegError("字幕分辨率无效")
+    font = "".join(c for c in font_family if c.isprintable() and c not in ",{}\\").strip() or "Sans"
+    scale = min(width, height) / 720.0
+    margin_scale = height / 720.0
+    side_margin = max(16, round(width * 0.04))
+    styles: dict[tuple, str] = {}
+    style_lines: list[str] = []
+    event_lines: list[str] = []
+    for sub in subtitles:
+        key = (sub.font_size, sub.color.upper(), sub.outline_color.upper(), sub.position, sub.margin_v, sub.bg_opacity)
+        style = styles.get(key)
+        if style is None:
+            style = f"S{len(styles)}"
+            styles[key] = style
+            boxed = sub.bg_opacity > 0.01
+            alpha = round((1.0 - sub.bg_opacity) * 255)
+            primary = _ass_color(sub.color)
+            outline = _ass_color("#000000", alpha) if boxed else _ass_color(sub.outline_color)
+            back = _ass_color("#000000", alpha if boxed else 128)
+            alignment = {"bottom": 2, "middle": 5, "top": 8}.get(sub.position, 2)
+            style_lines.append(
+                f"Style: {style},{font},{max(1, round(sub.font_size * scale, 2)):g},"
+                f"{primary},{primary},{outline},{back},0,0,0,0,100,100,0,0,"
+                f"{3 if boxed else 1},{max(4, round(8 * scale)) if boxed else max(1, round(2 * scale))},"
+                f"{0 if boxed else max(1, round(scale))},{alignment},{side_margin},{side_margin},"
+                f"{max(0, round(sub.margin_v * margin_scale))},1"
+            )
+        start = max(0, sub.start_ms // 10)
+        end = max(start + 1, math.ceil(sub.end_ms / 10))
+        actor = _escape_ass_text(sub.speaker).replace("\\N", " ").replace(",", "，")
+        event_lines.append(
+            f"Dialogue: 0,{_ass_timestamp(start)},{_ass_timestamp(end)},{style},{actor},0,0,0,,"
+            f"{_escape_ass_text(sub.text)}"
+        )
+    return "\n".join([
+        "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height}",
+        "WrapStyle: 0", "ScaledBorderAndShadow: yes", "", "[V4+ Styles]",
+        "Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,"
+        "Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,"
+        "Alignment,MarginL,MarginR,MarginV,Encoding", *style_lines, "", "[Events]",
+        "Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text", *event_lines, "",
+    ])
+
+
+def _escape_filter_path(path: str | Path) -> str:
+    """先转义滤镜选项，再转义 filtergraph；返回无需额外加引号的值。"""
+    option = "".join("\\" + c if c in "\\:'" else c for c in str(path))
+    return "".join("\\" + c if c in "\\'[],; " else c for c in option)
+
+
+_SUBTITLE_FONT_CACHE: tuple[str, bool] | None = None
+_CJK_FONT_PRIORITY = (
+    "Noto Sans CJK SC", "WenQuanYi Micro Hei", "WenQuanYi Zen Hei", "PingFang SC", "Hiragino Sans GB",
+    "Source Han Sans SC", "Heiti SC", "Microsoft YaHei", "SimHei",
+)
+
+
+async def _resolve_subtitle_font() -> tuple[str, bool]:
+    """只探测一次中文族名；探测失败使用 Sans，取消与超时均回收子进程。"""
+    global _SUBTITLE_FONT_CACHE
+    if _SUBTITLE_FONT_CACHE is not None:
+        return _SUBTITLE_FONT_CACHE
+    executable = shutil.which("fc-list")
+    families: list[str] = []
+    if executable:
+        try:
+            process = await asyncio.create_subprocess_exec(
+                executable, ":lang=zh", "family", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError:
+            process = None
+        if process is not None:
+            stdout_task = asyncio.create_task(_drain(process.stdout))
+            stderr_task = asyncio.create_task(_drain(process.stderr))
+            try:
+                async with asyncio.timeout(5):
+                    code = await process.wait()
+                    stdout, _ = await asyncio.gather(stdout_task, stderr_task)
+                if code == 0:
+                    families = sorted({
+                        family.strip()
+                        for line in stdout.decode("utf-8", errors="replace").splitlines()
+                        for family in line.split(",")
+                        if family.strip() and not family.strip().startswith(".") and family.strip() != "LastResort"
+                    })
+            except TimeoutError:
+                pass
+            finally:
+                await asyncio.shield(_stop(process))
+                await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+    preferred = next((name for name in _CJK_FONT_PRIORITY if name in families), None)
+    _SUBTITLE_FONT_CACHE = ((preferred or families[0]), True) if families else ("Sans", False)
+    if not families:
+        logger.warning("未发现可用的中文字体，字幕将使用 Sans；建议安装 fontconfig 与中文字体包")
+    return _SUBTITLE_FONT_CACHE
+
+
+def _is_subtitle_environment_error(exc: FfmpegError) -> bool:
+    diagnostic = (exc.stderr or str(exc)).lower()
+    return (
+        ("no such filter" in diagnostic and "subtitles" in diagnostic)
+        or "libass" in diagnostic
+        or "fontconfig" in diagnostic
+        or ("cannot load" in diagnostic and "font" in diagnostic)
+    )
+
+
+async def _render_with_subtitle_fallback(
+    args: Sequence[str], plain_args: Sequence[str], *, subtitle_burn_warnings: list[str] | None, settings=None,
+) -> None:
+    try:
+        await _run("ffmpeg", args, settings=settings)
+    except FfmpegError as exc:
+        if not _is_subtitle_environment_error(exc):
+            raise
+        warning = "字幕烧录不可用（缺少 subtitles/libass 或字体环境故障），本次已导出无字幕视频"
+        logger.warning(warning)
+        if subtitle_burn_warnings is not None:
+            subtitle_burn_warnings.append(warning)
+        await _run("ffmpeg", plain_args, settings=settings)
+
+
 async def render_timeline(
     clips: Sequence[TimelineClipSpec],
     audio_tracks: Sequence[TimelineAudioSpec],
@@ -328,6 +503,8 @@ async def render_timeline(
     width: int,
     height: int,
     fps: int = 30,
+    subtitles: Sequence[TimelineSubtitleSpec] = (),
+    subtitle_burn_warnings: list[str] | None = None,
     settings=None,
 ) -> int:
     """多轨时间线混流渲染：单段裁剪/静音归一化 → 硬切或 xfade 转场 → 配音/BGM 混音 → H.264/AAC MP4。"""
@@ -335,6 +512,8 @@ async def render_timeline(
         raise FfmpegError("时间线须包含 1 至 200 段视频片段")
     if len(audio_tracks) > 50:
         raise FfmpegError("音频轨数量上限为 50 条")
+    if len(subtitles) > 500:
+        raise FfmpegError("字幕数量上限为 500 条")
     if (
         type(width) is not int
         or type(height) is not int
@@ -347,6 +526,14 @@ async def render_timeline(
 
     target = Path(await asyncio.to_thread(os.path.abspath, out))
     async with temporary_directory(prefix="drama-timeline-", directory=target.parent) as work:
+        subtitle_filter = ""
+        if subtitles:
+            font_family, _ = await _resolve_subtitle_font()
+            document = build_ass_document(subtitles, width=width, height=height, font_family=font_family)
+            ass_file = work / "subtitles.ass"
+            await asyncio.to_thread(ass_file.write_text, document, encoding="utf-8")
+            # 滤镜中只有服务端控制的文件路径；用户文案只存在于 ASS 文件内。
+            subtitle_filter = f"subtitles=filename={_escape_filter_path(ass_file)}"
         normalized: list[Path] = []
         durations: list[float] = []
         for idx, clip in enumerate(clips):
@@ -392,17 +579,33 @@ async def render_timeline(
         video_joined = target if not audio_tracks else (Path(work) / "joined.mp4")
 
         if len(normalized) == 1:
-            if video_joined != normalized[0]:
+            if subtitle_filter:
+                await _render_with_subtitle_fallback([
+                    "-y", "-i", str(normalized[0]), "-vf", subtitle_filter,
+                    "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p", "-threads", "2",
+                    "-c:a", "copy", "-movflags", "+faststart", str(video_joined),
+                ], [
+                    "-y", "-i", str(normalized[0]), "-c", "copy", "-movflags", "+faststart", str(video_joined),
+                ], subtitle_burn_warnings=subtitle_burn_warnings, settings=settings)
+            elif video_joined != normalized[0]:
                 await asyncio.to_thread(shutil.copyfile, normalized[0], video_joined)
         elif not use_xfade:
             listing = Path(work) / "inputs.txt"
             await asyncio.to_thread(listing.write_text, "".join(f"file '{item.name}'\n" for item in normalized))
-            await _run("ffmpeg", [
+            plain_args = [
                 "-y", "-f", "concat", "-safe", "1", "-i", str(listing), "-vf", f"fps={fps}",
                 "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p", "-threads", "2",
                 "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart",
                 str(video_joined),
-            ], settings=settings)
+            ]
+            if subtitle_filter:
+                burn_args = list(plain_args)
+                burn_args[burn_args.index("-vf") + 1] += f",{subtitle_filter}"
+                await _render_with_subtitle_fallback(
+                    burn_args, plain_args, subtitle_burn_warnings=subtitle_burn_warnings, settings=settings,
+                )
+            else:
+                await _run("ffmpeg", plain_args, settings=settings)
         else:
             xfade_args: list[str] = ["-y"]
             for seg in normalized:
@@ -431,7 +634,8 @@ async def render_timeline(
                 a_filters.append(f"[{cur_a}][a{idx}]acrossfade=d={d:.3f}[{next_a}]")
                 cur_v, cur_a = next_v, next_a
                 acc_dur = max(0.1, acc_dur + durations[idx] - d)
-            v_filters.append(f"[{cur_v}]fps={fps},format=yuv420p[vout]")
+            joined_v = cur_v
+            v_filters.append(f"[{joined_v}]fps={fps},format=yuv420p[vout]")
             cur_v = "vout"
             graph = ";".join([*v_filters, *a_filters])
             xfade_args += [
@@ -441,7 +645,15 @@ async def render_timeline(
                 "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k", "-movflags", "+faststart",
                 str(video_joined),
             ]
-            await _run("ffmpeg", xfade_args, settings=settings)
+            if subtitle_filter:
+                burn_args = list(xfade_args)
+                v_filters[-1] = f"[{joined_v}]fps={fps},format=yuv420p,{subtitle_filter}[vout]"
+                burn_args[burn_args.index("-filter_complex") + 1] = ";".join([*v_filters, *a_filters])
+                await _render_with_subtitle_fallback(
+                    burn_args, xfade_args, subtitle_burn_warnings=subtitle_burn_warnings, settings=settings,
+                )
+            else:
+                await _run("ffmpeg", xfade_args, settings=settings)
 
         if audio_tracks:
             total_ms = await probe_duration(video_joined, settings=settings)
@@ -489,3 +701,73 @@ async def render_timeline(
             await _run("ffmpeg", mix_args, settings=settings)
 
     return await probe_duration(target, settings=settings)
+
+
+def video_region_pixels(width: int, height: int, regions: Sequence) -> list[dict[str, int]]:
+    """将归一化矩形对齐到视频像素，并保留 delogo 插值所需的一像素边界。"""
+    if width < 4 or height < 4 or not 1 <= len(regions) <= 8:
+        raise FfmpegError("视频尺寸或擦除区域数量无效")
+    result: list[dict[str, int]] = []
+    for region in regions:
+        try:
+            values = [
+                float(region[k] if isinstance(region, Mapping) else getattr(region, k)) for k in ("x", "y", "w", "h")
+            ]
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise FfmpegError("擦除区域无效") from exc
+        x, y, w, h = values
+        if (not all(math.isfinite(v) for v in values) or not (0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 and 0 < h <= 1)
+                or x + w > 1.0001 or y + h > 1.0001):
+            raise FfmpegError("擦除区域超出视频边界")
+        px = max(1, min(width - 3, round(x * width)))
+        py = max(1, min(height - 3, round(y * height)))
+        result.append({
+            "x": px, "y": py,
+            "w": max(2, min(width - 1 - px, round(w * width))),
+            "h": max(2, min(height - 1 - py, round(h * height))),
+        })
+    return result
+
+
+async def erase_video_regions(
+    source: str | Path,
+    out: str | Path,
+    regions: Sequence,
+    *,
+    start_ms: int | None = None,
+    end_ms: int | None = None,
+    settings=None,
+) -> int:
+    """串联 delogo 擦除矩形区域，保留音轨内容并输出 H.264/AAC MP4。"""
+    info = await _probe(source, settings=settings)
+    video = next(item for item in info["streams"] if item["codec_type"] == "video")
+    rectangles = video_region_pixels(int(video["width"]), int(video["height"]), regions)
+    duration_ms = max(1, round(float(info["format"]["duration"]) * 1000))
+    start, end = (0 if start_ms is None else start_ms), (duration_ms if end_ms is None else end_ms)
+    if (type(start) is not int or type(end) is not int or not 0 <= start < min(end, duration_ms)
+            or end > 3_600_000):
+        raise FfmpegError("擦除时间段无效或超出视频时长")
+    end = min(end, duration_ms)
+    time_filter = (
+        f":enable='between(t,{start / 1000:.3f},{end / 1000:.3f})'"
+        if start_ms is not None or end_ms is not None else ""
+    )
+    filters = [f"delogo=x={r['x']}:y={r['y']}:w={r['w']}:h={r['h']}{time_filter}" for r in rectangles]
+    src_abs, target_abs = await asyncio.gather(
+        asyncio.to_thread(os.path.abspath, source), asyncio.to_thread(os.path.abspath, out),
+    )
+    if src_abs == target_abs:
+        raise FfmpegError("擦除结果必须使用独立的视频文件")
+    audio = next((item for item in info["streams"] if item["codec_type"] == "audio"), None)
+    args = [
+        "-y", "-i", src_abs, "-map", "0:v:0", "-map", "0:a:0?", "-vf", ",".join(filters),
+        "-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p", "-threads", "2",
+        "-c:a", "copy" if audio and audio.get("codec_name") == "aac" else "aac",
+        "-movflags", "+faststart", target_abs,
+    ]
+    try:
+        await _run("ffmpeg", args, settings=settings)
+        return await probe_duration(target_abs, settings=settings)
+    except BaseException:
+        await asyncio.shield(asyncio.to_thread(Path(target_abs).unlink, missing_ok=True))
+        raise

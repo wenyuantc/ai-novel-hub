@@ -16,6 +16,7 @@ from app.plugins.drama.canvas_schemas import (
     CanvasExportTaskRequest,
     TimelineAudioTrackIn,
     TimelineClipIn,
+    TimelineSubtitleIn,
 )
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
@@ -135,6 +136,7 @@ async def snapshot(
         params={
             "clips": frozen_clips,
             "audio_tracks": frozen_audios,
+            "subtitles": [subtitle.model_dump(mode="json") for subtitle in request.subtitles],
             "width": width,
             "height": height,
             "resolution": request.resolution,
@@ -180,8 +182,10 @@ async def render(
     project_id: int,
     output: Path,
     settings=None,
+    write_guard=None,
 ) -> int:
-    params = row.params or {}
+    params = dict(row.params or {})
+    original_row_id, original_task_id = row.id, row.task_id
     raw_clips = list(params.get("clips") or [])
     raw_audios = list(params.get("audio_tracks") or [])
     if not raw_clips:
@@ -231,14 +235,42 @@ async def render(
             )
             for path, raw in zip(audio_paths, raw_audios, strict=True)
         ]
-        return await ffmpeg.render_timeline(
+        subtitle_specs = [
+            ffmpeg.TimelineSubtitleSpec(**subtitle.model_dump(mode="json"))
+            for subtitle in (TimelineSubtitleIn.model_validate(item) for item in (params.get("subtitles") or []))
+        ]
+        warnings: list[str] = []
+        duration = await ffmpeg.render_timeline(
             clip_specs,
             audio_specs,
             output,
             width=int(params["width"]),
             height=int(params["height"]),
             settings=settings,
+            subtitles=subtitle_specs,
+            subtitle_burn_warnings=warnings,
         )
+        if warnings:
+            # 编码期间不持锁；重新开启短事务，复验执行授权及原冻结参数。
+            await db.rollback()
+            if write_guard is not None:
+                await write_guard(db)
+            latest = await db.scalar(
+                select(DramaCanvasExport)
+                .where(DramaCanvasExport.id == original_row_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            )
+            if (
+                latest is None
+                or latest.task_id != original_task_id
+                or latest.status not in {"pending", "processing"}
+                or latest.params != params
+            ):
+                raise ConflictError("画布成片导出的来源或执行身份已变化")
+            latest.params = {**params, "subtitle_burn_warning": "；".join(warnings)}
+            await db.commit()
+        return duration
 
 
 async def list_exports(db: AsyncSession, actor_id: int, canvas_id: int) -> list[DramaCanvasExport]:
@@ -285,6 +317,11 @@ async def start_export(db: AsyncSession, engine, actor_id: int, canvas_id: int, 
         if body.audio_tracks is not None
         else [TimelineAudioTrackIn.model_validate(item) for item in (saved_timeline.get("audio_tracks") or [])]
     )
+    subtitles_in = (
+        body.subtitles
+        if body.subtitles is not None
+        else [TimelineSubtitleIn.model_validate(item) for item in (saved_timeline.get("subtitles") or [])]
+    )
     aspect_ratio = body.aspect_ratio or (
         series.aspect_ratio if series.aspect_ratio in {"16:9", "9:16", "1:1"} else "16:9"
     )
@@ -295,6 +332,7 @@ async def start_export(db: AsyncSession, engine, actor_id: int, canvas_id: int, 
         canvas_id=canvas.id,
         clips=clips_in,
         audio_tracks=audios_in,
+        subtitles=subtitles_in,
         resolution=resolution,
         aspect_ratio=aspect_ratio,
     ).model_dump(mode="json")
