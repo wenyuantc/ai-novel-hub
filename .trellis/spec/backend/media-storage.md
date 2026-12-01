@@ -55,3 +55,53 @@
 验证入口 `test_media_ffmpeg.py`：两段不同分辨率／帧率、其中一段无音轨，断言成片实际总时长、尺寸、音轨和海报；缺程序、取消、超时及 `.env` 配置均有回归。容器验证须实际调用这些函数，单独看到 `ffmpeg -version` 不足以证明 H.264／AAC 能工作。
 
 前端 `MediaVideo` 使用原生控件、`preload="metadata"`、显式整数宽高，`loading="lazy"` 作渐进增强。`posterObjectId=string` 使用独立海报 UUID，`null` 不请求海报，省略仍兼容原视频 `variant=poster`；成片无海报时传 `null`，避免发起不存在的派生请求。
+
+## 9. 时间线 ASS 烧录与视频擦除
+
+### 1. 范围与触发
+
+画布导出有字幕时硬烧录；视频节点擦除产生独立视频及海报。权限、备份及任务契约见[短剧字幕与擦除](./drama.md#场景时间线字幕与视频擦除)。
+
+### 2. 签名
+
+- `build_ass_document(subtitles, *, width, height, font_family="Sans") -> str` 使用 `TimelineSubtitleSpec`。
+- `render_timeline(clips, audio_tracks, out, *, width, height, fps=30, subtitles=(), subtitle_burn_warnings=None, settings=None) -> int` 继续返回总时长毫秒；降级信息追加到调用者的可变告警列表。
+- `video_region_pixels(width, height, regions)` 供本地滤镜、第三方区域元数据和二值蒙版共用像素算法。
+- `erase_video_regions(source, out, regions, *, start_ms=None, end_ms=None, settings=None) -> int`。
+- `HttpVideoEraseProvider(api_key, base_url, model="", timeout=300.0, *, allow_private=False, deployment_endpoint=False).erase(source, out, regions, *, width, height, mask_data_url=None, start_ms=None, end_ms=None, settings=None) -> int`。
+
+### 3. 处理与出站契约
+
+ASS 按输出尺寸写 `PlayResX/Y`、去重六项样式、转换 `#RRGGBB` 至 ASS BGR／透明度并映射顶部／居中／底部。用户花括号转全角，原始反斜杠以零宽空格隔断，只有真实换行生成 `\N`；控制字符清理。用户文案不能进入 `-vf`／`filter_complex`。受控临时目录仅写固定 `subtitles.ass`，路径做双层滤镜转义，在单段、concat 或 xfade 视频链末烧录，后续混音复制已烧录视频流。
+
+`_resolve_subtitle_font` 缓存 `fc-list :lang=zh family` 的中文字体探测，优先 Noto／文泉驿等，探测失败回退 Sans。Docker runtime 安装 `fontconfig fonts-wqy-microhei`。仅字幕运行环境故障可重试无字幕步骤，并记录安全告警；常规编码错误、超时和取消透传。临时目录始终清理，子进程超时／取消均终止并回收。
+
+`delogo` 矩形保留一像素插值边界，支持全幅 `(0,0,1,1)`，最小宽高 2 像素，多区域串联，可附 `enable='between(t,...)'`。输出 H.264 MP4；原 AAC 音轨复制，其他音轨转 AAC，无音轨也可处理。源文件与结果路径必须独立。
+
+第三方擦除 multipart 上传视频、像素对齐黑白 PNG（白为擦除区）与 regions，可选时间窗；兼容同步视频流、JSON URL／Base64 及异步轮询。个人根地址补 `/v1/videos/erase`，`/v1` 补 `/videos/erase`，完整路径原样使用；部署地址传 `deployment_endpoint=True`。环境配置为 `VIDEO_ERASE_API_URL`、不进入 repr 的 `VIDEO_ERASE_API_KEY`、`VIDEO_ERASE_API_TIMEOUT_SECONDS=300`（`0 < 值 <= 3600`）。
+
+所有出站执行 `ensure_endpoint_allowed`，私网开关仅放行已配置接口和同源轮询，结果下载仍受 SSRF 检查；`follow_redirects=False`、`trust_env=False`。CDN 下载不附 Authorization，异源轮询也不附配置密钥。HTTPX INFO 和 httpcore DEBUG 含敏感地址／头，provider 以当前操作 ContextVar 限定日志过滤，并在所有出口恢复，其他并行任务日志保留。错误不透传厂商正文、RequestError 或签名链接。
+
+输入／结果上限 200 MiB，流式计数不能只信 Content-Length。先落随机 `.part`，魔数 `_sniff` 必须是 MP4／WebM，再探测真实时长，成功才原子替换输出；失败／超时／取消都移除 `.part` 并关闭 HTTP 流。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| 非法字幕颜色／区域或时间窗、输入输出同路径 | 明确拒绝 |
+| 没有中文字体 | Sans 回退并记录安装提示 |
+| 缺 libass／subtitles 或 fontconfig 致命错 | 无字幕完成并传回告警 |
+| 字幕阶段之外的编码失败／取消 | 不吞掉错误或取消，不遗留临时进程／文件 |
+| 内网下载、重定向、伪视频、超限 | 安全失败并清理，不能发布为媒体对象 |
+
+### 5. 正常、基本与异常示例
+
+正常：三段视频含混音和不同样式中文字幕，经 xfade 后烧录。基本：边缘全幅矩形经钳制可运行本地擦除。异常：服务返回签名 CDN 链接时仅受限下载，不能带原 Authorization 或把链接写入日志。
+
+### 6. 必需测试
+
+`test_drama_canvas_subtitles_and_erase.py` 验证 ASS 样式／注入安全、真实像素与音轨、复杂路径、降级和取消清理、蒙版像素对齐、全幅及局部时间窗、第三方四种返回协议、SSRF／重定向／密钥和 INFO 日志脱敏。保留 `test_media_ffmpeg.py` 原有进程清理回归。
+
+### 7. 错误写法与正确方式
+
+错误：全局禁用 HTTPX 日志、给 CDN 复制默认鉴权头、信任 MIME 后直接关联结果、字幕不可用时吞掉所有编码异常。正确：仅过滤当前擦除上下文；下载显式不带鉴权；魔数与真实时长双校验；仅环境故障走字幕降级。

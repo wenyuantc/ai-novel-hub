@@ -169,3 +169,50 @@
 
 - 后端：`test_drama_canvas_migration.py`、`test_drama_canvas_ops.py`、`test_drama_canvas_workflows.py`、`test_drama_canvas_refs.py`、`test_drama_canvas_generation.py`、`test_drama_canvas_media.py`、`test_drama_canvas_transfer.py`、`test_drama_backup_notice.py`、`test_drama_canvas_m1.py`、`test_drama_canvas_m2.py`、`test_drama_canvas_m3.py`、`test_drama_canvas_m4.py`、`test_drama_canvas_m5.py`、`test_drama_canvas_m6_agent.py`。
 - 前端：`frontend/src/plugins/drama/canvas/{model,controller,history,layout,taskState,directorRig}.test.ts`、`frontend/src/components/agent/agentUI.test.ts`、`frontend/src/plugins/drama/{drama,mediaState}.test.ts`、`frontend/src/theme/noHardcodedColors.test.ts`。
+
+## 场景：时间线字幕与视频擦除
+
+### 1. 范围与触发
+
+画布时间线保存字幕、从音频／拆镜台词入轨、SRT 读写及成片烧录；视频节点支持本地 `delogo` 或第三方擦除。复用迁移 `0089`，单书备份保持 v22，不新增表或迁移。
+
+### 2. 签名
+
+- `set_timeline` 的 `timeline` 为 `CanvasTimelineIn {clips, audio_tracks, subtitles}`；旧客户端的 `{}` 或只含视频／音频轨仍合法。
+- `POST /canvases/{cid}/exports` 接受可选 `subtitles`；省略时继承已保存字幕，显式 `[]` 清空本次烧录。
+- `GET /canvases/{cid}/video-erase/capabilities` → `{ffmpeg_delogo, deployment_external_api, supports_openai_compat_config}`，需 `content.read`。
+- `POST /canvases/{cid}/nodes/{nid}/erase-video` → 202 `TaskOut`，`kind="drama.canvas_video_erase"`。请求为 `{mode?, regions, result_id?, output_mode?, start_ms?, end_ms?, ai_config_id?, expected_config_instance_key?, mask_data_url?}`。
+
+### 3. 数据、权限与执行契约
+
+- 字幕最多 500 条：`id` 1–64 字符、清理控制字符并去首尾空白后的 `text` 1–1000 字符、`speaker` 最多 64 字符；整数毫秒 `0 <= start_ms < end_ms <= 3_600_000`。样式为 `font_size=24`（12–96）、`color="#FFFFFF"`、`outline_color="#000000"`（六位十六进制，规范为大写）、`position="bottom"`（`bottom|middle|top`）、`margin_v=36`（0–360）、有限 `bg_opacity=0`（0–1）。
+- 导出受理时将字幕与输入视频／音轨一起冻结在 `DramaCanvasExport.params`，后续编辑不改变本次成片。运行时 `subtitle_burn_warning` 是唯一不参与冻结输入比对的服务端字段；写回前重新取得执行／作品写屏障，锁定导出记录并以 Python 比对原参数，避免 PostgreSQL 原生 JSON 不支持相等运算的问题。
+- v22 导出 `timeline`，经 `CanvasTimelineIn` 校验后检查视频／音轨节点属于同一画布。导入先写 `{}`，节点 UUID 映射就绪后回填，保留全部字幕和原 `updated_at`。v19–v21 及缺时间线的 v22 可导入；旧版夹带非空时间线拒绝。
+- 擦除区域为 1–8 个归一化 `{x,y,w,h}`，坐标有限且矩形在画面内；可提供 PNG 数据 URL 蒙版及毫秒时间窗。`ffmpeg_delogo` 只需 `content.edit`；`external_api` 还需 `ai.use`，个人配置必须是 `openai_compat` 视频配置，经 `project_ai_config` 校验归属、原协作授权及实例身份。省略配置时使用部署级 `VIDEO_ERASE_API_URL`。
+- `CanvasVideoEraseHandler` 使用 `non_ai_admission=True`、`atomic_finalization=True`、`collaboration_execution_ready=True`、`execution_identity_aware=True`；`resource_key=drama.canvas_node:{target_node_id}`。本地编辑者无需 AI 权限也可发起、刷新重连及取消任务；页面卸载只断开订阅。
+- 普通节点默认新增 `DramaCanvasResult(kind="video", source="edited")` 并切换当前版本，保留原历史且不提升画布 revision；`new_node` 和分镜引用派生新视频节点，结构新增才提升 revision。活动擦除同时保护来源和目标节点／历史结果，删除返回 409。
+- 每次外部 HTTP 发送和最终媒体发布均重验执行身份、授权、配置及插件启用态；取消、撤权或停用后不发布结果，未关联的视频与海报按原归属及 `source="drama_canvas_video_erase"` 清理。
+- 字幕编辑、拖拽、撤销及冲突重放均保存完整字幕；查看者可预览和导出 SRT。网页顺序预览按裁剪／转场时间范围叠加样式，最终编码以 FFmpeg 输出为准。台词入轨优先关联音频，其次拆镜 dialogue；不进行 ASR 听译。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| 字幕颜色、时间、数量或区域不合法 | 请求 422；备份在预览阶段 400 拒绝 |
+| 查看者编辑／导出成片／擦除，或非本作品节点 | 403／404，受理前拒绝 |
+| 配置被替换、来源或执行身份发生变化 | 409，不能切换凭据或发布旧结果 |
+| 擦除期间删除来源／派生目标及其历史 | 409 `canvas_node_busy`；终态后恢复正常删除 |
+| 缺 subtitles/libass 或致命字体错误 | 无字幕完成 MP4，历史展示 `subtitle_burn_warning` |
+| 第三方内网结果地址／重定向／超限或伪视频 | 拒绝下载或发布，安全错误不含密钥或签名链接 |
+
+### 5. 正常、基本与异常示例
+
+正常：三段视频关联配音后生成字幕，编辑第二条样式并导出 SRT／带字幕 MP4。基本：无模型的编辑者使用本地擦除，完成后在历史中切回原视频。异常：擦除尚在运行时删除原视频版本应返回 409；不能通过派生新节点绕开源素材保护。
+
+### 6. 必需测试
+
+`test_drama_canvas_subtitles_and_erase.py` 覆盖 Schema、ASS 注入、真实三段转场与音轨烧录像素、降级／取消清理、v22 UUID 与时间戳往返、旧版兼容、双引擎擦除、历史回切、分镜派生、权限、SSRF、日志脱敏和忙碌保护；与 `test_drama_canvas_m5.py`、`test_drama_canvas_transfer.py`、`test_project_transfer.py`、`test_media_ffmpeg.py` 联跑。前端 `subtitles.test.ts`、`model.test.ts`、`taskState.test.ts` 分别验证时间计算／SRT／台词、无损重放、任务恢复；主题守卫不得豁免。
+
+### 7. 错误写法与正确方式
+
+错误：把字幕正文拼进 FFmpeg 滤镜、导入画布时立即映射尚未插入的节点、擦除覆盖原媒体或只锁派生目标。正确：正文只写受控 ASS 文件；节点插入后回填时间线并保持时间戳；擦除写独立媒体和历史，同时保护源／目标。媒体与外部协议细节见[媒体文件存储](./media-storage.md)。
