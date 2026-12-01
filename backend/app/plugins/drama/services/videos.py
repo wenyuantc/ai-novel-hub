@@ -1,6 +1,7 @@
 """分镜视频的持久历史。写操作在作品授权锁内完成，不依赖任务历史存在。"""
 
 from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, NotFoundError
 from app.media.cleanup import mark_deleted
@@ -10,10 +11,10 @@ from app.models.media import MediaObject
 from app.plugins.drama.export_models import DramaExport
 from app.plugins.drama.models import DramaEpisode, DramaSeries, DramaShot
 from app.plugins.drama.services.episodes import get_episode
+from app.plugins.drama.settings import get_drama_settings
 from app.plugins.drama.video_models import DramaShotVideo
 from app.plugins.drama.video_schemas import VideoOut
 
-HISTORY_LIMIT = 10
 ACTIVE = {"pending", "generating"}
 
 
@@ -30,10 +31,14 @@ async def require_object(db, project_id, object_id, kind, *, parent_id=None):
     return obj
 
 
-async def require_capacity(db, shot_id):
+async def require_capacity(db: AsyncSession, shot_id: int) -> None:
+    cfg = await get_drama_settings(db)
     count = await db.scalar(select(func.count()).select_from(DramaShotVideo).where(DramaShotVideo.shot_id == shot_id))
-    if count >= HISTORY_LIMIT:
-        raise ConflictError("每条分镜最多保留 10 个视频版本，请先删除旧版本", extra={"code": "video_history_full"})
+    if count >= cfg.max_videos_per_shot:
+        raise ConflictError(
+            f"每条分镜最多保留 {cfg.max_videos_per_shot} 个视频版本，请先删除旧版本",
+            extra={"code": "video_history_full"},
+        )
 
 
 async def scoped_shot(db, actor, shot_id, *, write=False):

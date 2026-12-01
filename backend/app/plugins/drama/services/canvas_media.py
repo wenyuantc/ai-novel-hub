@@ -36,6 +36,7 @@ from app.plugins.drama.models import (
 )
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_refs, images, videos
+from app.plugins.drama.settings import get_drama_settings
 from app.plugins.drama.video_models import DramaShotVideo
 
 MAX_VIDEO_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -44,12 +45,13 @@ ALLOWED_AUDIO_UPLOAD_MIMES = frozenset({"audio/wav", "audio/mpeg", "audio/mp4", 
 
 
 async def _ensure_result_capacity(db: AsyncSession, node_id: str) -> None:
+    limits = await get_drama_settings(db)
     count = await db.scalar(
         select(func.count()).select_from(DramaCanvasResult).where(DramaCanvasResult.node_id == node_id)
     )
-    if count >= canvas_svc.MAX_RESULTS_PER_NODE:
+    if count >= limits.max_results_per_node:
         raise ConflictError(
-            f"每个节点最多保留 {canvas_svc.MAX_RESULTS_PER_NODE} 条结果，请先删除旧结果",
+            f"每个节点最多保留 {limits.max_results_per_node} 条结果，请先删除旧结果",
             extra={"code": "canvas_result_limit"},
         )
 
@@ -544,13 +546,16 @@ async def duplicate_node(
 ) -> CanvasDetailOut:
     """复制节点及其当前展示结果（媒体文件以独立副本复制）。"""
     series, canvas, src = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
+    limits = await get_drama_settings(db)
     node_count = await db.scalar(
         select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
     )
-    if node_count >= canvas_svc.MAX_NODES_PER_CANVAS:
+    if node_count >= limits.max_nodes_per_canvas:
         raise BadRequestError(
-            f"单块画布最多包含 {canvas_svc.MAX_NODES_PER_CANVAS} 个节点", extra={"code": "canvas_node_limit"}
+            f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"}
         )
+    if src.ref_type is None:
+        canvas_svc.validate_duration_settings(src.settings or {}, limits)
     new_id = body.id or str(uuid4())
     if await db.get(DramaCanvasNode, new_id) is not None:
         raise ConflictError("节点标识已存在")
@@ -598,10 +603,13 @@ async def duplicate_node(
         node_count = await db.scalar(
             select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
         )
-        if node_count >= canvas_svc.MAX_NODES_PER_CANVAS:
+        limits = await get_drama_settings(db)
+        if node_count >= limits.max_nodes_per_canvas:
             raise BadRequestError(
-                f"单块画布最多包含 {canvas_svc.MAX_NODES_PER_CANVAS} 个节点", extra={"code": "canvas_node_limit"}
+                f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"}
             )
+        if src.ref_type is None:
+            canvas_svc.validate_duration_settings(src.settings or {}, limits)
         clone = DramaCanvasNode(
             id=new_id,
             canvas_id=canvas.id,
@@ -667,15 +675,18 @@ async def extract_video_frame(
 ) -> CanvasExtractFrameOut:
     """从就绪视频节点抽取尾帧/首帧/指定时刻帧，生成图片节点并可选自动连接至下一镜头视频节点。"""
     series, canvas, src = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
+    limits = await get_drama_settings(db)
     if src.type != "video":
         raise BadRequestError("仅视频节点支持抽帧续拍")
+    if body.spawn_next_video:
+        canvas_svc.validate_duration_settings(src.settings or {}, limits)
     needed = 2 if body.spawn_next_video else 1
     node_count = await db.scalar(
         select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
     )
-    if (node_count or 0) + needed > canvas_svc.MAX_NODES_PER_CANVAS:
+    if (node_count or 0) + needed > limits.max_nodes_per_canvas:
         raise BadRequestError(
-            f"单块画布最多包含 {canvas_svc.MAX_NODES_PER_CANVAS} 个节点", extra={"code": "canvas_node_limit"}
+            f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"}
         )
 
     video_object_id: str | None = None
@@ -742,9 +753,10 @@ async def extract_video_frame(
             node_count = await db.scalar(
                 select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
             )
-            if (node_count or 0) + needed > canvas_svc.MAX_NODES_PER_CANVAS:
+            limits = await get_drama_settings(db)
+            if (node_count or 0) + needed > limits.max_nodes_per_canvas:
                 raise BadRequestError(
-                    f"单块画布最多包含 {canvas_svc.MAX_NODES_PER_CANVAS} 个节点",
+                    f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点",
                     extra={"code": "canvas_node_limit"},
                 )
 
@@ -790,6 +802,7 @@ async def extract_video_frame(
                     for k, v in (src.settings or {}).items()
                     if k in ("aspect_ratio", "duration_seconds", "resolution", "ai_config_id", "generate_audio")
                 }
+                canvas_svc.validate_duration_settings(inherited, limits)
                 vid_node = DramaCanvasNode(
                     id=video_node_id,
                     canvas_id=canvas.id,

@@ -1,7 +1,7 @@
 """画布管理、批量操作执行、连线校验、结果查询与媒体清理。"""
 
 from collections import defaultdict, deque
-from typing import Protocol
+from typing import Any, Protocol
 
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -49,12 +49,22 @@ from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas_refs
 from app.plugins.drama.services.canvas_fingerprint import compute_canvas_stale_map
 from app.plugins.drama.services.episodes import check_revision, get_series
+from app.plugins.drama.settings import DramaSettings, get_drama_settings
 
-MAX_CANVASES_PER_SERIES = 10
-MAX_NODES_PER_CANVAS = 300
-MAX_GROUPS_PER_CANVAS = 50
-MAX_RESULTS_PER_NODE = 24
 ACTIVE_RESULT_STATUSES = frozenset({"pending", "generating"})
+
+
+def validate_duration_settings(
+    settings: dict[str, Any], limits: DramaSettings, *, previous: dict[str, Any] | None = None,
+) -> None:
+    """时长未变时保留历史配置，新增或修改时遵循当前业务范围。"""
+    duration = settings.get("duration_seconds")
+    if duration is None or (previous is not None and duration == previous.get("duration_seconds")):
+        return
+    if not limits.shot_duration_min_seconds <= duration <= limits.shot_duration_max_seconds:
+        raise BadRequestError(
+            f"分镜时长必须在 {limits.shot_duration_min_seconds} 到 {limits.shot_duration_max_seconds} 秒之间"
+        )
 
 
 class _NodeLike(Protocol):
@@ -353,10 +363,11 @@ async def list_canvases(db: AsyncSession, actor: int, series_id: int) -> list[Ca
 
 async def create_canvas(db: AsyncSession, actor: int, series_id: int, body: CanvasCreate) -> CanvasSummaryOut:
     await get_series(db, actor, series_id, "content.edit")
+    limits = await get_drama_settings(db)
     count = await db.scalar(select(func.count()).select_from(DramaCanvas).where(DramaCanvas.series_id == series_id))
-    if count >= MAX_CANVASES_PER_SERIES:
+    if count >= limits.max_canvases_per_series:
         raise BadRequestError(
-            f"每部剧最多创建 {MAX_CANVASES_PER_SERIES} 块画布", extra={"code": "canvas_limit_reached"}
+            f"每部剧最多创建 {limits.max_canvases_per_series} 块画布", extra={"code": "canvas_limit_reached"}
         )
     canvas = DramaCanvas(series_id=series_id, name=body.name)
     db.add(canvas)
@@ -587,14 +598,30 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
     edges_set: set[tuple[str, str]] = {(e.source_id, e.target_id) for e in existing_edges}
     edges_by_key: dict[tuple[str, str], DramaCanvasEdge] = {(e.source_id, e.target_id): e for e in existing_edges}
     media_to_discard: list[DramaCanvasResult] = []
+    limits = await get_drama_settings(db)
+    final_nodes = set(nodes_by_id)
+    final_groups = set(groups_by_id)
+    for op in body.ops:
+        if isinstance(op, OpAddNode):
+            final_nodes.add(op.id)
+        elif isinstance(op, OpDeleteNode):
+            final_nodes.discard(op.id)
+        elif isinstance(op, OpAddGroup):
+            final_groups.add(op.id)
+        elif isinstance(op, OpDeleteGroup):
+            final_groups.discard(op.id)
+    if len(final_nodes) > max(limits.max_nodes_per_canvas, len(nodes_by_id)):
+        raise BadRequestError(
+            f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"}
+        )
+    if len(final_groups) > max(limits.max_groups_per_canvas, len(groups_by_id)):
+        raise BadRequestError(
+            f"单块画布最多包含 {limits.max_groups_per_canvas} 个分组", extra={"code": "canvas_group_limit"}
+        )
 
     try:
         for op in body.ops:
             if isinstance(op, OpAddGroup):
-                if len(groups_by_id) >= MAX_GROUPS_PER_CANVAS:
-                    raise BadRequestError(
-                        f"单块画布最多包含 {MAX_GROUPS_PER_CANVAS} 个分组", extra={"code": "canvas_group_limit"}
-                    )
                 if op.id in groups_by_id or await db.get(DramaCanvasGroup, op.id) is not None:
                     raise ConflictError("分组标识已存在", extra={"code": "canvas_group_exists"})
                 group = DramaCanvasGroup(
@@ -642,10 +669,7 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                 del groups_by_id[group.id]
 
             elif isinstance(op, OpAddNode):
-                if len(nodes_by_id) >= MAX_NODES_PER_CANVAS:
-                    raise BadRequestError(
-                        f"单块画布最多包含 {MAX_NODES_PER_CANVAS} 个节点", extra={"code": "canvas_node_limit"}
-                    )
+                validate_duration_settings(op.settings, limits)
                 if op.id in nodes_by_id or await db.get(DramaCanvasNode, op.id) is not None:
                     raise ConflictError("节点标识已存在", extra={"code": "canvas_node_exists"})
                 if op.group_id is not None and op.group_id not in groups_by_id:
@@ -693,7 +717,9 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                     node.text = op.text
                 if "settings" in fields and op.settings is not None:
                     try:
-                        node.settings = validate_node_settings(node.type, op.settings)
+                        cleaned_settings = validate_node_settings(node.type, op.settings)
+                        validate_duration_settings(cleaned_settings, limits, previous=node.settings)
+                        node.settings = cleaned_settings
                     except ValueError as exc:
                         raise BadRequestError(str(exc)) from exc
 

@@ -4,6 +4,7 @@ from collections import defaultdict
 from uuid import uuid4
 
 from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from app.ai.images import MAX_COVER_BYTES, validate_image
@@ -15,9 +16,9 @@ from app.plugins import state as plugin_state
 from app.plugins.drama.asset_schemas import ImageOut
 from app.plugins.drama.models import DramaAssetImage, DramaCharacter, DramaLook, DramaProp, DramaScene, DramaSeries
 from app.plugins.drama.services.assets import authorized
+from app.plugins.drama.settings import get_drama_settings
 from app.services import project_lifecycle, setting_image_service
 
-HISTORY_LIMIT = 10
 OWNER_MODELS = {"look": DramaLook, "scene": DramaScene, "prop": DramaProp}
 
 
@@ -78,7 +79,8 @@ async def _check_object(db, scope, media_id):
         raise NotFoundError("本作品没有这张短剧图片")
 
 
-async def ensure_capacity(db, look_id, owner_type="look"):
+async def ensure_capacity(db: AsyncSession, look_id: int, owner_type: str = "look") -> None:
+    cfg = await get_drama_settings(db)
     count = await db.scalar(
         select(func.count())
         .select_from(DramaAssetImage)
@@ -87,8 +89,11 @@ async def ensure_capacity(db, look_id, owner_type="look"):
             DramaAssetImage.owner_id == look_id,
         )
     )
-    if count >= HISTORY_LIMIT:
-        raise ConflictError("每个素材最多保留 10 张图片，请先删除旧图", extra={"code": "image_history_full"})
+    if count >= cfg.max_images_per_asset:
+        raise ConflictError(
+            f"每个素材最多保留 {cfg.max_images_per_asset} 张图片，请先删除旧图",
+            extra={"code": "image_history_full"},
+        )
 
 
 async def reserve_generation(db, look, task_id=None, prompt="", reference_image_ids=()):
@@ -135,6 +140,7 @@ async def add_generated(db, look, media_id, prompt, reference_image_ids, *, task
     if task_id is None:
         row = await reserve_generation(db, look, prompt=prompt, reference_image_ids=reference_image_ids)
     else:
+        # 受理时已占用一个历史名额；管理员降额后，完成原预留不再增加记录数。
         row = await db.scalar(
             base.where(DramaAssetImage.task_id == task_id, DramaAssetImage.status == "pending").execution_options(
                 populate_existing=True

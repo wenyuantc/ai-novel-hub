@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.ai.json_extract import extract_json
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS, DramaSettings
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, max_length=100)]
@@ -55,11 +56,13 @@ class Shot(_Output):
     title: Title
     description: RequiredText
     shot_size: Title
-    duration_seconds: int = Field(ge=2, le=30)
+    duration_seconds: int = Field(
+        ge=DRAMA_HARD_LIMITS.shot_duration_min_seconds, le=DRAMA_HARD_LIMITS.shot_duration_max_seconds,
+    )
     atmosphere: Text = ""
     scene_id: EntityID | None = None
-    look_ids: list[EntityID] = Field(default_factory=list, max_length=200)
-    prop_ids: list[EntityID] = Field(default_factory=list, max_length=200)
+    look_ids: list[EntityID] = Field(default_factory=list, max_length=DRAMA_HARD_LIMITS.max_shots_per_episode)
+    prop_ids: list[EntityID] = Field(default_factory=list, max_length=DRAMA_HARD_LIMITS.max_shots_per_episode)
     video_prompt: Text = ""
 
     @field_validator("look_ids", "prop_ids")
@@ -71,7 +74,7 @@ class Shot(_Output):
 
 
 class Storyboard(_Output):
-    shots: list[Shot] = Field(min_length=1, max_length=200)
+    shots: list[Shot] = Field(min_length=1, max_length=DRAMA_HARD_LIMITS.max_shots_per_episode)
 
 
 class Prompt(_Output):
@@ -81,7 +84,7 @@ class Prompt(_Output):
 
 
 class PromptBatch(_Output):
-    prompts: list[Prompt] = Field(min_length=1)
+    prompts: list[Prompt] = Field(min_length=1, max_length=DRAMA_HARD_LIMITS.max_batch_prompt_targets)
 
     @field_validator("prompts")
     @classmethod
@@ -110,9 +113,19 @@ def _script(text: str) -> str:
     return script
 
 
-def parse_output(kind: str, text: str) -> dict[str, Any]:
+def parse_output(kind: str, text: str, *, cfg: DramaSettings | None = None) -> dict[str, Any]:
     if kind == "drama.rewrite":
         return {"script": _script(text)}
     if kind not in _STRUCTURED:
         raise ValueError("不支持的短剧任务类型")
-    return _STRUCTURED[kind].model_validate(extract_json(text)).model_dump()
+    result = _STRUCTURED[kind].model_validate(extract_json(text)).model_dump()
+    if kind == "drama.storyboard":
+        current = cfg if cfg is not None else DramaSettings()
+        if len(result["shots"]) > current.max_shots_per_episode:
+            raise ValueError(f"每集最多 {current.max_shots_per_episode} 个分镜")
+        for shot in result["shots"]:
+            if not current.shot_duration_min_seconds <= shot["duration_seconds"] <= current.shot_duration_max_seconds:
+                raise ValueError(
+                    f"分镜时长须为 {current.shot_duration_min_seconds} 至 {current.shot_duration_max_seconds} 秒",
+                )
+    return result

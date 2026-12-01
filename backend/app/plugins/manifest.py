@@ -3,6 +3,7 @@ from typing import Any
 
 from fastapi import APIRouter
 
+from app.plugins.settings_schema import PluginSettingsSchema
 from app.services.project_transfer.rules import TableRule, TransferNotice, TransferSnapshot, TransferValidator
 from app.services.task_engine.registry import TaskHandler
 
@@ -24,3 +25,4 @@ class PluginManifest:
     upload_limits: tuple[tuple[str, str, int, str], ...] = ()
     # 插件贡献给项目智能体的白名单工具（启用插件时自动暴露，停用时彻底隐藏）。
     agent_tools: tuple[Any, ...] = ()
+    settings_schema: PluginSettingsSchema | None = None

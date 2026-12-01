@@ -44,6 +44,7 @@ from app.api.v1 import (
     outline_pro,
     pen_names,
     planning,
+    plugin_settings,
     progressions,
     project_cover,
     projects,
@@ -78,6 +79,7 @@ api_router.include_router(agent.router)
 api_router.include_router(admin.router)
 api_router.include_router(admin_media_storage.router)
 api_router.include_router(admin_plugins.router)
+api_router.include_router(plugin_settings.router)
 api_router.include_router(admin_roles.router)
 api_router.include_router(admin_quotas.router)
 api_router.include_router(admin_audit.router)

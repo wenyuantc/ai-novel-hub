@@ -36,11 +36,13 @@ from app.plugins.drama.canvas_schemas import (
 )
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_media, canvas_run, videos
+from app.plugins.drama.settings import DramaSettings, get_drama_settings
 from app.plugins.drama.styles import STYLES
 
 
-def parse_canvas_script_shots(raw: str) -> list[dict[str, Any]]:
+def parse_canvas_script_shots(raw: str, *, cfg: DramaSettings | None = None) -> list[dict[str, Any]]:
     """从模型输出中提取并规范化结构化分镜列表。"""
+    limits = cfg if cfg is not None else DramaSettings()
     data = extract_json(raw)
     if isinstance(data, list):
         raw_shots = data
@@ -65,7 +67,7 @@ def parse_canvas_script_shots(raw: str) -> list[dict[str, Any]]:
             dur = int(item.get("duration_seconds", 5))
         except (TypeError, ValueError):
             dur = 5
-        dur = max(2, min(30, dur))
+        dur = max(limits.shot_duration_min_seconds, min(limits.shot_duration_max_seconds, dur))
         normalized.append(
             ScriptShotItem(
                 index=idx,
@@ -228,6 +230,12 @@ async def update_script_shots(
         ScriptShotItem(**{**s.model_dump(), "index": idx}).model_dump()
         for idx, s in enumerate(body.shots, start=1)
     ]
+    limits = await get_drama_settings(db)
+    previous = await load_script_shots(db, node)
+    for index, shot in enumerate(shots):
+        canvas_svc.validate_duration_settings(
+            shot, limits, previous=previous[index] if index < len(previous) else None,
+        )
     summary_text = format_shots_summary(shots)
     row = (
         await db.get(DramaCanvasResult, node.current_result_id, populate_existing=True)
@@ -238,6 +246,7 @@ async def update_script_shots(
         row.text = summary_text
         row.params = {**(row.params or {}), "shots": shots}
     else:
+        await canvas_media._ensure_result_capacity(db, node.id)
         row = DramaCanvasResult(
             node_id=node.id,
             kind="script",
@@ -267,15 +276,16 @@ async def generate_grid_node(
 ) -> CanvasGenerateGridOut:
     """基于脚本节点的分镜表创建一张 2×2 或 3×3 宫格生图节点，并可选立即触发生成。"""
     series, canvas, src = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
+    limits = await get_drama_settings(db)
     shots = await load_script_shots(db, src)
     if not shots:
         raise BadRequestError("请先运行脚本节点拆解分镜，再生成宫格概览图")
     node_count = await db.scalar(
         select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
     )
-    if (node_count or 0) + 1 > canvas_svc.MAX_NODES_PER_CANVAS:
+    if (node_count or 0) + 1 > limits.max_nodes_per_canvas:
         raise BadRequestError(
-            f"单块画布最多包含 {canvas_svc.MAX_NODES_PER_CANVAS} 个节点", extra={"code": "canvas_node_limit"}
+            f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"}
         )
 
     prompt = build_grid_prompt(shots, body.cols, body.rows, series.style)
@@ -362,6 +372,7 @@ async def split_grid_to_canvas(
 ) -> CanvasSplitGridOut:
     """将已就绪的 2×2 或 3×3 宫格图片切分为独立图片节点，并按需创建分组与首帧视频流水线。"""
     series, canvas, src = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
+    limits = await get_drama_settings(db)
     if src.type != "image" or src.ref_type is not None:
         raise BadRequestError("仅普通图片节点支持宫格切图展开")
     if src.current_result_id is None:
@@ -375,17 +386,17 @@ async def split_grid_to_canvas(
     node_count = await db.scalar(
         select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
     )
-    if (node_count or 0) + needed_nodes > canvas_svc.MAX_NODES_PER_CANVAS:
+    if (node_count or 0) + needed_nodes > limits.max_nodes_per_canvas:
         raise BadRequestError(
-            f"切图需新增 {needed_nodes} 个节点，将超过画布上限（{canvas_svc.MAX_NODES_PER_CANVAS}）",
+            f"切图需新增 {needed_nodes} 个节点，将超过画布上限（{limits.max_nodes_per_canvas}）",
             extra={"code": "canvas_node_limit"},
         )
     group_count = await db.scalar(
         select(func.count()).select_from(DramaCanvasGroup).where(DramaCanvasGroup.canvas_id == canvas.id)
     )
-    if (group_count or 0) + 1 > canvas_svc.MAX_GROUPS_PER_CANVAS:
+    if (group_count or 0) + 1 > limits.max_groups_per_canvas:
         raise BadRequestError(
-            f"单块画布最多包含 {canvas_svc.MAX_GROUPS_PER_CANVAS} 个分组框",
+            f"单块画布最多包含 {limits.max_groups_per_canvas} 个分组框",
             extra={"code": "canvas_group_limit"},
         )
 
@@ -441,13 +452,23 @@ async def split_grid_to_canvas(
             stored_ids.append(oid)
 
         series, canvas, src = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
+        limits = await get_drama_settings(db)
         node_count = await db.scalar(
             select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
         )
-        if (node_count or 0) + needed_nodes > canvas_svc.MAX_NODES_PER_CANVAS:
+        if (node_count or 0) + needed_nodes > limits.max_nodes_per_canvas:
             raise BadRequestError(
-                f"切图需新增 {needed_nodes} 个节点，将超过画布上限（{canvas_svc.MAX_NODES_PER_CANVAS}）",
+                f"切图需新增 {needed_nodes} 个节点，将超过画布上限（{limits.max_nodes_per_canvas}）",
                 extra={"code": "canvas_node_limit"},
+            )
+
+        group_count = await db.scalar(
+            select(func.count()).select_from(DramaCanvasGroup).where(DramaCanvasGroup.canvas_id == canvas.id)
+        )
+        if (group_count or 0) + 1 > limits.max_groups_per_canvas:
+            raise BadRequestError(
+                f"单块画布最多包含 {limits.max_groups_per_canvas} 个分组框",
+                extra={"code": "canvas_group_limit"},
             )
 
         origin_x = src.x + (src.width or 280.0) + 100.0
@@ -478,7 +499,7 @@ async def split_grid_to_canvas(
             visual_prompt = shot.get("visual_prompt") or f"宫格分镜 #{idx + 1}"
             video_prompt = shot.get("video_prompt") or visual_prompt
             dur = int(shot.get("duration_seconds") or 5)
-            dur = max(2, min(30, dur))
+            dur = max(limits.shot_duration_min_seconds, min(limits.shot_duration_max_seconds, dur))
             ny = origin_y + idx * row_step
 
             img_id = str(uuid4())
@@ -558,6 +579,7 @@ async def expand_script_shots(
 ) -> CanvasExpandShotsOut:
     """将脚本节点的结构化分镜表展开为画布分组与逐镜「提示词 → 生图 → 首帧视频（→ 可选配音）」流水线。"""
     series, canvas, src = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
+    limits = await get_drama_settings(db)
     shots = await load_script_shots(db, src)
     if not shots:
         raise BadRequestError("脚本节点尚无已生成的结构化分镜，请先点击拆解分镜")
@@ -567,17 +589,17 @@ async def expand_script_shots(
     node_count = await db.scalar(
         select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
     )
-    if (node_count or 0) + needed_nodes > canvas_svc.MAX_NODES_PER_CANVAS:
+    if (node_count or 0) + needed_nodes > limits.max_nodes_per_canvas:
         raise BadRequestError(
-            f"展开分镜需新增 {needed_nodes} 个节点，将超过画布上限（{canvas_svc.MAX_NODES_PER_CANVAS}）",
+            f"展开分镜需新增 {needed_nodes} 个节点，将超过画布上限（{limits.max_nodes_per_canvas}）",
             extra={"code": "canvas_node_limit"},
         )
     group_count = await db.scalar(
         select(func.count()).select_from(DramaCanvasGroup).where(DramaCanvasGroup.canvas_id == canvas.id)
     )
-    if (group_count or 0) + 1 > canvas_svc.MAX_GROUPS_PER_CANVAS:
+    if (group_count or 0) + 1 > limits.max_groups_per_canvas:
         raise BadRequestError(
-            f"单块画布最多包含 {canvas_svc.MAX_GROUPS_PER_CANVAS} 个分组框",
+            f"单块画布最多包含 {limits.max_groups_per_canvas} 个分组框",
             extra={"code": "canvas_group_limit"},
         )
 
@@ -622,7 +644,10 @@ async def expand_script_shots(
         visual_prompt = shot.get("visual_prompt") or title
         video_prompt = shot.get("video_prompt") or visual_prompt
         dialogue = str(shot.get("dialogue") or "").strip()
-        dur = max(2, min(30, int(shot.get("duration_seconds") or 5)))
+        dur = max(
+            limits.shot_duration_min_seconds,
+            min(limits.shot_duration_max_seconds, int(shot.get("duration_seconds") or 5)),
+        )
 
         txt_id = str(uuid4())
         img_id = str(uuid4())

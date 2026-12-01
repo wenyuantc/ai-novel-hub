@@ -18,8 +18,9 @@ from app.models.media import MediaObject
 from app.plugins.drama.episode_schemas import PositiveId
 from app.plugins.drama.models import DramaAssetImage
 from app.plugins.drama.services import images
-from app.plugins.drama.services.task_material import TaskRequest, material, subjects
+from app.plugins.drama.services.task_material import TaskRequest, material, require_batch_capacity, subjects
 from app.plugins.drama.services.task_scope import scope_out
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 from app.plugins.drama.styles import STYLE_DIRECTIONS, STYLES
 from app.services import ai_media_billing, collaboration_ai_guard, project_access, project_ai_config
 from app.services.ai_dispatch import VisibilityPolicyError, read_visibility_stamp
@@ -40,7 +41,7 @@ class LookTarget(BaseModel):
 class ImageStart(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     kind: Literal["drama.image"]
-    targets: list[LookTarget] = Field(min_length=1, max_length=30)
+    targets: list[LookTarget] = Field(min_length=1, max_length=DRAMA_HARD_LIMITS.max_batch_image_targets)
     ai_config_id: PositiveId | None = None
     expected_config_instance_key: str | None = Field(
         default=None,
@@ -188,6 +189,7 @@ class ImageHandler:
             visibility_write=True,
             grant_identity=accepted_model.grant_identity,
         )
+        await require_batch_capacity(db, kind, len(request.targets))
         cfg = admission.config
         identity = UsageCallIdentity(
             actor_id=user_id,

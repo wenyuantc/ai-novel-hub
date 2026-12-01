@@ -84,6 +84,8 @@ def test_registry_covers_all_project_tables():
     assert "media_objects" in related and "media_objects" in NOT_EXPORTED
     assert "feature_plugin_states" in Base.metadata.tables
     assert "feature_plugin_states" not in related | registered
+    assert "feature_plugin_settings" in Base.metadata.tables
+    assert "feature_plugin_settings" not in related | registered | set(NOT_EXPORTED)
     assert related - registered - set(NOT_EXPORTED) == set(), "有与项目相关的表既没登记也没写进 NOT_EXPORTED"
     assert set(NOT_EXPORTED) <= related
     assert not (set(NOT_EXPORTED) & registered)

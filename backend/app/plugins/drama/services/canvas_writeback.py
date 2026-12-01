@@ -13,6 +13,7 @@ from app.plugins.drama.canvas_schemas import (
 from app.plugins.drama.models import DramaEpisode, DramaShot
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_media, canvas_storyboard
+from app.plugins.drama.settings import get_drama_settings
 from app.plugins.drama.video_models import DramaShotVideo
 
 
@@ -66,6 +67,11 @@ async def writeback_episode_shots(
         )
     )
 
+    limits = await get_drama_settings(db)
+    total = len(shots) + (len(existing_shots) if body.mode == "append" else 0)
+    if total > max(limits.max_shots_per_episode, len(existing_shots)):
+        raise BadRequestError(f"每集最多 {limits.max_shots_per_episode} 条分镜")
+
     if body.mode == "replace":
         if existing_shots:
             shot_ids = [s.id for s in existing_shots]
@@ -95,7 +101,10 @@ async def writeback_episode_shots(
         video_prompt = str(item.get("video_prompt") or visual_prompt).strip()
         dialogue = str(item.get("dialogue") or "").strip()
         desc = f"{visual_prompt}\n台词：{dialogue}" if dialogue else visual_prompt
-        dur = max(2, min(30, int(item.get("duration_seconds") or 5)))
+        dur = max(
+            limits.shot_duration_min_seconds,
+            min(limits.shot_duration_max_seconds, int(item.get("duration_seconds") or 5)),
+        )
         row = DramaShot(
             episode_id=episode.id,
             position=next_pos,

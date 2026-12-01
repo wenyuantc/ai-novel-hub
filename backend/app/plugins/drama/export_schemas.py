@@ -6,12 +6,13 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.plugins.drama.episode_schemas import PositiveId
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 
 
 class MergeStart(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     kind: Literal["drama.merge"]
-    shot_ids: list[PositiveId] = Field(min_length=1, max_length=200)
+    shot_ids: list[PositiveId] = Field(min_length=1, max_length=DRAMA_HARD_LIMITS.max_shots_per_episode)
 
     @model_validator(mode="after")
     def unique_shots(self):

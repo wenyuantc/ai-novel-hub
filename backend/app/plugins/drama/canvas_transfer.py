@@ -21,14 +21,9 @@ from app.plugins.drama.canvas_schemas import (
     CanvasViewport,
     validate_node_settings,
 )
-from app.plugins.drama.services.canvas import (
-    MAX_CANVASES_PER_SERIES,
-    MAX_GROUPS_PER_CANVAS,
-    MAX_NODES_PER_CANVAS,
-    MAX_RESULTS_PER_NODE,
-    validate_connection,
-)
-from app.plugins.drama.services.canvas_comments import MAX_COMMENTS_PER_CANVAS, validate_comment_anchor
+from app.plugins.drama.services.canvas import validate_connection
+from app.plugins.drama.services.canvas_comments import validate_comment_anchor
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 from app.services.project_transfer import remap
 from app.services.project_transfer.rules import TableRule
 
@@ -229,8 +224,8 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
             raise BadRequestError("短剧画布视角参数不合法") from exc
         sid = row["series_id"]
         per_series[sid] += 1
-        if per_series[sid] > MAX_CANVASES_PER_SERIES:
-            raise BadRequestError(f"单部短剧的画布数量超过上限 {MAX_CANVASES_PER_SERIES}")
+        if per_series[sid] > DRAMA_HARD_LIMITS.max_canvases_per_series:
+            raise BadRequestError(f"单部短剧的画布数量超过上限 {DRAMA_HARD_LIMITS.max_canvases_per_series}")
         canvas_series[row["id"]] = sid
 
     # 预先建立各来源表 ID -> 所属 series_id 映射，用于阻止跨剧伪造引用
@@ -255,8 +250,8 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
             raise BadRequestError("短剧画布分组 ID 必须为合法 UUID") from exc
         cid = row["canvas_id"]
         groups_per_canvas[cid] += 1
-        if groups_per_canvas[cid] > MAX_GROUPS_PER_CANVAS:
-            raise BadRequestError(f"单块画布分组数超过上限 {MAX_GROUPS_PER_CANVAS}")
+        if groups_per_canvas[cid] > DRAMA_HARD_LIMITS.max_groups_per_canvas:
+            raise BadRequestError(f"单块画布分组数超过上限 {DRAMA_HARD_LIMITS.max_groups_per_canvas}")
         title = str(row.get("title") or "").strip()
         if not title or len(title) > 100:
             raise BadRequestError("短剧画布分组名称不能为空且不能超过 100 字")
@@ -280,8 +275,8 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
             raise BadRequestError("短剧画布节点 ID 必须为合法 UUID") from exc
         cid = row["canvas_id"]
         per_canvas[cid] += 1
-        if per_canvas[cid] > MAX_NODES_PER_CANVAS:
-            raise BadRequestError(f"单块画布节点数超过上限 {MAX_NODES_PER_CANVAS}")
+        if per_canvas[cid] > DRAMA_HARD_LIMITS.max_nodes_per_canvas:
+            raise BadRequestError(f"单块画布节点数超过上限 {DRAMA_HARD_LIMITS.max_nodes_per_canvas}")
         gid = row.get("group_id")
         if gid is not None and group_canvas.get(gid) != cid:
             raise BadRequestError("短剧画布节点的分组归属跨画布或引用了不存在的分组")
@@ -353,7 +348,7 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
         canvas_edges.add((src, dst))
         canvas_roles[(src, dst)] = role
 
-    # 结果表只允许文本/脚本就绪结果，每节点最多 MAX_RESULTS_PER_NODE 条
+    # 结果表只允许文本/脚本就绪结果，每节点最多 DRAMA_HARD_LIMITS.max_results_per_node 条
     per_node_results = Counter()
     for row in results:
         nid = row["node_id"]
@@ -368,8 +363,8 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
         ):
             raise BadRequestError("短剧画布备份结果仅包含已完成的文本或脚本生成结果")
         per_node_results[nid] += 1
-        if per_node_results[nid] > MAX_RESULTS_PER_NODE:
-            raise BadRequestError(f"短剧画布单节点结果数量超过上限 {MAX_RESULTS_PER_NODE}")
+        if per_node_results[nid] > DRAMA_HARD_LIMITS.max_results_per_node:
+            raise BadRequestError(f"短剧画布单节点结果数量超过上限 {DRAMA_HARD_LIMITS.max_results_per_node}")
 
     _validate_comments(comments, canvas_series, node_canvas, nodes_by_canvas)
 
@@ -385,8 +380,8 @@ def _validate_comments(
     for row in comments:
         cid, nid, target = row["canvas_id"], row.get("node_id"), row["target_type"]
         per_canvas[cid] += 1
-        if per_canvas[cid] > MAX_COMMENTS_PER_CANVAS:
-            raise BadRequestError(f"单块画布审片批注数量超过上限 {MAX_COMMENTS_PER_CANVAS}")
+        if per_canvas[cid] > DRAMA_HARD_LIMITS.max_comments_per_canvas:
+            raise BadRequestError(f"单块画布审片批注数量超过上限 {DRAMA_HARD_LIMITS.max_comments_per_canvas}")
         if cid not in canvases or (nid is not None and node_canvas.get(nid) != cid):
             raise BadRequestError("短剧画布审片批注跨画布或引用了不存在的节点")
         if target not in cm.CANVAS_COMMENT_TARGET_TYPES:

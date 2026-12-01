@@ -22,6 +22,13 @@ def _snapshot_revision(path: Path) -> str:
         versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
         if len(versions) != 1 or not isinstance(revision := versions[0][0], str) or not revision.isdecimal():
             raise ValueError("无法识别快照的迁移版本")
+        plugin_settings = "feature_plugin_settings"
+        if (plugin_settings in tables) != (int(revision) >= 91):
+            raise ValueError("快照的插件设置表与迁移版本不一致")
+        if plugin_settings in tables and not {"plugin_id", "values", "revision", "updated_at", "last_operation_id"} <= {
+            row[1] for row in db.execute("PRAGMA table_info(feature_plugin_settings)")
+        }:
+            raise ValueError("快照的插件设置表不完整")
         comments = "drama_canvas_comments"
         if (comments in tables) != (int(revision) >= 90):
             raise ValueError("快照的短剧画布审片批注表和迁移版本不一致")

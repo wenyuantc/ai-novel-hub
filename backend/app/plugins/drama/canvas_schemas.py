@@ -10,6 +10,7 @@ from uuid import UUID
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.plugins.drama.episode_schemas import PositiveId, Revision, Title
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 
 NodeType = Literal["text", "image", "video", "audio", "script", "note"]
 ResultKind = Literal["text", "image", "video", "audio", "script"]
@@ -108,7 +109,10 @@ class CanvasNodeSettings(StrictModel):
     """节点生成参数；全部可选，未填时按节点类型与剧设置取默认。"""
 
     aspect_ratio: ImageAspectRatio | None = None
-    duration_seconds: Annotated[int, Field(strict=True, ge=2, le=30)] | None = None
+    duration_seconds: Annotated[int, Field(
+        strict=True, ge=DRAMA_HARD_LIMITS.shot_duration_min_seconds,
+        le=DRAMA_HARD_LIMITS.shot_duration_max_seconds,
+    )] | None = None
     resolution: VideoResolution | None = None
     ai_config_id: PositiveId | None = None
     candidate_count: CandidateCount | None = None
@@ -632,7 +636,9 @@ class ScriptShotItem(StrictModel):
     visual_prompt: Annotated[str, Field(max_length=4000)] = ""
     video_prompt: Annotated[str, Field(max_length=4000)] = ""
     dialogue: Annotated[str, Field(max_length=2000)] = ""
-    duration_seconds: Annotated[int, Field(ge=2, le=30)] = 5
+    duration_seconds: Annotated[int, Field(
+        ge=DRAMA_HARD_LIMITS.shot_duration_min_seconds, le=DRAMA_HARD_LIMITS.shot_duration_max_seconds,
+    )] = 5
 
 
 class CanvasScriptShotsUpdate(StrictModel):

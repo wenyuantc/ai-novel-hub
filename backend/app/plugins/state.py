@@ -41,6 +41,7 @@ def _project(manifest: PluginManifest, row: FeaturePluginState | None) -> Plugin
     stamp = row.updated_at if row else None
     return PluginStateOut(
         id=manifest.id,
+        has_settings=manifest.settings_schema is not None,
         name=manifest.name,
         description=manifest.description,
         version=manifest.version,

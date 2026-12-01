@@ -20,6 +20,7 @@ from app.plugins.drama.canvas_models import DramaCanvasEdge, DramaCanvasNode, Dr
 from app.plugins.drama.canvas_schemas import CanvasDetailOut, CanvasImageEditOut, CanvasImageEditRequest
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_refs, canvas_run, videos
+from app.plugins.drama.settings import get_drama_settings
 from app.services import authorization_service as authz
 from app.services import project_access, project_ai_config, task_service
 from app.services.task_engine.admission import prepare_task_admission
@@ -347,6 +348,7 @@ async def start_image_edit(
     body: CanvasImageEditRequest,
 ) -> CanvasImageEditOut:
     """校验源图与精修参数，按需派生新节点，并通过统一 drama.canvas 后台任务发起图像精修。"""
+    limits = await get_drama_settings(db)
     actor = authz.actor_snapshot(db, actor_id)
     if not isinstance(actor, authz.AuthenticatedActor) or db.new or db.dirty or db.deleted:
         raise ConflictError("原认证身份无法验证", extra={"code": "task_actor_unavailable"})
@@ -434,9 +436,9 @@ async def start_image_edit(
         node_count = await db.scalar(
             select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
         )
-        if (node_count or 0) + 1 > canvas_svc.MAX_NODES_PER_CANVAS:
+        if (node_count or 0) + 1 > limits.max_nodes_per_canvas:
             raise BadRequestError(
-                f"单块画布最多包含 {canvas_svc.MAX_NODES_PER_CANVAS} 个节点",
+                f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点",
                 extra={"code": "canvas_node_limit"},
             )
         target_node_id = str(uuid4())

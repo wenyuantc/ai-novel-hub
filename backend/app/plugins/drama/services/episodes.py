@@ -9,6 +9,7 @@ from app.models import Chapter
 from app.plugins.drama.episode_schemas import EpisodeCreate, EpisodeOut, EpisodePatch, SeriesCreate, SeriesPatch
 from app.plugins.drama.models import DramaEpisode, DramaEpisodeSource, DramaSeries
 from app.plugins.drama.services.image_lifecycle import discard_owner_images
+from app.plugins.drama.settings import get_drama_settings
 from app.plugins.drama.styles import STYLES
 from app.services import project_access
 from app.services.project_access import Capability
@@ -62,8 +63,9 @@ async def create_series(db, actor, pid, body: SeriesCreate):
     count, last = (
         await db.execute(select(func.count(), func.max(DramaSeries.sort)).where(DramaSeries.project_id == pid))
     ).one()
-    if count >= 20:
-        raise BadRequestError("每部作品最多创建 20 部剧")
+    cfg = await get_drama_settings(db)
+    if count >= cfg.max_series_per_project:
+        raise BadRequestError(f"每部作品最多创建 {cfg.max_series_per_project} 部剧")
     row = DramaSeries(project_id=pid, sort=(last or 0) + 1, **body.model_dump())
     db.add(row)
     await db.commit()
@@ -126,8 +128,9 @@ async def read_episode(db, actor, eid):
 async def _source_chapters(db, pid, ids):
     if not ids:
         return []
-    if len(ids) > 20 or len(set(ids)) != len(ids):
-        raise BadRequestError("请选择至多 20 个不重复的连续章节")
+    cfg = await get_drama_settings(db)
+    if len(ids) > cfg.max_source_chapters_per_episode or len(set(ids)) != len(ids):
+        raise BadRequestError(f"请选择至多 {cfg.max_source_chapters_per_episode} 个不重复的连续章节")
     # 排名基于本作品全部章节，允许章节编号本身有空档或相同。
     ranked = (
         select(Chapter.id, func.row_number().over(order_by=(Chapter.chapter_no, Chapter.id)).label("pos"))
@@ -157,12 +160,13 @@ async def create_episode(db, actor, sid, body: EpisodeCreate):
     count, last = (
         await db.execute(select(func.count(), func.max(DramaEpisode.number)).where(DramaEpisode.series_id == sid))
     ).one()
-    if count >= 200:
-        raise BadRequestError("每部剧最多创建 200 集")
+    cfg = await get_drama_settings(db)
+    if count >= cfg.max_episodes_per_series:
+        raise BadRequestError(f"每部剧最多创建 {cfg.max_episodes_per_series} 集")
     chapters = await _source_chapters(db, series.project_id, body.chapter_ids)
     source = body.source_text if body.source_text is not None else "\n\n".join(c.content for c in chapters)
-    if len(source) > 60_000:
-        raise BadRequestError("原始内容不能超过 6 万字")
+    if len(source) > cfg.max_episode_source_chars:
+        raise BadRequestError(f"原始内容不能超过 {cfg.max_episode_source_chars} 字")
     row = DramaEpisode(
         series_id=sid, number=(last or 0) + 1, title=body.title, resolution=body.resolution, source_text=source
     )
@@ -180,6 +184,10 @@ async def create_episode(db, actor, sid, body: EpisodeCreate):
 
 async def update_episode(db, actor, eid, body: EpisodePatch):
     _, row = await get_episode(db, actor, eid, "content.edit")
+    cfg = await get_drama_settings(db)
+    if (body.source_text is not None and len(body.source_text) > cfg.max_episode_source_chars
+            and len(body.source_text) > len(row.source_text)):
+        raise BadRequestError(f"原始内容不能超过 {cfg.max_episode_source_chars} 字")
     apply_patch(row, body)
     result = await episode_detail(db, row)
     await db.commit()

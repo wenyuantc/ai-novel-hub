@@ -40,6 +40,7 @@ async def test_lifecycle_and_public_config(app, client, make_client, system_admi
                 "enabled": False,
                 "revision": 0,
                 "updated_at": None,
+                "has_settings": False,
             }
         ]
     }

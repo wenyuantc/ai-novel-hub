@@ -12,6 +12,7 @@ from app.plugins.drama.handlers import DramaHandler
 from app.plugins.drama.image_handler import ImageHandler
 from app.plugins.drama.merge_handler import MergeHandler
 from app.plugins.drama.services.canvas_media import MAX_VIDEO_UPLOAD_BYTES
+from app.plugins.drama.settings import DRAMA_SETTINGS_SCHEMA
 from app.plugins.drama.transfer import TRANSFER_RULES, backup_notice, backup_state, validate_backup
 from app.plugins.drama.video_handler import VideoHandler
 from app.plugins.manifest import PluginManifest
@@ -21,6 +22,7 @@ MANIFEST = PluginManifest(
     name="短剧",
     description="将小说章节改编成短剧，生成素材图片与分镜视频，拼接导出成片，并提供无限创作画布。",
     version="1.2.0",
+    settings_schema=DRAMA_SETTINGS_SCHEMA,
     routers=(episodes.router, assets.router, images.router, references.router, videos.router, media_exports.router,
              tasks.router, canvas.router),
     task_handlers=(

@@ -1,4 +1,4 @@
-"""管理员审计传输契约；摘要拒绝未知键，仅任务取消原因允许局部有界自由文本。"""
+"""管理员审计传输契约；摘要拒绝未知键，并按动作限定有界字段。"""
 
 from datetime import UTC, datetime
 from typing import Literal
@@ -9,6 +9,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 from app.core.permissions import PERMISSION_CODES
 from app.schemas.admin_task import validate_cancel_reason
 from app.schemas.backup import BackupAuditChange
+from app.schemas.feature_plugins import PluginSettingAuditChange
 from app.schemas.rbac import QuotaConfig
 from app.schemas.system_settings import SYSTEM_SETTING_KEYS, SystemSettingAuditChange
 from app.schemas.task import TaskKind
@@ -58,6 +59,7 @@ AuditAction = Literal[
     "media_storage.update",
     "feature_plugin.enable",
     "feature_plugin.disable",
+    "feature_plugin.settings_update",
     "system_settings.update",
     "publication_terms.update",
     "backup.settings.update",
@@ -187,6 +189,7 @@ class RbacAuditChange(BaseModel):
 
 
 class AuditSummary(BaseModel):
+    plugin_settings_changes: list[PluginSettingAuditChange] = Field(default_factory=list, max_length=100)
     backup_change: BackupAuditChange | None = None
     rbac_change: RbacAuditChange | None = None
     model_config = ConfigDict(extra="forbid")
@@ -194,7 +197,7 @@ class AuditSummary(BaseModel):
     task_key: UUID | None = None
     task_kind: TaskKind | Literal["unknown"] | None = None
     accepted_from_status: Literal["queued", "running", "paused"] | None = None
-    # 唯一的局部自由文本例外；writer 限定为 task.cancel_request 动作。
+    # 局部有界的取消说明；writer 限定为 task.cancel_request 动作。
     cancel_reason: str | None = None
     lifecycle_action: Literal["soft_delete", "restore", "purge", "expire"] | None = None
     retention_days: Literal[30] | None = None

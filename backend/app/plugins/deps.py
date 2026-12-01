@@ -20,7 +20,10 @@ class PluginScope:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
         admin = "/api/v1/admin/plugins"
-        protected = scope["type"] == "http" and (path == admin or path.startswith(admin + "/"))
+        runtime_parts = path.removeprefix("/api/v1/plugins/").split("/")
+        runtime_settings = (path.startswith("/api/v1/plugins/") and len(runtime_parts) == 2
+                            and bool(runtime_parts[0]) and runtime_parts[1] == "settings")
+        protected = scope["type"] == "http" and (path == admin or path.startswith(admin + "/") or runtime_settings)
 
         async def no_store(message: Message) -> None:
             if message["type"] == "http.response.start":

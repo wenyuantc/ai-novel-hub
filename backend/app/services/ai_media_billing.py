@@ -7,7 +7,7 @@ from decimal import Decimal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError
-from app.models.ai_usage import MAX_VIDEO_SECONDS, NANOS_PER_UNIT
+from app.models.ai_usage import MAX_IMAGES, MAX_VIDEO_SECONDS, NANOS_PER_UNIT
 from app.services import ai_usage_storage as storage
 from app.services.ai_usage_query import budget_progress
 
@@ -43,7 +43,7 @@ async def _check_budget(
 async def check_image_budget(
     db: AsyncSession, identity: storage.UsageCallIdentity, *, now: datetime, count: int = 1
 ) -> None:
-    if type(count) is not int or not 1 <= count <= 30:
+    if type(count) is not int or not 1 <= count <= MAX_IMAGES:
         raise BadRequestError("图片数量无效")
     price = await _current_price(db, identity, now)
     await _check_budget(db, identity, storage.UsageMeasurement(image_count=count), now, price)
@@ -62,6 +62,18 @@ async def check_video_budget(
     price = await _current_price(db, identity, now)
     await _check_budget(db, identity, _video_measurement(seconds), now, price)
     return asdict(price) if price is not None else None
+
+
+async def check_video_batch_budget(
+    db: AsyncSession, identity: storage.UsageCallIdentity, *, durations: list[int], now: datetime,
+) -> None:
+    """整批预算按总秒数预检；单条计量硬顶不限制整批总时长。"""
+    if not durations:
+        raise BadRequestError("视频时长无效")
+    for seconds in durations:
+        _video_measurement(seconds)
+    price = await _current_price(db, identity, now)
+    await _check_budget(db, identity, storage.UsageMeasurement(video_seconds=sum(durations)), now, price)
 
 
 async def check_frozen_video_budget(

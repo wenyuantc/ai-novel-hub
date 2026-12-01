@@ -1,5 +1,5 @@
 from app.core.errors import BadRequestError, ConflictError
-from app.plugins.drama.services.task_material import subjects
+from app.plugins.drama.services.task_material import require_batch_capacity, subjects
 from app.services import authorization_service as authz
 from app.services import project_access, project_ai_config, task_service
 from app.services.task_engine.admission import prepare_task_admission
@@ -15,6 +15,9 @@ async def start(db, engine, actor_id, data, *, episode_id=None, series_id=None):
     project_id = series.project_id
     await project_access.require_project(db, actor_id, project_id, "content.edit" if data.kind == "drama.merge"
                                          else "ai.use")
+    if data.kind in ("drama.image", "drama.prompts", "drama.video"):
+        count = len(data.shot_ids) if data.kind == "drama.video" else len(data.targets)
+        await require_batch_capacity(db, data.kind, count)
     params = {
         **data.model_dump(mode="json"),
         "project_id": project_id,

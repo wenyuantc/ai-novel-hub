@@ -21,6 +21,7 @@ from app.plugins.drama.services import canvas_export, canvas_refs, canvas_video_
 from app.plugins.drama.services.canvas_media import MAX_VIDEO_UPLOAD_BYTES
 from app.plugins.drama.services.canvas_video_erase import CanvasVideoEraseTaskParams
 from app.plugins.drama.services.task_scope import scope_out
+from app.plugins.drama.settings import get_drama_settings
 from app.plugins.state import require_enabled
 from app.services import project_access, project_ai_config
 from app.services.collaboration_task_access import bind_task_grant, task_grant_identity
@@ -160,13 +161,16 @@ class CanvasVideoEraseHandler:
         obj = await videos.require_object(db, project.id, source_object_id, "video")
         if obj.size_bytes > MAX_VIDEO_UPLOAD_BYTES:
             raise BadRequestError("源视频超过 200MB，无法擦除")
+        limits = await get_drama_settings(db)
         target = source
         if source.ref_type is not None or body.output_mode == "new_node":
             count = await db.scalar(
                 select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
             )
-            if (count or 0) >= canvas_svc.MAX_NODES_PER_CANVAS:
-                raise ConflictError("画布节点数量已达上限", extra={"code": "canvas_node_limit"})
+            if (count or 0) >= limits.max_nodes_per_canvas:
+                raise ConflictError(
+                    f"画布节点数量已达上限 {limits.max_nodes_per_canvas}", extra={"code": "canvas_node_limit"},
+                )
             target = DramaCanvasNode(
                 id=str(uuid4()), canvas_id=canvas.id, group_id=source.group_id, type="video",
                 x=source.x + (source.width or 280.0) + 84.0, y=source.y,
@@ -179,8 +183,11 @@ class CanvasVideoEraseHandler:
         count = await db.scalar(
             select(func.count()).select_from(DramaCanvasResult).where(DramaCanvasResult.node_id == target.id)
         )
-        if (count or 0) >= canvas_svc.MAX_RESULTS_PER_NODE:
-            raise ConflictError("节点历史结果数量已达上限，请先删除旧版本", extra={"code": "canvas_result_limit"})
+        if (count or 0) >= limits.max_results_per_node:
+            raise ConflictError(
+                f"节点历史结果数量已达上限 {limits.max_results_per_node}，请先删除旧版本",
+                extra={"code": "canvas_result_limit"},
+            )
         object_id, poster_id = str(uuid4()), str(uuid4())
         frozen = {
             "erase_mode": body.mode, "regions": [region.model_dump(mode="json") for region in body.regions],

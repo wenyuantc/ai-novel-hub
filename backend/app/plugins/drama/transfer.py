@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError
 from app.plugins.drama import models as m
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 from app.plugins.drama.styles import STYLES
 from app.services.project_transfer.rules import TableRule
 
@@ -144,8 +145,15 @@ def _check_columns(tables):
             or episode.get("resolution", "720p") not in {"480p", "720p", "1080p"}
         ):
             raise BadRequestError("剧集编号、状态或分辨率不合法")
-    if any(not 2 <= row.get("duration_seconds", 5) <= 30 for row in tables["drama_shots"]):
-        raise BadRequestError("分镜时长必须在 2 到 30 秒之间")
+    if any(
+        not DRAMA_HARD_LIMITS.shot_duration_min_seconds
+        <= row.get("duration_seconds", 5) <= DRAMA_HARD_LIMITS.shot_duration_max_seconds
+        for row in tables["drama_shots"]
+    ):
+        raise BadRequestError(
+            f"分镜时长必须在 {DRAMA_HARD_LIMITS.shot_duration_min_seconds} 到 "
+            f"{DRAMA_HARD_LIMITS.shot_duration_max_seconds} 秒之间"
+        )
 
 
 def validate_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
@@ -163,11 +171,20 @@ def validate_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
     if any(defaults[c] != 1 for c in characters):
         raise BadRequestError("短剧角色必须恰有一个默认造型")
     if (
-        len(tables["drama_series"]) > 20
-        or any(n > 200 for n in Counter(episodes.values()).values())
-        or any(n > 20 for n in Counter(r["episode_id"] for r in tables["drama_episode_sources"]).values())
-        or any(n > 200 for n in Counter(r["episode_id"] for r in tables["drama_shots"]).values())
-        or any(len(r.get("source_text", "")) > 60_000 for r in tables["drama_episodes"])
+        len(tables["drama_series"]) > DRAMA_HARD_LIMITS.max_series_per_project
+        or any(n > DRAMA_HARD_LIMITS.max_episodes_per_series for n in Counter(episodes.values()).values())
+        or any(
+            n > DRAMA_HARD_LIMITS.max_source_chapters_per_episode
+            for n in Counter(r["episode_id"] for r in tables["drama_episode_sources"]).values()
+        )
+        or any(
+            n > DRAMA_HARD_LIMITS.max_shots_per_episode
+            for n in Counter(r["episode_id"] for r in tables["drama_shots"]).values()
+        )
+        or any(
+            len(r.get("source_text", "")) > DRAMA_HARD_LIMITS.max_episode_source_chars
+            for r in tables["drama_episodes"]
+        )
     ):
         raise BadRequestError("短剧、剧集、来源章节、原文或分镜超过上限")
     for row in tables["drama_shots"]:

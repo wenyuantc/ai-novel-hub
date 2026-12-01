@@ -12,6 +12,7 @@ from sqlalchemy import delete, select, update
 
 from app.core.errors import BadRequestError, ConflictError
 from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasComment, DramaCanvasNode, DramaCanvasResult
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 from app.schemas.transfer import BackupOptions
 from app.services.project_transfer import exporter
 from app.services.project_transfer.importer import parse_backup
@@ -489,9 +490,9 @@ async def test_v23_backup_rejects_invalid_comment_graphs_anchors_and_note_payloa
     too_many = deepcopy(exported)
     original = by_body["画布打点"]
     too_many["tables"]["drama_canvas_comments"] = [
-        {**original, "id": 10000 + index} for index in range(1001)
+        {**original, "id": 10000 + index} for index in range(DRAMA_HARD_LIMITS.max_comments_per_canvas + 1)
     ]
-    with pytest.raises(BadRequestError, match="1000"):
+    with pytest.raises(BadRequestError, match=str(DRAMA_HARD_LIMITS.max_comments_per_canvas)):
         parse_backup(json.dumps(too_many).encode())
 
     missing = deepcopy(exported)

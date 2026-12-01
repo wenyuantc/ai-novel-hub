@@ -1,6 +1,6 @@
 """分镜和素材引用在作品锁下同步保存；整集替换也供 AI 终态事务调用。"""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import batched
 
 from sqlalchemy import case, delete, func, select, update
@@ -17,6 +17,14 @@ from app.plugins.drama.models import (
     DramaShotProp,
 )
 from app.plugins.drama.services.episodes import check_revision, get_episode
+from app.plugins.drama.settings import DramaSettings, get_drama_settings
+
+
+def check_duration(cfg: DramaSettings, duration: int) -> None:
+    if not cfg.shot_duration_min_seconds <= duration <= cfg.shot_duration_max_seconds:
+        raise BadRequestError(
+            f"分镜时长须为 {cfg.shot_duration_min_seconds} 至 {cfg.shot_duration_max_seconds} 秒",
+        )
 
 
 async def _check_refs(db, sid, values):
@@ -70,9 +78,21 @@ async def _add_shots(db, eid, start, values):
 
 async def replace_shots(db, series, episode, rows):
     """调用方已锁定当前作品并核对输入版本；失败时整组分镜一同回滚。"""
-    if len(rows) > 200:
-        raise BadRequestError("每集最多 200 个分镜")
+    cfg = await get_drama_settings(db)
+    existing = list(await db.scalars(
+        select(DramaShot.duration_seconds).where(DramaShot.episode_id == episode.id),
+    ))
+    if len(rows) > cfg.max_shots_per_episode and len(rows) > len(existing):
+        raise BadRequestError(f"每集最多 {cfg.max_shots_per_episode} 个分镜")
     values = [ShotCreate.model_validate(row).model_dump() for row in rows]
+    # 降额前或备份导入的时长可以原样保留；不允许借整集替换增加超限镜头。
+    retained = Counter(existing)
+    for fields in values:
+        duration = fields["duration_seconds"]
+        if retained[duration]:
+            retained[duration] -= 1
+        else:
+            check_duration(cfg, duration)
     await _check_refs(db, series.id, values)
     from app.plugins.drama.services.media_lifecycle import discard_shots
 
@@ -125,8 +145,10 @@ async def create_shot(db, actor, eid, body: ShotCreate):
     count, last = (
         await db.execute(select(func.count(), func.max(DramaShot.position)).where(DramaShot.episode_id == eid))
     ).one()
-    if count >= 200:
-        raise BadRequestError("每集最多 200 个分镜")
+    cfg = await get_drama_settings(db)
+    if count >= cfg.max_shots_per_episode:
+        raise BadRequestError(f"每集最多 {cfg.max_shots_per_episode} 个分镜")
+    check_duration(cfg, body.duration_seconds)
     values = body.model_dump()
     await _check_refs(db, series.id, [values])
     rows = await _add_shots(db, eid, last or 0, [values])
@@ -151,6 +173,8 @@ async def _edit_shot(db, actor, shot_id, revision):
 async def update_shot(db, actor, shot_id, body: ShotPatch):
     series, episode, shot = await _edit_shot(db, actor, shot_id, body.revision)
     values = body.model_dump(exclude_unset=True, exclude={"revision"})
+    if "duration_seconds" in values and values["duration_seconds"] != shot.duration_seconds:
+        check_duration(await get_drama_settings(db), values["duration_seconds"])
     await _check_refs(db, series.id, [values])
     for key, value in values.items():
         if key not in {"look_ids", "prop_ids"}:

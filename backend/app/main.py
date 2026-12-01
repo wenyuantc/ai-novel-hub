@@ -163,6 +163,7 @@ def create_app(
     app.state.cipher = SecretCipher(settings.encryption_key)
     app.state.sessionmaker.configure(info={
         **app.state.sessionmaker.kw.get("info", {}),
+        "feature_plugins": registry,
         "media_settings": MediaSettings.from_deployment(settings),
         "media_cipher": app.state.cipher,
         "book_search_hmac_key": hmac.digest(settings.jwt_secret.encode(), b"ainovel/book-search/v1", "sha256"),

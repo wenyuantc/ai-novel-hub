@@ -15,6 +15,7 @@ from app.plugins.drama.prompts import parse_output, render_prompt
 from app.plugins.drama.services.task_material import (
     TaskRequest,
     material,
+    require_batch_capacity,
     revisions,
     script_batches,
     subjects,
@@ -22,6 +23,7 @@ from app.plugins.drama.services.task_material import (
 )
 from app.plugins.drama.services.task_results import apply_draft
 from app.plugins.drama.services.task_scope import scope_out
+from app.plugins.drama.settings import get_drama_settings
 from app.services import ai_config_service, collaboration_ai_guard, project_access, project_ai_config
 from app.services.ai_dispatch import VisibilityStamp, read_visibility_stamp
 from app.services.project_service import get_execution_project
@@ -103,6 +105,7 @@ class DramaHandler:
         series, episode = await subjects(db, series_id=request.series_id, episode_id=request.episode_id)
         if series.project_id != project.id or (episode is None and kind != "drama.prompts"):
             raise BadRequestError("短剧任务目标无效")
+        await require_batch_capacity(db, kind, len(request.targets))
         await material(db, request, series, episode)
         subject = f"episode:{episode.id}" if episode is not None else f"series:{series.id}"
         return TaskSpec(
@@ -245,10 +248,13 @@ class DramaHandler:
                         if kind == "drama.rewrite":
                             yield "delta", {"text": piece}
                 try:
-                    draft = parse_output(kind, raw)
+                    async with ctx.sessionmaker() as db:
+                        cfg = await get_drama_settings(db)
+                    draft = parse_output(kind, raw, cfg=cfg)
                     validate_references(job.request, context, draft)
-                    if kind == "drama.storyboard" and context["first_shot"] - 1 + len(draft["shots"]) > 200:
-                        raise ValueError("整集分镜不得超过 200 条")
+                    if (kind == "drama.storyboard"
+                            and context["first_shot"] - 1 + len(draft["shots"]) > cfg.max_shots_per_episode):
+                        raise ValueError(f"整集分镜不得超过 {cfg.max_shots_per_episode} 条")
                 except ValueError as exc:
                     if attempt or kind == "drama.rewrite":
                         if kind != "drama.rewrite":

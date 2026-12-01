@@ -3,9 +3,9 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
-from app.core.errors import BadRequestError
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Revision = Annotated[int, Field(strict=True, ge=0)]
@@ -13,20 +13,14 @@ PositiveId = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
 Ratio = Literal["16:9", "9:16", "1:1"]
 Resolution = Literal["480p", "720p", "1080p"]
 Status = Literal["draft", "active", "completed"]
-Duration = Annotated[int, Field(strict=True, ge=2, le=30)]
+Duration = Annotated[int, Field(
+    strict=True, ge=DRAMA_HARD_LIMITS.shot_duration_min_seconds, le=DRAMA_HARD_LIMITS.shot_duration_max_seconds,
+)]
 ShortText = Annotated[str, Field(max_length=200)]
-LongText = Annotated[str, Field(max_length=60_000)]
+LongText = Annotated[str, Field(max_length=DRAMA_HARD_LIMITS.max_episode_source_chars)]
 Script = Annotated[str, Field(max_length=200_000)]
-Ids = Annotated[list[PositiveId], Field(max_length=200)]
-
-
-def _check_source(value: str):
-    if len(value) > 60_000:
-        raise BadRequestError("原始内容不能超过 6 万字")
-    return value
-
-
-SourceText = Annotated[str, AfterValidator(_check_source)]
+Ids = Annotated[list[PositiveId], Field(max_length=DRAMA_HARD_LIMITS.max_shots_per_episode)]
+SourceText = LongText
 
 
 class Body(BaseModel):
@@ -69,7 +63,9 @@ class SeriesOut(SeriesCreate):
 
 class EpisodeCreate(Body):
     title: Title
-    chapter_ids: list[PositiveId] = Field(default_factory=list)
+    chapter_ids: list[PositiveId] = Field(
+        default_factory=list, max_length=DRAMA_HARD_LIMITS.max_source_chapters_per_episode,
+    )
     source_text: SourceText | None = None
     resolution: Resolution = "720p"
 

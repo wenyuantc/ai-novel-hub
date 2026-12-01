@@ -209,6 +209,11 @@ class AuditOperation:
     def _event(self, result, *, code=None):
         # 完整再校验，防止后续服务直接赋值绕过有界 JSON 白名单。
         summary = AuditSummary.model_validate(self.summary.model_dump()).model_dump(mode="json")
+        if summary["plugin_settings_changes"] and self.values["action"] != "feature_plugin.settings_update":
+            raise ValueError("插件设置变更摘要仅允许用于插件设置修改")
+        if not summary["plugin_settings_changes"]:
+            # 无插件设置变更的旧动作保留原摘要结构，0091 安全降级后仍可由旧版读取。
+            summary.pop("plugin_settings_changes")
         if summary["settings_changes"] and self.values["action"] != "system_settings.update":
             raise ValueError("设置变更摘要仅允许用于系统设置修改")
         if self.values["action"] != "task.cancel_request" and any(

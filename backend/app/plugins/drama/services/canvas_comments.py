@@ -20,10 +20,10 @@ from app.plugins.drama.canvas_schemas import (
     CommentTargetType,
 )
 from app.plugins.drama.models import DramaSeries
+from app.plugins.drama.settings import get_drama_settings
 from app.schemas.project import ProjectAccessOut
 from app.services import project_access
 
-MAX_COMMENTS_PER_CANVAS = 1000
 CommentStatus = Literal["all", "unresolved", "resolved"]
 
 
@@ -183,11 +183,12 @@ def _operation_conflict() -> ConflictError:
 
 
 async def _check_limit(db: AsyncSession, canvas_id: int) -> None:
+    limits = await get_drama_settings(db)
     count = await db.scalar(select(func.count(DramaCanvasComment.id)).where(
         DramaCanvasComment.canvas_id == canvas_id,
     ))
-    if count >= MAX_COMMENTS_PER_CANVAS:
-        raise BadRequestError("单画布批注及回复不能超过 1000 条")
+    if count >= limits.max_comments_per_canvas:
+        raise BadRequestError(f"单画布批注及回复不能超过 {limits.max_comments_per_canvas} 条")
 
 
 async def create_comment(

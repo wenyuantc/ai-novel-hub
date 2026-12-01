@@ -29,6 +29,7 @@ from app.plugins.drama.prompts import render_prompt
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_image_edit, canvas_run, canvas_storyboard, videos
 from app.plugins.drama.services.task_scope import scope_out
+from app.plugins.drama.settings import get_drama_settings
 from app.services import ai_config_service, ai_media_billing, collaboration_ai_guard, project_access, project_ai_config
 from app.services.ai_dispatch import VisibilityPolicyError, read_visibility_stamp
 from app.services.ai_usage_storage import UsageCallIdentity
@@ -265,13 +266,14 @@ class CanvasHandler:
         if request.count > 1 and node.type != "image":
             raise BadRequestError("仅图片节点支持多候选并发生成")
 
+        limits = await get_drama_settings(db)
         # 单节点上限与并发校验
         existing_count = await db.scalar(
             select(func.count()).select_from(DramaCanvasResult).where(DramaCanvasResult.node_id == node.id)
         )
-        if (existing_count or 0) + request.count > canvas_svc.MAX_RESULTS_PER_NODE:
+        if (existing_count or 0) + request.count > limits.max_results_per_node:
             raise ConflictError(
-                f"每个节点最多保留 {canvas_svc.MAX_RESULTS_PER_NODE} 条结果，请先删除旧结果",
+                f"每个节点最多保留 {limits.max_results_per_node} 条结果，请先删除旧结果",
                 extra={"code": "canvas_result_limit"},
             )
         busy = await db.scalar(
@@ -438,6 +440,10 @@ class CanvasHandler:
                 lo, hi = caps.durations
                 default_sec = 4 if cfg.provider == "openai_compat" else 5
                 duration_seconds = default_sec if lo <= default_sec <= hi else lo
+            if not limits.shot_duration_min_seconds <= duration_seconds <= limits.shot_duration_max_seconds:
+                raise BadRequestError(
+                    f"分镜时长必须在 {limits.shot_duration_min_seconds} 到 {limits.shot_duration_max_seconds} 秒之间"
+                )
             resolution = settings.get("resolution") or (
                 "720p" if "720p" in caps.resolutions else caps.resolutions[0]
             )
@@ -762,7 +768,9 @@ class CanvasHandler:
                 return
             if job.node_type == "script":
                 try:
-                    shots = canvas_storyboard.parse_canvas_script_shots(raw)
+                    async with ctx.sessionmaker() as db:
+                        limits = await get_drama_settings(db)
+                    shots = canvas_storyboard.parse_canvas_script_shots(raw, cfg=limits)
                 except (AppError, ValueError) as exc:
                     detail = exc.detail if isinstance(exc, AppError) else f"脚本分镜 JSON 解析失败：{exc}"
                     yield "error", {"detail": detail}

@@ -6,11 +6,13 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError, NotFoundError
 from app.models import Character, WorldSetting
 from app.plugins.drama.episode_schemas import PositiveId
 from app.plugins.drama.models import DramaEpisode, DramaSeries, DramaShot
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS, get_drama_settings
 from app.services.setting_ai_context import build_scope
 
 TaskKind = Literal["drama.rewrite", "drama.extract", "drama.storyboard", "drama.prompts"]
@@ -31,7 +33,7 @@ class StartDramaTask(BaseModel):
     ai_config_id: PositiveId | None = None
     expected_config_instance_key: str | None = None
     asset_types: list[AssetType] = Field(default_factory=list, max_length=3)
-    targets: list[PromptTarget] = Field(default_factory=list, max_length=200)
+    targets: list[PromptTarget] = Field(default_factory=list, max_length=DRAMA_HARD_LIMITS.max_batch_prompt_targets)
 
     @field_validator("expected_config_instance_key")
     @classmethod
@@ -55,6 +57,19 @@ class TaskRequest(StartDramaTask):
     project_id: PositiveId
     series_id: PositiveId
     episode_id: PositiveId | None
+
+
+async def require_batch_capacity(db: AsyncSession, kind: str, count: int) -> None:
+    if kind not in ("drama.image", "drama.video", "drama.prompts"):
+        return
+    cfg = await get_drama_settings(db)
+    limit, label = {
+        "drama.image": (cfg.max_batch_image_targets, "批量生图"),
+        "drama.video": (cfg.max_batch_video_shots, "批量生成分镜视频"),
+        "drama.prompts": (cfg.max_batch_prompt_targets, "批量生成提示词"),
+    }[kind]
+    if count > limit:
+        raise BadRequestError(f"单次{label}最多 {limit} 项")
 
 
 async def subjects(db, *, series_id=None, episode_id=None):

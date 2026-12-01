@@ -39,6 +39,7 @@ from app.plugins.drama.canvas_schemas import (
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_refs
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS, get_drama_settings
 from app.services import project_access
 from app.services.agent.tools.base import EmptyArgs, Tool, ToolCtx
 
@@ -343,7 +344,10 @@ class AgentNodeSettings(EmptyArgs):
     """Gemini / OpenAI 兼容的画布节点参数模型（避免整数 Literal 触发 Gemini enum 仅支持字符串限制）。"""
 
     aspect_ratio: ImageAspectRatio | None = Field(default=None, description="画幅：1:1 | 16:9 | 9:16 | 4:3 | 3:4")
-    duration_seconds: int | None = Field(default=None, ge=2, le=30, description="视频时长（秒，2-30）")
+    duration_seconds: int | None = Field(
+        default=None, ge=DRAMA_HARD_LIMITS.shot_duration_min_seconds,
+        le=DRAMA_HARD_LIMITS.shot_duration_max_seconds, description="视频时长（秒）",
+    )
     resolution: VideoResolution | None = Field(default=None, description="视频分辨率：480p | 720p | 1080p")
     ai_config_id: int | None = Field(default=None, gt=0, description="可选：指定模型配置 ID")
     candidate_count: int | None = Field(default=None, ge=1, le=4, description="图片并发候选张数：1、2 或 4")
@@ -405,6 +409,23 @@ async def _build_graph_ops(
     ctx: ToolCtx, args: CanvasBuildGraphArgs, *, deterministic_ids: bool
 ) -> tuple[DramaCanvas, list[dict[str, Any]], dict[str, str], dict[str, str]]:
     _, canvas = await _require_project_canvas(ctx, args.canvas_id)
+    limits = await get_drama_settings(ctx.db)
+    node_count = await ctx.db.scalar(
+        select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
+    )
+    if (node_count or 0) + len(args.nodes) > limits.max_nodes_per_canvas:
+        raise BadRequestError(
+            f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"},
+        )
+    group_count = await ctx.db.scalar(
+        select(func.count()).select_from(DramaCanvasGroup).where(DramaCanvasGroup.canvas_id == canvas.id)
+    )
+    if args.groups and (group_count or 0) + len(args.groups) > limits.max_groups_per_canvas:
+        raise BadRequestError(
+            f"单块画布最多包含 {limits.max_groups_per_canvas} 个分组", extra={"code": "canvas_group_limit"},
+        )
+    for node in args.nodes:
+        canvas_svc.validate_duration_settings(node.settings.model_dump(exclude_none=True), limits)
     seen_group_keys: set[str] = set()
     group_id_by_key: dict[str, str] = {}
     for idx, g in enumerate(args.groups):

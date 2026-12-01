@@ -13,9 +13,8 @@ from app.plugins.drama.canvas_schemas import (
     CanvasWorkflowOut,
     CanvasWorkflowPatch,
 )
-from app.plugins.drama.services.canvas import validate_connection
-
-MAX_WORKFLOWS_PER_USER = 100
+from app.plugins.drama.services.canvas import validate_connection, validate_duration_settings
+from app.plugins.drama.settings import get_drama_settings
 
 
 @dataclass(frozen=True)
@@ -92,12 +91,15 @@ async def create_workflow(
     db: AsyncSession, owner_id: int, body: CanvasWorkflowCreate
 ) -> CanvasWorkflowOut:
     _validate_workflow_graph(body.graph)
+    limits = await get_drama_settings(db)
+    for node in body.graph.nodes:
+        validate_duration_settings(node.settings, limits)
     count = await db.scalar(
         select(func.count()).select_from(DramaCanvasWorkflow).where(DramaCanvasWorkflow.owner_id == owner_id)
     )
-    if (count or 0) >= MAX_WORKFLOWS_PER_USER:
+    if (count or 0) >= limits.max_workflows_per_user:
         raise BadRequestError(
-            f"每个账号最多保存 {MAX_WORKFLOWS_PER_USER} 个工作流模板",
+            f"每个账号最多保存 {limits.max_workflows_per_user} 个工作流模板",
             extra={"code": "canvas_workflow_limit_reached"},
         )
     row = DramaCanvasWorkflow(

@@ -6,6 +6,7 @@ from sqlalchemy import JSON, CheckConstraint, ForeignKey, Index, String, Text, U
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 
 Id = Annotated[int, mapped_column(primary_key=True)]
 Description = Annotated[str, mapped_column(Text, default="", server_default="")]
@@ -131,7 +132,11 @@ class DramaShot(RevisionMixin, TimestampMixin, Base):
     __tablename__ = "drama_shots"
     __table_args__ = (
         UniqueConstraint("episode_id", "position"),
-        CheckConstraint("duration_seconds BETWEEN 2 AND 30", name="duration"),
+        CheckConstraint(
+            f"duration_seconds BETWEEN {DRAMA_HARD_LIMITS.shot_duration_min_seconds} "
+            f"AND {DRAMA_HARD_LIMITS.shot_duration_max_seconds}",
+            name="duration",
+        ),
         {"sqlite_autoincrement": True},
     )
     id: Mapped[Id]

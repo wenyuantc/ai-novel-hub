@@ -57,7 +57,7 @@ from app.models.entities import (
     WorldSetting,
     WritingStyle,
 )
-from app.models.feature_plugins import FeaturePluginState
+from app.models.feature_plugins import FeaturePluginSetting, FeaturePluginState
 from app.models.inspiration_generation import InspirationGenerationClaim
 from app.models.inspiration_origin import InspirationOrigin
 from app.models.media import MediaObject, MediaStorageLocation, MediaStorageSettings, MediaVolumeReport
@@ -248,6 +248,7 @@ __all__ = [
     "Skill",
     "SkillReference",
     "StoryMemory",
+    "FeaturePluginSetting",
     "FeaturePluginState",
     "SystemSettings",
     "Task",

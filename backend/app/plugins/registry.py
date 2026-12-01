@@ -8,6 +8,7 @@ from fastapi import routing
 
 from app.models.entities import TASK_KINDS
 from app.plugins.manifest import PluginManifest
+from app.plugins.settings_schema import validate_settings_schema
 from app.services.project_transfer.registry import build_transfer_catalog
 from app.services.task_engine.registry import TaskHandler
 
@@ -23,6 +24,8 @@ def _check_router(router: routing.APIRouter, prefix: str) -> None:
         original = getattr(route, "original_route", route)
         if not isinstance(original, routing.APIRoute):
             raise ValueError(f"插件路由仅支持带 FastAPI 依赖的 HTTP 接口：{prefix}")
+        if route.path.rstrip("/") == prefix + "/settings":
+            raise ValueError(f"插件不能占用框架设置接口：{route.path}")
         if route.path != prefix and not route.path.startswith(prefix + "/"):
             raise ValueError(f"插件接口越出登记前缀：{route.path}")
 
@@ -63,6 +66,8 @@ class PluginRegistry:
             if (not item.name.strip() or len(item.name) > 50 or len(item.description) > 300
                     or not item.version.strip() or len(item.version) > 32):
                 raise ValueError(f"插件元数据无效：{item.id}")
+            if item.settings_schema is not None:
+                validate_settings_schema(item.settings_schema)
             self._by_id[item.id] = item
             prefix = f"/plugins/{item.id}"
             for router in item.routers:

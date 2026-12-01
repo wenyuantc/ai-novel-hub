@@ -7,12 +7,13 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.plugins.drama.episode_schemas import PositiveId
+from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 
 
 class VideoStart(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     kind: Literal["drama.video"]
-    shot_ids: list[PositiveId] = Field(min_length=1, max_length=30)
+    shot_ids: list[PositiveId] = Field(min_length=1, max_length=DRAMA_HARD_LIMITS.max_batch_video_shots)
     ai_config_id: PositiveId | None = None
     expected_config_instance_key: str | None = None
 

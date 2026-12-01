@@ -12,7 +12,7 @@ from app.ai.video_job_inputs import VideoInputs
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.plugins.drama.models import DramaShot
 from app.plugins.drama.services import references, videos
-from app.plugins.drama.services.task_material import subjects
+from app.plugins.drama.services.task_material import require_batch_capacity, subjects
 from app.plugins.drama.video_models import DramaShotVideo
 from app.plugins.drama.video_schemas import VideoRequest
 from app.services import ai_media_billing, project_access, project_ai_config
@@ -32,6 +32,7 @@ async def claim(db, ctx, *, user_id, kind, params, admission, accepted_model):
         db, user_id, request.project_id, "ai.use", for_update=True, visibility_write=True,
         grant_identity=accepted_model.grant_identity,
     )
+    await require_batch_capacity(db, kind, len(request.shot_ids))
     series, episode = await subjects(db, series_id=request.series_id, episode_id=request.episode_id)
     if series.project_id != project.id or episode is None:
         raise BadRequestError("视频任务目标无效")
@@ -52,8 +53,8 @@ async def claim(db, ctx, *, user_id, kind, params, admission, accepted_model):
         config_instance_key=cfg.instance_key, provider=cfg.provider, model=cfg.model,
         model_type="video", kind=KIND, author_paid=project.user_id == cfg.user_id,
     )
-    await ai_media_billing.check_video_budget(db, identity,
-        seconds=sum(shot.duration_seconds for shot in shots.values()), now=datetime.now(UTC))
+    await ai_media_billing.check_video_batch_budget(db, identity,
+        durations=[shot.duration_seconds for shot in shots.values()], now=datetime.now(UTC))
     pairs = []
     for shot_id in request.shot_ids:
         shot = shots[shot_id]
