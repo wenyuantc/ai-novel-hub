@@ -105,3 +105,53 @@
 ### 7. 易错方式
 
 错误：给核心 `TaskOut` 添加某个插件的剧／集字段，再在核心按该插件名前缀解析输入。正确：通用 `plugin_scope` 由该插件的 handler 投影，前端同时核对任务类型与作用域后恢复连接。
+
+## 场景：功能插件动态设置
+
+### 1. 范围与触发
+
+迁移 `0091` 新增独立表 `feature_plugin_settings`（与启停状态 `feature_plugin_states` 解耦各自维护 `revision`），允许任意内置插件通过清单声明动态业务参数，并经统一的管理读写接口、运行时只读接口和后端 Python API 暴露。停用插件保留已保存设置；未启用插件也允许管理员预先配置。
+
+### 2. 签名
+
+- 清单字段：`PluginManifest.settings_schema: PluginSettingsSchema | None = None`（由 `app.plugins.settings_schema` 提供 `PluginSettingGroup`、`PluginSettingField`、`PluginSettingOption`、`PluginSettingsSchema`，支持 `integer`/`boolean`/`string`/`select` 及跨字段 `validator`）。
+- 后端内部读取：`await app.plugins.settings.get_values(db, plugin_id) -> dict[str, Any]`（无进程内缓存，主键点查保证多实例强一致）。
+- 数据库表：`feature_plugin_settings(plugin_id PK, values JSON, revision >= 1, updated_at, last_operation_id)`，仅持久化相对默认值的稀疏覆盖项。
+- 整库备份校验：`sqlite_restore.py` 对 `revision >= 91` 校验 `feature_plugin_settings` 表与列完整性。
+
+### 3. 接口与契约
+
+所有管理与运行时设置响应均经 `PluginScope` 与路由响应头带 `Cache-Control: no-store`。
+
+| 接口 | 权限 / 门禁 | 契约 |
+| --- | --- | --- |
+| `GET /api/v1/admin/plugins` | `plugins.read` | `PluginStateOut` 包含 `has_settings: bool` |
+| `GET /api/v1/admin/plugins/{plugin_id}/settings` | `plugins.read` | 返回 `plugin_id`、`plugin_name`、`plugin_version`、`revision`、`updated_at`、`groups`、`items`（含 `default_value`、`value`、`overridden` 与范围约束） |
+| `PATCH /api/v1/admin/plugins/{plugin_id}/settings` | `plugins.update` | 请求 `{revision, changes}`（`null` 表示恢复默认）；在授权写屏障与行锁内校验修订号与字段/跨字段约束；无实质变更不推进修订号；变更同事务写 `feature_plugin.settings_update` 审计日志（摘要 `plugin_settings_changes` 有界记录前后值与恢复标记） |
+| `GET /api/v1/plugins/{plugin_id}/settings` | `CurrentUser` + 插件已启用 | 仅下发 `public=True` 字段的 `{plugin_id, revision, values}`；未声明设置的已启用插件返回空 `values` |
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| 插件私自注册 `/plugins/{id}/settings` 路由或 Schema 非法（如 `bool` 冒充 `int`、默认值未过跨字段校验） | 启动装配阶段 `PluginRegistry` 直接拒绝（`ValueError`） |
+| 未登记插件 / 未声明设置的插件访问管理设置接口 | 返回 `404`（后者带 `code="plugin_settings_not_supported"`） |
+| 只读管理员修改设置 / 停用插件访问运行时设置接口 | 返回 `403`（后者带 `code="plugin_disabled"`） |
+| 携带过期 `revision` 提交 `PATCH` | 返回 `409`（`code="stale_revision"`） |
+| 提交未知字段、类型不匹配、越界或跨字段校验失败 | 返回 `400`/`422` 并返回中文原因 |
+| 尝试降级 `0091 → 0090` 时仍有设置行、`feature_plugin.settings_update` 审计日志或超出 `2~30` 秒的短剧分镜 | 写锁内终止降级并保留数据 |
+
+### 5. 正常、基本与异常示例
+
+- 正常：管理员将 `drama` 的 `max_canvases_per_series` 从 `10` 更新为 `25`，提交 `null` 恢复默认，另一实例下一次请求立即可见；
+- 基本：未声明 `settings_schema` 的插件 `has_settings=false`，运行时读取返回 `values={}`；
+- 异常：给 `integer` 字段提交 `true` 或 `"10"` 必须严格拒绝；`public=False` 字段不得出现在 `/api/v1/plugins/{id}/settings` 响应中。
+
+### 6. 必需测试
+
+`test_feature_plugin_settings.py`（装配校验、读写、403/404/409、跨字段校验、空变更幂等、审计、`public=False` 隔离、跨进程即时可见）、`test_feature_plugins_migration.py`（`0091` 升级与安全降级阻断）、`test_plugin_docs_consistency.py`（清单字段与 `/developers` 文档一致）。
+
+### 7. 易错与正确方式
+
+- 错误：把设置存在进程内全局缓存，或直接复用 `feature_plugin_states.revision` 与启停共用版本号。
+- 正确：独立表 `feature_plugin_settings` 仅存稀疏覆盖并按请求直读数据库；在 `audit_writer.py` 中对非设置动作剔除空 `plugin_settings_changes` 以保持 `0091` 降级兼容。

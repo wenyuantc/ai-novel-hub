@@ -6,7 +6,7 @@
 
 ## 接口与存储
 
-接口统一位于 `/api/v1/plugins/drama`。作品可以有多部剧，资产属于剧，集通过关联表选用资产。核心短剧从迁移 `0083` 建立，画布扩展至 `0090`。
+接口统一位于 `/api/v1/plugins/drama`。作品可以有多部剧，资产属于剧，集通过关联表选用资产。核心短剧从迁移 `0083` 建立，画布扩展至 `0090`，迁移 `0091` 将 `drama_shots.duration_seconds` 数据库约束放宽至 `1~300` 秒安全封顶并接入通用插件动态设置（`drama/settings.py`）。
 
 | 操作 | 接口或字段 |
 | --- | --- |
@@ -20,7 +20,7 @@
 
 ## 行为约定
 
-- 每部作品最多 20 部剧，每部剧最多 200 集。每集最多 20 个连续来源章节、6 万字原文、200 条分镜。镜头时长 2 至 30 秒。
+- **动态业务配额（3 组 18 项，唯一声明位于 `drama/settings.py`）**：默认每部作品最多 20 部剧、每部剧最多 200 集、每集最多 20 个连续来源章节 / 6 万字原文 / 200 条分镜（镜头时长 2 至 30 秒）、每素材 10 张图 / 每分镜 10 个视频版本、单次批量生图 30 项 / 视频 30 镜 / 提示词 200 项、单剧 10 张画布、单画布 300 节点 / 50 分组 / 1000 批注、单节点 24 条历史结果、单账号 100 个工作流模板。管理员可在 `/admin/plugins/drama/settings` 实时调整并立即生效；调小上限后已有超限存量保留可读可编、仅限制继续新增；静态 Pydantic 护栏、数据库分镜时长约束与单书备份导入校验统一采用 `DRAMA_HARD_LIMITS` 安全封顶（保持 `parse_backup` 离线无 DB 纯函数契约）；媒体上传（10MB/50MB/200MB）与成片导出（2GB）及底层协议护栏保持代码硬上限。前端统一通过 `useDramaSettings()` 消费 `GET /api/v1/plugins/drama/settings`。
 - 小说角色优先按姓名匹配，其次按别名。小说地点只匹配本书地点类型的条目。存在歧义时保留未关联状态。小说设定仅提供初值，后续修改短剧资产独立保存。
 - 每个角色至少一套造型，恰好一套默认。分镜可以引用同剧造型、场景、道具。同一剧的多个集可复用资产。
 - `drama.rewrite` 返回剧本，实时发布生成文本。`drama.extract` 合并资产，`drama.storyboard` 替换当集分镜，`drama.prompts` 按目标写入图片或视频提示词。结构化输出先解析、校验，并核对模型返回的引用。
@@ -125,7 +125,7 @@
 
 ### 1. 范围与触发
 
-数据库迁移 `0087` 新增 4 张表：`drama_canvases`、`drama_canvas_nodes`（UUID 主键，带 `use_alter=True` 的 `current_result_id` 指向结果表）、`drama_canvas_edges`、`drama_canvas_results`（含 `duration_ms`、`poster_object_id`、`job_id`、`task_id`）。数据库迁移 `0088` 新增 2 张表与 1 列：`drama_canvas_groups`、`drama_canvas_nodes.group_id` 及 `drama_canvas_workflows`。数据库迁移 `0089` 对标 LibTV 全链路扩展：新增 `drama_canvas_edges.role`（`default|first_frame|last_frame|reference|audio`）、`drama_canvases.timeline`、`drama_canvas_results.input_fingerprint`、`drama_canvas_exports` 成片表，并将 `drama_canvas_nodes.type` 扩展至 `text|script|image|audio|video`、`drama_canvas_results.kind` 扩展至含 `script|audio`、`source` 扩展至含 `extracted|edited`、`ai_usage_calls.model_type` 扩展至含 `audio`。单剧最多 10 张画布，单画布最多 300 个节点、50 个分组框，单节点最多 10 条历史结果，单账号最多 100 个个人工作流模板。
+数据库迁移 `0087` 新增 4 张表：`drama_canvases`、`drama_canvas_nodes`（UUID 主键，带 `use_alter=True` 的 `current_result_id` 指向结果表）、`drama_canvas_edges`、`drama_canvas_results`（含 `duration_ms`、`poster_object_id`、`job_id`、`task_id`）。数据库迁移 `0088` 新增 2 张表与 1 列：`drama_canvas_groups`、`drama_canvas_nodes.group_id` 及 `drama_canvas_workflows`。数据库迁移 `0089` 对标 LibTV 全链路扩展：新增 `drama_canvas_edges.role`（`default|first_frame|last_frame|reference|audio`）、`drama_canvases.timeline`、`drama_canvas_results.input_fingerprint`、`drama_canvas_exports` 成片表，并将 `drama_canvas_nodes.type` 扩展至 `text|script|image|audio|video`、`drama_canvas_results.kind` 扩展至含 `script|audio`、`source` 扩展至含 `extracted|edited`、`ai_usage_calls.model_type` 扩展至含 `audio`。画布配额由插件设置动态驱动（默认单剧 10 张画布、单画布 300 个节点 / 50 个分组框 / 1000 条批注、单节点 24 条历史结果、单账号 100 个个人工作流模板；详见上文动态业务配额）。
 
 ### 2. 接口与签名
 
