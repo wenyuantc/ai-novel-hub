@@ -859,3 +859,27 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 93: 画布便签节点与音视频帧级审片批注（#36）
+<!-- trellis-session: v=2 fp=482fe87731dc35d7 -->
+
+**Date**: 2026-12-01
+**Task**: 画布便签节点与音视频帧级审片批注（#36）
+**Branch**: `main`
+
+### Summary
+
+完成 TODOS #36：新增短剧画布 note 便签节点（安全 Markdown、6 语义底色、DAG/AI/指纹/智能体隔离、撤销与分组）与独立表 drama_canvas_comments 审片批注（迁移 0090、5 类锚点、两层嵌套回复、画布图钉、审片抽屉、图片局部打点与视频毫秒帧级审片灯箱、协作权限与撤权 404、删号匿名化、单书备份 v23）；同步 spec、README 与 TODOS。后端 42 文件 540 passed/9 skipped、Ruff 全绿；前端 lint/build 及全量 Vitest 321 文件 2249 tests 全绿。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ebce6fb` | feat(drama): 新增画布便签节点、审片批注表与接口、协作隔离及单书备份 v23 |
+| `08b210a` | feat(drama): 新增画布便签卡片、画布图钉、审片抽屉与图片视频帧级批注前端界面 |
+| `4572598` | docs(drama): 同步画布便签与帧级审片批注规范、README 及 TODOS 状态 |
+
+### Status
+
+[OK] **Completed**

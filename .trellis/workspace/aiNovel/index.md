@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 92
+- **Total Sessions**: 93
 - **Last Active**: 2026-12-01
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~861 | Active |
+| `journal-2.md` | ~885 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 93 | 2026-12-01 | 画布便签节点与音视频帧级审片批注（#36） | `ebce6fb`, `08b210a`, `4572598` | `main` |
 | 92 | 2026-12-01 | 时间线字幕轨、台词自动入轨、成片字幕烧录与视频擦除 | `d0aa9e6`, `4eb93d1`, `000a91b` | `timeline_subtitle_track` |
 | 91 | 2026-12-01 | 模型配置增加复制功能 | `6f29912`, `bf4f80b`, `4866dd0` | `main` |
 | 90 | 2026-11-30 | 首页增加短剧与无限创作画布介绍 | `2f728f1`, `b226da8` | `main` |
