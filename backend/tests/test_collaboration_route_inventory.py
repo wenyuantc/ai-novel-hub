@@ -1,6 +1,7 @@
 """Guard the collaboration audit against an accidentally empty route scan."""
 
 from fastapi.routing import APIRoute
+from starlette.routing import compile_path
 
 
 def _routes(routes, prefix=""):
@@ -9,8 +10,9 @@ def _routes(routes, prefix=""):
         if type(route).__name__ == "_IncludedRouter":
             yield from _routes(route.original_router.routes, prefix + route.include_context.prefix)
         elif isinstance(route, APIRoute):
+            _, path_format, _ = compile_path(prefix + route.path)
             for method in route.methods:
-                yield method, prefix + route.path
+                yield method, path_format
 
 
 def test_route_inventory_covers_openapi_and_representative_sensitive_paths(app):

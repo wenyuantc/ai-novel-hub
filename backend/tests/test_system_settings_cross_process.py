@@ -50,7 +50,7 @@ async def test_closed_registration_wins_before_preselected_peer_request(
         assert "set-cookie" not in result.headers
         public = await peer.get("/api/v1/auth/config")
         assert public.json() == {
-            "registration_enabled": False, "mcp_enabled": False, "enabled_plugins": [],
+            "registration_enabled": False, "mcp_enabled": False, "enabled_plugins": [], "community_plugins": [],
         }
         assert public.headers["cache-control"] == "no-store"
         async with app.state.sessionmaker() as db:
