@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { useNavigate } from 'react-router-dom'
 import { ApiError } from '../../api/client'
 import {
-  invalidateNotifications, notificationPath, notificationRevision, notificationsForActor, subscribeNotifications,
-  type InboxItem, type NotificationKind, type NotificationTarget,
+  canMarkAllNotificationsRead, invalidateNotifications, notificationPath, notificationRevision, notificationsForActor,
+  subscribeNotifications, type InboxItem, type NotificationKind, type NotificationTarget,
 } from '../../api/notifications'
 import { useAuthStore } from '../../stores/auth'
 import { formatTime } from '../../utils/time'
@@ -35,13 +35,39 @@ function NotificationSettings({ api }: { api: InboxApi }) {
   </>
 }
 
-export default function NotificationInbox({ actorId, createdAt }: { actorId: number; createdAt: string }) {
+export function NotificationInboxTitle({
+  view, actorChanged, markingAll, markAllDisabled, onMarkAll,
+}: {
+  view: 'list' | 'settings' | null
+  actorChanged: boolean
+  markingAll: boolean
+  markAllDisabled: boolean
+  onMarkAll: () => void
+}) {
+  if (view === 'settings') return <>通知偏好</>
+  return (
+    <span className="notification-drawer-title">
+      <span>站内通知</span>
+      {!actorChanged && (
+        <Button type="link" size="small" className="notification-mark-all"
+          loading={markingAll} disabled={markAllDisabled} onClick={onMarkAll}>
+          全部标记已读
+        </Button>
+      )}
+    </span>
+  )
+}
+
+export default function NotificationInbox({
+  actorId, createdAt, initialView = null,
+}: { actorId: number; createdAt: string; initialView?: 'list' | 'settings' | null }) {
   const [actorChanged, setActorChanged] = useState(false)
   const api = useMemo(() => notificationsForActor({ id: actorId, createdAt }, () => setActorChanged(true)), [actorId, createdAt])
   const navigate = useNavigate()
-  const [view, setView] = useState<'list' | 'settings' | null>(null)
+  const [view, setView] = useState<'list' | 'settings' | null>(initialView)
   const [cursors, setCursors] = useState<string[]>([])
   const [notice, setNotice] = useState('')
+  const [markingAll, setMarkingAll] = useState(false)
   const revision = useSyncExternalStore(subscribeNotifications, notificationRevision, notificationRevision)
   const count = useCollaborationFacts(`notification-count:${revision}`, !actorChanged, api.unread)
   const before = cursors.at(-1) ?? null
@@ -80,15 +106,32 @@ export default function NotificationInbox({ actorId, createdAt }: { actorId: num
     setView('list')
     count.refresh()
   }
+  const markAllRead = async () => {
+    setNotice('')
+    setMarkingAll(true)
+    try {
+      await list.mutate(signal => api.readAll(signal), '已全部标为已读')
+    } finally {
+      setMarkingAll(false)
+    }
+  }
   const blocked = list.busy || list.loading || list.stale
   const unread = actorChanged || count.stale ? undefined : count.data?.count
+  const markAllDisabled = !canMarkAllNotificationsRead({
+    blocked,
+    hasListData: Boolean(list.data),
+    unreadCount: unread,
+    items: list.data?.items,
+  })
   return <>
     <Badge count={unread} size="small">
       <Button type="text" aria-label={unread === undefined ? '站内通知' : `站内通知，${unread} 条未读`}
         title="站内通知" icon={<BellOutlined />} onClick={openInbox} />
     </Badge>
     <Drawer open={view !== null} onClose={() => setView(null)} width="min(440px, 100vw)"
-      title={view === 'settings' ? '通知偏好' : '站内通知'} extra={!actorChanged && <Button type="link" onClick={() => {
+      title={<NotificationInboxTitle view={view} actorChanged={actorChanged} markingAll={markingAll}
+        markAllDisabled={markAllDisabled} onMarkAll={() => void markAllRead()} />}
+      extra={!actorChanged && <Button type="link" onClick={() => {
         setNotice('')
         setView(view === 'settings' ? 'list' : 'settings')
       }}>{view === 'settings' ? '返回收件箱' : '通知偏好'}</Button>}>

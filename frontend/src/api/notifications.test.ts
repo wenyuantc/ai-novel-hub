@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { invalidateRequestGeneration } from './client'
 import { FactsController, type FactsState } from '../components/collaboration/factsController'
 import {
-  invalidateNotifications, notificationPath, notificationRevision, notificationsForActor, subscribeNotifications, type InboxPage,
+  canMarkAllNotificationsRead, invalidateNotifications, notificationPath, notificationRevision, notificationsForActor,
+  subscribeNotifications, type InboxItem, type InboxPage,
 } from './notifications'
 
 const actor = { id: 7, createdAt: '2026-11-25T10:00:00Z' }
@@ -20,6 +21,7 @@ describe('站内通知', () => {
     await notificationsApi.list('cursor:30', signal)
     await notificationsApi.unread(signal)
     await notificationsApi.read(notificationId, signal)
+    await notificationsApi.readAll(signal)
     await notificationsApi.open(notificationId, signal)
     await notificationsApi.preferences(signal)
     await notificationsApi.setPreference('consistency', false, signal)
@@ -28,6 +30,7 @@ describe('站内通知', () => {
       ['/api/v1/notifications?before=cursor%3A30&limit=20', 'GET'],
       ['/api/v1/notifications/unread-count', 'GET'],
       ['/api/v1/notifications/4213a560-3d18-4d81-a56b-7888e4987321/read', 'POST'],
+      ['/api/v1/notifications/read-all', 'POST'],
       ['/api/v1/notifications/4213a560-3d18-4d81-a56b-7888e4987321/open', 'POST'],
       ['/api/v1/notifications/preferences', 'GET'],
       ['/api/v1/notifications/preferences/consistency', 'PUT'],
@@ -46,6 +49,20 @@ describe('站内通知', () => {
     const api = notificationsForActor(actor, actorChanged)
     await expect(api.unread(new AbortController().signal)).rejects.toMatchObject({ status: 409 })
     expect(actorChanged).toHaveBeenCalledOnce()
+    await expect(api.readAll(new AbortController().signal)).rejects.toMatchObject({ status: 409 })
+    expect(actorChanged).toHaveBeenCalledTimes(2)
+  })
+
+  it('根据列表状态、未读数与本页未读条目判断全部标记已读按钮可用性', () => {
+    const readItem: InboxItem = { id: notificationId, kind: 'task', title: '已完成', created_at: '2026-12-02T00:00:00Z', read_at: '2026-12-02T00:01:00Z' }
+    const unreadItem: InboxItem = { ...readItem, read_at: null }
+    expect(canMarkAllNotificationsRead({ blocked: true, hasListData: true, unreadCount: 2, items: [unreadItem] })).toBe(false)
+    expect(canMarkAllNotificationsRead({ blocked: false, hasListData: false, unreadCount: 2, items: undefined })).toBe(false)
+    expect(canMarkAllNotificationsRead({ blocked: false, hasListData: true, unreadCount: 0, items: [] })).toBe(false)
+    expect(canMarkAllNotificationsRead({ blocked: false, hasListData: true, unreadCount: 0, items: [readItem] })).toBe(false)
+    expect(canMarkAllNotificationsRead({ blocked: false, hasListData: true, unreadCount: 3, items: [readItem] })).toBe(true)
+    expect(canMarkAllNotificationsRead({ blocked: false, hasListData: true, unreadCount: undefined, items: [unreadItem] })).toBe(true)
+    expect(canMarkAllNotificationsRead({ blocked: false, hasListData: true, unreadCount: undefined, items: [readItem] })).toBe(false)
   })
 
   it('用固定业务路由定位邀请、任务、两种预算和特定检查', () => {

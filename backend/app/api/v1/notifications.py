@@ -38,6 +38,11 @@ async def set_preference(kind: Kind, body: PreferenceUpdate, user: EditorUser, d
     return await service.set_preference(db, user.id, kind, body.enabled)
 
 
+@router.post("/read-all", status_code=204)
+async def mark_all_read(user: EditorUser, db: DbDep):
+    await service.mark_all_read(db, user.id)
+
+
 @router.post("/{notification_id}/read", status_code=204)
 async def mark_read(notification_id: UUID, user: EditorUser, db: DbDep):
     await service.mark_read(db, user.id, str(notification_id), open_target=False)

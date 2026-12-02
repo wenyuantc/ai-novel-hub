@@ -5,8 +5,9 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 
-from app.models import Task
+from app.models import Notification, Task
 from app.models.ai_usage import NANOS_PER_UNIT
 from app.services import ai_usage_storage as storage
 from app.services import task_statistics_service
@@ -111,3 +112,67 @@ async def test_revoke_racing_with_open(client, make_client):
     assert (await guest_client.post(target)).status_code == 404
     assert (await guest_client.get(INBOX)).json()["items"] == []
     assert (await guest_client.get(f"{INBOX}/unread-count")).json() == {"count": 0}
+
+
+async def test_mark_all_read_across_pages_and_isolation(app, client, make_client):
+    await register(client)
+    guest_client = make_client()
+    guest = await register(guest_client, "pg-read-all-guest")
+    other_client = make_client()
+    other = await register(other_client, "pg-read-all-other")
+
+    for _ in range(3):
+        project = await create_project(client)
+        res = await client.post(
+            f"/api/v1/projects/{project['id']}/collaborators",
+            json={"username": "pg-read-all-guest", "role": "editor"},
+        )
+        assert res.status_code == 201, res.text
+
+    other_project = await create_project(client)
+    res_other = await client.post(
+        f"/api/v1/projects/{other_project['id']}/collaborators",
+        json={"username": "pg-read-all-other", "role": "editor"},
+    )
+    assert res_other.status_code == 201, res_other.text
+
+    revoked_project = await create_project(client)
+    revoked_invite = await client.post(
+        f"/api/v1/projects/{revoked_project['id']}/collaborators",
+        json={"username": "pg-read-all-guest", "role": "editor"},
+    )
+    assert revoked_invite.status_code == 201, revoked_invite.text
+    assert (
+        await client.delete(
+            f"/api/v1/projects/{revoked_project['id']}/collaborators/{guest['id']}",
+            params={"expected_revision": revoked_invite.json()["revision"]},
+        )
+    ).status_code == 204
+
+    page1 = (await guest_client.get(INBOX, params={"limit": 2})).json()
+    first_id = page1["items"][0]["id"]
+    assert (await guest_client.post(f"{INBOX}/{first_id}/read")).status_code == 204
+    pinned_read_at = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+    async with app.state.sessionmaker.begin() as db:
+        row = await db.scalar(select(Notification).where(Notification.public_id == first_id))
+        row.read_at = pinned_read_at
+
+    assert (await guest_client.post(f"{INBOX}/read-all")).status_code == 204
+    assert (await guest_client.get(f"{INBOX}/unread-count")).json() == {"count": 0}
+    assert (await other_client.get(f"{INBOX}/unread-count")).json() == {"count": 1}
+
+    items = (await guest_client.get(INBOX, params={"limit": 10})).json()["items"]
+    assert len(items) == 3 and all(item["read_at"] for item in items)
+    preserved = next(item for item in items if item["id"] == first_id)
+    assert datetime.fromisoformat(preserved["read_at"]) == pinned_read_at
+
+    async with app.state.sessionmaker() as db:
+        other_row = await db.scalar(select(Notification).where(Notification.recipient_id == other["id"]))
+        assert other_row is not None and other_row.read_at is None
+        revoked_row = await db.scalar(
+            select(Notification).where(
+                Notification.recipient_id == guest["id"],
+                Notification.project_id == revoked_project["id"],
+            )
+        )
+        assert revoked_row is not None and revoked_row.read_at is None

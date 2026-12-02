@@ -186,3 +186,97 @@ async def test_restored_sequence_cannot_open_new_delivery_with_old_public_id(app
     for action in ("read", "open"):
         assert (await guest_client.post(f"{BASE}/{old['id']}/{action}")).status_code == 404
     assert await _count(guest_client) == 1
+
+
+async def test_mark_all_read_cross_page_idempotent_and_isolated(app, client, make_client):
+    from datetime import UTC, datetime
+
+    await register(client, "inbox-owner")
+    guest_client = make_client()
+    guest = await register(guest_client, "inbox-guest")
+    other_client = make_client()
+    other = await register(other_client, "inbox-other")
+    anon_client = make_client()
+    assert (await anon_client.post(f"{BASE}/read-all")).status_code == 401
+
+    for _ in range(3):
+        project = await create_project(client)
+        await _invite(client, f"/api/v1/projects/{project['id']}")
+
+    other_project = await create_project(client)
+    res_other = await client.post(
+        f"/api/v1/projects/{other_project['id']}/collaborators",
+        json={"username": "inbox-other", "role": "editor"},
+    )
+    assert res_other.status_code == 201, res_other.text
+
+    # 被偏好抑制与已被撤回的记录，都不应被批量已读修改。
+    assert (await guest_client.put(f"{BASE}/preferences/invitation", json={"enabled": False})).status_code == 200
+    suppressed_project = await create_project(client)
+    await _invite(client, f"/api/v1/projects/{suppressed_project['id']}")
+    assert (await guest_client.put(f"{BASE}/preferences/invitation", json={"enabled": True})).status_code == 200
+
+    revoked_project = await create_project(client)
+    revoked_invite = await _invite(client, f"/api/v1/projects/{revoked_project['id']}")
+    revoked_res = await client.delete(
+        f"/api/v1/projects/{revoked_project['id']}/collaborators/{guest['id']}",
+        params={"expected_revision": revoked_invite["revision"]},
+    )
+    assert revoked_res.status_code == 204
+
+    page1 = await _page(guest_client, limit=2)
+    assert len(page1["items"]) == 2 and page1["next_before"]
+    page2 = await _page(guest_client, limit=2, before=page1["next_before"])
+    assert len(page2["items"]) == 1 and page2["next_before"] is None
+
+    already_read_id = page1["items"][0]["id"]
+    assert (await guest_client.post(f"{BASE}/{already_read_id}/read")).status_code == 204
+    pinned_read_at = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+    async with app.state.sessionmaker.begin() as db:
+        row = await db.scalar(select(Notification).where(Notification.public_id == already_read_id))
+        row.read_at = pinned_read_at
+
+    assert await _count(guest_client) == 2
+    assert await _count(other_client) == 1
+
+    # 携带过期操作人标识时必须拒绝并保持未读不变。
+    stale_res = await guest_client.post(
+        f"{BASE}/read-all",
+        headers={
+            "X-Editor-Actor-Id": str(guest["id"] + 999),
+            "X-Editor-Actor-Created-At": guest["created_at"],
+        },
+    )
+    assert stale_res.status_code == 409
+    assert stale_res.json()["code"] == "editor_actor_changed"
+    assert await _count(guest_client) == 2
+
+    res = await guest_client.post(f"{BASE}/read-all")
+    assert res.status_code == 204
+    assert res.headers["cache-control"] == "private, no-store"
+    assert await _count(guest_client) == 0
+    assert await _count(other_client) == 1
+
+    all_guest_items = (await _page(guest_client, limit=10))["items"]
+    assert len(all_guest_items) == 3
+    assert all(item["read_at"] for item in all_guest_items)
+    preserved = next(item for item in all_guest_items if item["id"] == already_read_id)
+    assert datetime.fromisoformat(preserved["read_at"]).replace(tzinfo=UTC) == pinned_read_at
+
+    async with app.state.sessionmaker() as db:
+        other_rows = (await db.scalars(select(Notification).where(Notification.recipient_id == other["id"]))).all()
+        assert len(other_rows) == 1 and other_rows[0].read_at is None
+        suppressed_row = await db.scalar(
+            select(Notification).where(Notification.recipient_id == guest["id"], Notification.suppressed.is_(True))
+        )
+        assert suppressed_row is not None and suppressed_row.read_at is None
+        revoked_row = await db.scalar(
+            select(Notification).where(
+                Notification.recipient_id == guest["id"], Notification.project_id == revoked_project["id"]
+            )
+        )
+        assert revoked_row is not None and revoked_row.read_at is None
+
+    # 零未读时重复调用保持幂等成功。
+    assert (await guest_client.post(f"{BASE}/read-all")).status_code == 204
+    assert await _count(guest_client) == 0

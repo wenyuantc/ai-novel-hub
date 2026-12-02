@@ -276,6 +276,21 @@ async def mark_read(db: AsyncSession, user_id: int, notification_id: str, *, ope
     return target
 
 
+async def mark_all_read(db: AsyncSession, user_id: int) -> None:
+    """将当前账号有权限查看的所有未读通知批量标为已读，保留既有已读时间。"""
+    await authorization_service.require_authenticated(db, user_id, write=True)
+    await db.execute(
+        update(Notification)
+        .where(
+            _visible(db, user_id),
+            Notification.read_at.is_(None),
+        )
+        .values(read_at=func.now())
+        .execution_options(synchronize_session=False)
+    )
+    await db.commit()
+
+
 async def preferences(db: AsyncSession, user_id: int):
     result = dict.fromkeys(get_args(Kind), True)
     rows = await db.execute(

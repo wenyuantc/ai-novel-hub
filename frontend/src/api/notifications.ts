@@ -31,6 +31,7 @@ export function notificationsForActor(editorActor: EditorActorIdentity, actorCha
       send<InboxPage>('/notifications', { query: { before, limit: 20 }, signal }),
     unread: (signal: AbortSignal) => send<{ count: number }>('/notifications/unread-count', { signal }),
     read: (id: string, signal: AbortSignal) => send<void>(`/notifications/${encodeURIComponent(id)}/read`, { method: 'POST', signal }),
+    readAll: (signal: AbortSignal) => send<void>('/notifications/read-all', { method: 'POST', signal }),
     open: (id: string, signal: AbortSignal) => send<NotificationTarget>(`/notifications/${encodeURIComponent(id)}/open`, { method: 'POST', signal }),
     preferences: (signal: AbortSignal) => send<NotificationPreferences>('/notifications/preferences', { signal }),
     setPreference: (kind: NotificationKind, enabled: boolean, signal: AbortSignal) =>
@@ -49,6 +50,17 @@ export function subscribeNotifications(listener: () => void) {
 export function invalidateNotifications() {
   revision += 1
   for (const listener of listeners) listener()
+}
+
+export function canMarkAllNotificationsRead(params: {
+  blocked: boolean
+  hasListData: boolean
+  unreadCount: number | undefined
+  items: readonly InboxItem[] | undefined
+}): boolean {
+  if (params.blocked || !params.hasListData) return false
+  if (params.unreadCount !== undefined && params.unreadCount > 0) return true
+  return params.items?.some(item => item.read_at === null) ?? false
 }
 
 export function notificationPath(target: NotificationTarget, notificationId: string): string {
