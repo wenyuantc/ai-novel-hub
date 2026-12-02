@@ -232,7 +232,7 @@ export const DRAMA_WALKTHROUGH_FILES: readonly DramaWalkthroughFile[] = [
   {
     layer: '清单入口',
     path: 'backend/app/plugins/drama/manifest.py',
-    role: '组装 8 组路由、6 个任务处理器、18 张导出表规则与 5 张排除表、2 条上传限流、7 个智能体工具及备份钩子。',
+    role: '组装 8 组路由、6 个任务处理器、18 张导出表规则与 5 张排除表、2 条上传限流、10 个智能体工具及备份钩子。',
   },
   {
     layer: '数据模型',
@@ -297,7 +297,7 @@ export const DRAMA_WALKTHROUGH_FILES: readonly DramaWalkthroughFile[] = [
   {
     layer: '智能体白名单工具',
     path: 'backend/app/plugins/drama/agent_tools.py',
-    role: '提供 7 个 drama_canvas_* 工具，在工具内部核验插件启用态、项目归属与提案 revision 守卫。',
+    role: '提供 10 个 drama_canvas_* 工具（含时间线编排、FFmpeg 成片导出与两阶段无锁资产入库），在工具内部核验插件启用态、项目归属与提案 revision 守卫。',
   },
   {
     layer: '前端清单',

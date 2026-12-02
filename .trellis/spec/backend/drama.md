@@ -144,7 +144,7 @@
 | 复制与双向存回 | `POST /canvases/{cid}/nodes/{nid}/duplicate`（独立复制媒体）；`POST /canvases/{cid}/nodes/{nid}/promote`（图片→素材、视频→分镜版本）；`POST /canvases/{cid}/nodes/{nid}/writeback-shots`（`script` 拆镜批量写回整集分镜） |
 | 时间线成片导出 | `GET/POST /canvases/{cid}/exports`（202 `kind="drama.canvas_export"`，`non_ai_admission=True`，FFmpeg `xfade` 转场 + 多轨混音导出 H.264/AAC MP4）、`DELETE /canvases/{cid}/exports/{eid}` |
 | 个人工作流模板 | `GET/POST /canvas-workflows`、`PATCH/DELETE /canvas-workflows/{wid}`（按 `owner_id == user.id` 严格隔离，5 套内置工作流） |
-| 项目智能体工具 | 插件启用时经 `PluginManifest.agent_tools` 注入 7 个 `drama_canvas_*` 白名单工具（2 只读 + 5 写/运行）；即使 `auto_execute=True` 也一律走提案确认卡；工具自声明 `extra_id_keys` 由插件层严检 `ctx.project_id` 与启用态 |
+| 项目智能体工具 | 插件启用时经 `PluginManifest.agent_tools` 注入 10 个 `drama_canvas_*` 白名单工具（2 只读 + 8 写/运行，含时间线编排、成片导出与资产批量入库）；即使 `auto_execute=True` 也一律走提案确认卡且不参与撤销；工具自声明 `extra_id_keys` 由插件层严检 `ctx.project_id` 与启用态 |
 
 ### 3. 数据与执行契约
 
@@ -161,15 +161,15 @@
 | --- | --- |
 | 节点运行中或成片导出中尝试删除画布/节点/结果 | 409 拒绝，必须先取消或等待结束 |
 | 跨剧/跨项目引用、存回或智能体跨项目读/写画布 | 400/404 拒绝，`validate_page_context` 过滤跨项目 ID，不泄露目标信息 |
-| 停用 `drama` 插件后调用智能体 | `list_tools_for_db`/`get_tool_for_db` 彻底隐藏 7 个 `drama_canvas_*` 工具并忽略 `drama_*` 上下文 |
+| 停用 `drama` 插件后调用智能体 | `list_tools_for_db`/`get_tool_for_db` 彻底隐藏 10 个 `drama_canvas_*` 工具并忽略 `drama_*` 上下文 |
 | 过旧 `revision` 提交 `ops` 或并发确认智能体提案 | `ops` 返回 409 `stale_revision`；智能体提案通过 `guards.revision` 触发 `preview_changed` 强制刷新后二次确认 |
 | 备份夹带媒体结果、重复 UUID、成环边、非法连线角色或跨剧 `ref_id` | 导入预览阶段拒绝 |
 | 删除节点、画布、导出或剧 | 服务层先对关联结果/导出/海报调用 `media.service.mark_deleted` 再级联删除 |
 
 ### 5. 回归入口
 
-- 后端：`test_drama_canvas_migration.py`、`test_drama_canvas_ops.py`、`test_drama_canvas_workflows.py`、`test_drama_canvas_refs.py`、`test_drama_canvas_generation.py`、`test_drama_canvas_media.py`、`test_drama_canvas_transfer.py`、`test_drama_backup_notice.py`、`test_drama_canvas_m1.py`、`test_drama_canvas_m2.py`、`test_drama_canvas_m3.py`、`test_drama_canvas_m4.py`、`test_drama_canvas_m5.py`、`test_drama_canvas_m6_agent.py`、`test_drama_canvas_photo_studio.py`。
-- 前端：`frontend/src/plugins/drama/canvas/{model,controller,history,layout,taskState,directorRig,lighting}.test.ts`、`frontend/src/components/agent/agentUI.test.ts`、`frontend/src/plugins/drama/{drama,mediaState}.test.ts`、`frontend/src/theme/noHardcodedColors.test.ts`。
+- 后端：`test_drama_canvas_migration.py`、`test_drama_canvas_ops.py`、`test_drama_canvas_workflows.py`、`test_drama_canvas_refs.py`、`test_drama_canvas_generation.py`、`test_drama_canvas_media.py`、`test_drama_canvas_transfer.py`、`test_drama_backup_notice.py`、`test_drama_canvas_m1.py`、`test_drama_canvas_m2.py`、`test_drama_canvas_m3.py`、`test_drama_canvas_m4.py`、`test_drama_canvas_m5.py`、`test_drama_canvas_m6_agent.py`、`test_drama_canvas_photo_studio.py`、`test_drama_canvas_models.py`、`test_drama_canvas_ai_director.py`、`test_drama_canvas_ai_director_postgresql.py`。
+- 前端：`frontend/src/plugins/drama/canvas/{model,controller,history,layout,taskState,directorRig,lighting,exportController}.test.ts`、`frontend/src/components/agent/agentUI.test.ts`、`frontend/src/plugins/drama/{drama,mediaState}.test.ts`、`frontend/src/theme/noHardcodedColors.test.ts`。
 
 ## 场景：时间线字幕与视频擦除
 
@@ -366,3 +366,52 @@
 ### 7. 错误写法与正确方式
 
 错误：把顶部画布图片模型直接写入 `grid_node` 或派生编辑节点的 `settings.ai_config_id`（导致后续再切换顶部模型失效）、或偏好加载/失配期间静默回退账号默认模型发往 AI。正确：仅在用户显式指定单节点模型时写入节点 `settings`，跟随画布模型时通过 `resolve_canvas_model_id` 动态解析并以 `expected_config_instance_key` 双端锁死实例；前端未就绪或失配时显式拦截提示。
+
+## 场景：无限创作画布 AI 导演全链路闭环（时间线、成片导出与资产入库）
+
+### 1. 范围与触发
+
+将短剧画布项目智能体白名单工具由 7 个扩展至 10 个，打通「读画布 → 建图/改节点/套模板 → 拓扑运行 → 时间线编排 → FFmpeg 导出成片 → 资产批量入库」全链路闭环；零数据库表变更与零 Alembic 迁移（保持 schema `0093` 与单书备份 v24）。
+
+### 2. 接口与签名
+
+| 工具 / 模块 | 契约 |
+| --- | --- |
+| `drama_canvas_get`（`read`） | 新增 `view="summary"\|"nodes"\|"sources"\|"timeline"`、`page`（1–200）、`page_size`（1–50）；全部视图严格控制在 `<= 7200` 字符预算（低于 `runner.py` 8000 字截断线），补充 `duration_ms`、`script_shot_count`、`available_sources.shots` / `totals` 与 `timeline` 摘要；`note` 便签严格走字段白名单，绝不向模型暴露标题与正文 |
+| `drama_canvas_set_timeline`（`small`） | 支持 `auto_collect_videos`/`auto_collect_audios`/`auto_collect_subtitles` 或显式三轨覆盖；与前端 `model.ts` 共享严格全序 `(rank, floor(y/80), x, y, id)`，支持 `transition_ms=0` 硬切 |
+| `drama_canvas_export`（`task`） | 仅做本地 FFmpeg 渲染（非 AI，不消耗模型额度），受理走 `require_task_admission_open` 与 `CanvasExportHandler`；要求时间线先非空，建议先确认 `set_timeline` 再发起 `export`；执行返回 `{canvas_id, export_id, task_id, task, ...}` 并在提交后触发 `engine.notify_queue_changed()` |
+| `drama_canvas_sync_assets`（`small`） | 批量将画布就绪图片/视频/拆镜结果同步回**同剧已有**的 `look`/`scene`/`prop`/`shot`/`episode_shots`（严禁自动创建目标）；默认图片 `select=True`、分镜视频 `select=False`、`episode_mode="append"`；单批最多 30 项 |
+| 两阶段无锁媒体暂存 | `app/media/service.py` 新增 `copy_staged`（独立短事务预留 `pending` + 无锁传输）、`promote_staged`（业务锁内 CAS 原子推进 `ready`）、`discard_staged`（将残留 `pending` 置 `deleting` 交清理器回收） |
+| 前端导出生命周期 | `exportController.ts`（`CanvasExportController`）托管于 `CanvasPage.tsx`，跨底部时间线折叠/重开保活，挂载自动从 `taskApi.list({project_id, kind: 'drama.canvas_export', active: true})` 恢复活跃任务，按 `canvas_id` + `export_id`/`task_id` 精确匹配成片（单次 800ms 重试，不回退旧历史），完成后展示顶栏状态、底部「成片就绪条」与一次性 `MediaVideo` 自动播放弹窗（附下载 MP4） |
+
+### 3. 数据、并发与执行契约
+
+- **全员强制确认与禁止撤销**：全部 10 个 `drama_canvas_*` 工具在 `drama` 插件停用时彻底隐藏，且即使会话开启 `auto_execute=True` 也一律走提案确认卡；`_undo_changes` / `undo_turn` 与前端 `snapshotAgentTurn`（复用 `canUndoChange`）双向一致排除 `drama_canvas_*`，混合轮次撤销只撤回核心小说变更并给出跳过说明。
+- **两阶段无锁暂存与防过期**：`decide_change` 在进入业务根锁前调用 `prepare_sync_assets_media` 经 `media_service.copy_staged` 拷贝独立媒体副本（预览阶段零物理拷贝），仅通过 `change_key` 匹配的 `ToolCtx.prepared_media` 交由锁内 `_op_sync_assets` 调用 `promote_staged` 与纯 DB 挂载（`canvas_media.attach_promoted_*`）；`finally` 恒以 `drain(discard_staged)` 回收未晋升 `pending` 项而不影响已晋升 `ready` 行。`prepare_sync_assets_media` 每次 `copy_staged` 后须立即提取标量 `id`（防止后续 `copy_staged` 结束只读事务的 `rollback()` 触发 ORM 过期导致 `MissingGreenlet`）。
+- **底层修复与防回归**：`canvas_export.py` 对 `transition_ms` / `trim_start_ms` / `offset_ms` / `fade_in_ms` / `fade_out_ms` 改为显式 `is not None`，修复 `transition_ms=0` 被改写为 `400`；`canvas_writeback.py` 的 `replace` 模式在删旧 `DramaShot` 前强制执行 `media_lifecycle.require_idle` 与 `media_lifecycle.discard_shots`；`agent.py` 工具模式全部避开 `references._MODELS` 保留键并校验 Gemini SDK JSON Schema 兼容。
+- **提示词与前端交互边界**：`agent.system.system.j2` 写入四阶段导演流程与 `set_timeline` → `export` 两步顺序引导；`AgentConversationView.tsx` 的空状态与进行中「导演快捷指令」下拉均严格置于 `!historySealed && writable` 内；`CanvasPage.tsx` 批处理 `DRAMA_CANVAS_AGENT_EVENT`，以 `refreshFromServerAsync(): Promise<boolean>` 守卫失败不强弹时间线，收到 `sync_assets` 自动调用 `reloadSources()`。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| 空时间线直接调用 `drama_canvas_export` 或时间线存在已删/未就绪视频 | 预览拒绝（提示先用 `drama_canvas_set_timeline` 编排），不创建导出记录 |
+| 系统处于排空（`task_admission_closed`）或同画布已有活跃导出 | 分别返回 503 / 409，保持原提案仍为 `proposed` 以便恢复后重试 |
+| `drama_canvas_sync_assets` 指向跨剧/不存在目标，或同批对同一集同时 `replace` 与向旧 `shot` 传视频 | 预览直接 404/400 拒绝，零物理媒体拷贝 |
+| 同一资产累计新增超出 `max_images_per_asset` / `max_videos_per_shot` | 预览阶段按「已有 + 同批增量」409 拦截 |
+| 整集 `replace` 时存在活跃 `drama.merge` 或视频生成任务 | `media_lifecycle.require_idle` 返回 409，旧分镜与媒体完好 |
+| `copy_staged` 中途异常或 `coordinator.commit` 后回执丢失 | 前者立即将已暂存 `pending` 置 `deleting` 零孤儿；后者已晋升 `ready` 媒体不受 `discard_staged` 误删 |
+| 协作者撤权后尝试确认画布提案，或尝试直接撤销 `drama_canvas_*` 变更 | 分别返回 404/409 与 400 拒绝 |
+
+### 5. 正常、基本与异常示例
+
+正常：用户在空画布点击「一句话四阶段导演模式」快捷指令，按提案依次确认建图、产图/视频、自动收集时间线（展开底部时间线面板）、发起 FFmpeg 导出（自动接管顶栏与底部导出进度，完成后自动弹出 `MediaVideo` 成片播放并支持下载 MP4）以及批量同步资产至剧内造型/场景/分镜。基本：大画布（30+ 节点）默认 `summary` 保持 `<= 7200` 字不丢失 `timeline`/`available_sources`，按需翻页读取 `view="nodes"`/`"sources"`/`"timeline"` 且全程隐藏便签隐私内容。异常：慢存储拷贝资产期间跨项目写作提交不被阻塞；导出中折叠再展开底部时间线面板不中断轮询且不会误弹旧导出成片。
+
+### 6. 必需测试
+
+- 后端：`test_drama_canvas_m6_agent.py`（10 工具启用/停用隐藏、跨项目拦截、Gemini SDK schema 兼容）、`test_drama_canvas_ai_director.py`（预算与脱敏、6 排列全序不变性、`transition_ms=0`、自动音轨与字幕、导出排空/冲突/缺文件/协作者与撤权、资产入库配额/`replace` 生命周期/两阶段故障注入/慢存储跨项目无阻塞、混合轮次撤销、四阶段 E2E）、`test_drama_canvas_ai_director_postgresql.py`（隔离 PostgreSQL savepoint/锁验证，配置 `AINOVEL_POSTGRES_TEST_URL` 时执行）、`test_plugin_docs_consistency.py`。
+- 前端：`exportController.test.ts`（fake timers 轮询、折叠保活、失序响应防旧覆盖、精准导出匹配与 800ms 单次重试、批处理合批）、`model.test.ts`（6 排列全序一致）、`taskState.test.ts`、`agentUI.test.ts`（3 新工具标签、快捷指令、`canUndoChange` 与混合轮次快照）、`noHardcodedColors.test.ts` 及 `@xyflow/react` 懒加载 chunk 隔离校验。
+
+### 7. 错误写法与正确方式
+
+错误：在业务根锁内直接调用 `media_service.copy` 做大文件 IO（阻塞并发写操作）、在连续 `copy_staged` 之后再读取前一个返回 ORM 对象的 `.id`（被后续 `rollback()` 过期触发 `MissingGreenlet`）、用 `transition_ms or 400` 导致 `0ms` 硬切失效、在 `runner._process_calls` 调用 `get_tool_for_db`（插件工具查 `plugins` 开启 PostgreSQL `REPEATABLE READ` 快照）后未调用 `finish_read()` 就 `yield _stage` 导致 `_lock_execution` 报 40001 并发冲突、或把导出轮询状态放在可折叠的 `CanvasTimelineDock` 内导致折叠即丢失完成通知。正确：锁外 `copy_staged` 立即提取标量 ID → 锁内 `promote_staged` + 纯 DB 挂载 + `finally: drain(discard_staged)`；时长参数一律使用 `is not None`；`get_tool_for_db` 后立即 `await finish_read()` 结束只读快照；`CanvasBuildGraphArgs` 批内连线在纯输入校验层提前给出明确角色提示；将 `CanvasExportController` 提升至 `CanvasPage` 统一管理生命周期，并在智能体同步后的 `fitView({ silent: true })` 静默免提交 `set_viewport` 防无谓推进 `revision`。

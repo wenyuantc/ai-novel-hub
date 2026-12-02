@@ -434,14 +434,14 @@ Linux DO、GitHub 登录、验证器动态码、一次性恢复码和带审计�
 
 ### 38. AI 导演全链路闭环升级（时间线编排、导出成片与资产自动入库）（P1）
 
-当前状态：部分已有。M6 已为项目智能体提供 7 个 `drama_canvas_*` 白名单工具（读画布、建图、改节点/边、套模板、删元素、拓扑运行）及画布实时同步，但尚不能直接操控时间线、发起成片导出或批量沉淀短剧资产。
+当前状态：已完成。已将项目智能体短剧画布白名单工具由 7 个扩展至 10 个，打通读画布、建图/改节点/套模板、拓扑生成、自动编排时间线、本地 FFmpeg 成片导出自动追踪与弹窗播放、以及画布资产批量同步回剧内已有目标的全链路闭环；零数据库表变更与零 Alembic 迁移（保持 schema `0093` 与单书备份 v24）。
 
-- [ ] 新增 3 个插件白名单智能体工具（延续全站安全契约：全部强制走提案确认卡，即使 `auto_execute=True` 也不静默执行，严格校验插件启用与 `ctx.project_id` 归属）：
-  - `drama_canvas_set_timeline`：按拓扑顺序或指定片段将就绪视频、音频与字幕编排写入 `canvas.timeline`，预览展示总时长与各轨道差异。
-  - `drama_canvas_export`：提议发起 `drama.canvas_export` 成片导出任务，确认后沿用 `non_ai_admission` 受控受理入队并返回可追踪任务身份。
-  - `drama_canvas_sync_assets`：将画布中满意的图片/视频/拆镜节点批量提议存回剧内角色造型、场景、道具或整集分镜表。
-- [ ] 在项目智能体导演快捷指令中提供「一句话全流程分阶段导演模式」引导：按「① 拆剧本与分镜提案 → ② 资产参考与首帧生图提案 → ③ 首尾帧视频生成提案 → ④ 时间线组装与成片导出提案」分步推进，每步清晰给出节点变化与预计模型调用次数，允许用户随时修改画布后再继续。
-- [ ] 前端 `CanvasPage.tsx` 与 `AgentChangeCard.tsx` 同步适配上述 3 个新工具：确认 `set_timeline` 后自动展开并刷新底部时间线面板，确认 `export` 后自动关联导出进度条并在完成时弹出成片播放入口。
+- [x] 新增 3 个插件白名单智能体工具（延续全站安全契约：全部 10 个 `drama_canvas_*` 工具强制走提案确认卡且不参与撤销，即使 `auto_execute=True` 也不静默执行，停用 `drama` 插件时彻底隐藏，严格校验 `ctx.project_id` 归属与 Gemini SDK Schema 兼容），同时增强 `drama_canvas_get` 多视图分页（`summary`/`nodes`/`sources`/`timeline`）、`<= 7200` 字符自适应预算、`duration_ms`/`script_shot_count`/`available_sources.shots`/`timeline` 摘要及便签隐私脱敏：
+  - `drama_canvas_set_timeline`：按与前端统一的严格全序 `(rank, floor(y/80), x, y, id)` 或指定片段将就绪视频、关联音频与上游台词字幕写入 `canvas.timeline`，支持 `transition_ms=0` 硬切（同步修复 `canvas_export.py` 零转场被覆写为 400ms 的问题），预览展示总时长与各轨道差异。
+  - `drama_canvas_export`：提议发起本地 FFmpeg `drama.canvas_export` 成片导出任务（非 AI、不消耗模型额度），确认后沿用 `require_task_admission_open` 受控受理入队、触发队列调度唤醒并返回含 `export_id`/`task_id` 的可追踪回执。
+  - `drama_canvas_sync_assets`：将画布中就绪的图片/视频/拆镜节点批量提议存回同剧已有的角色造型、场景、道具、分镜视频或整集分镜表（严禁自动新建目标；采用 `media_service.copy_staged`/`promote_staged`/`discard_staged` 两阶段无锁媒体暂存避免锁内大文件 IO 阻塞跨项目写操作；同步补齐 `canvas_writeback.py` 整集 `replace` 的活跃任务互斥与旧媒体清理；前后端混合轮次撤销双向对齐排除 `drama_canvas_*`）。
+- [x] 在系统提示词（`agent.system.system.j2`）与项目智能体画布快捷指令（空状态与对话区「导演快捷指令」下拉，均受 `!historySealed && writable` 权限守卫）中提供「一句话全流程分阶段导演模式」引导：按「① 拆剧本与分镜提案 → ② 资产参考与首帧生图提案 → ③ 首尾帧视频生成提案 → ④ 时间线组装、成片导出与资产入库提案」分步推进，并强制 `set_timeline` 与 `export` 两步顺序确认。
+- [x] 前端 `CanvasPage.tsx`、`CanvasTimelineDock.tsx`、`AgentChangeCard.tsx` 与新增无头 `CanvasExportController`（`exportController.ts`）同步适配上述 3 个新工具：确认 `set_timeline` 后经 `refreshFromServerAsync()` 校验成功自动展开并刷新底部时间线面板；确认 `export` 后在页面顶层跨时间线折叠/重开保活追踪进度（挂载自动恢复活跃导出、失序响应防旧覆盖、精确匹配 `canvas_id` + `export_id`/`task_id` 且不回退旧历史），完成后在顶部与底部展示「成片就绪条」并一次性自动弹出 `MediaVideo` 播放与 MP4 下载；确认 `sync_assets` 后自动刷新同剧来源面板。验证边界：自动化回归已通过（后端 `ruff check .` 零问题，新增专项 `test_drama_canvas_ai_director.py` + `test_drama_canvas_m6_agent.py` + `test_plugin_docs_consistency.py` 16/16 全绿，短剧/智能体/媒体/插件文档/备份全量关联回归 1,374 passed、7 xfailed、48 skipped，其中 `test_drama_canvas_ai_director_postgresql.py` 因本机未配置 `AINOVEL_POSTGRES_TEST_URL` 跳过；前端 `eslint`、`tsc -b && vite build`、`@xyflow/react` 懒加载 chunk 隔离及全量 Vitest `334 文件 / 2,475 passed` 全绿），隔离 PostgreSQL 专项复核与真实外部模型驱动的浏览器手工 E2E 走查待对应环境配置后现场验证。
 
 验收示例：用户在空画布中对项目智能体输入“帮我做一段 4 镜雨夜追逐短片并合成成片”，按提案卡片逐阶段确认建图、出图、出视频、排时间线与导出后，直接在画布底部即可播放最终带转场与配音的 MP4 成片。
 
