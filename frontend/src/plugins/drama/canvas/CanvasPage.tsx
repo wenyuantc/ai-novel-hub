@@ -81,6 +81,7 @@ import {
   validateEdgeRole,
 } from './model'
 import type { CanvasNodeActions } from './nodeContext'
+import { buildNodeResizePatch, sanitizeGroupPatch } from './resize'
 import CanvasCharacterSheetModal from './CanvasCharacterSheetModal'
 import CanvasDirectorRigModal from './CanvasDirectorRigModal'
 import CanvasImageStudioModal from './CanvasImageStudioModal'
@@ -642,9 +643,13 @@ function CanvasWorkspace({
   )
 
   const handleResizeNode = useCallback(
-    (nodeId: string, width: number, height: number) => {
+    (nodeId: string, rect: { width: number; height: number; x?: number; y?: number }) => {
       if (!canEditNow()) return
-      controller.enqueue({ op: 'update_node', id: nodeId, width, height }, { label: '调整节点尺寸' })
+      const cur = controller.getSnapshot().localCanvas.nodes.find((item) => item.id === nodeId)
+      if (!cur) return
+      const patch = buildNodeResizePatch(cur, rect)
+      if (!patch) return
+      controller.enqueue({ op: 'update_node', id: nodeId, ...patch }, { label: '调整节点尺寸' })
     },
     [canEditNow, controller],
   )
@@ -710,7 +715,11 @@ function CanvasWorkspace({
       patch: { title?: string; color?: GroupColor; x?: number; y?: number; width?: number; height?: number },
     ) => {
       if (!canEditNow()) return
-      controller.enqueue({ op: 'update_group', id: groupId, ...patch }, { label: '更新分组' })
+      const cur = (controller.getSnapshot().localCanvas.groups ?? []).find((item) => item.id === groupId)
+      if (!cur) return
+      const cleaned = sanitizeGroupPatch(cur, patch)
+      if (!cleaned) return
+      controller.enqueue({ op: 'update_group', id: groupId, ...cleaned }, { label: '更新分组' })
     },
     [canEditNow, controller],
   )

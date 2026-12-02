@@ -231,3 +231,30 @@ describe('CanvasSyncController 动态容量透传', () => {
     controller.dispose()
   })
 })
+
+describe('CanvasSyncController 非法几何参数防护', () => {
+  it('直接忽略 0/负数/超界尺寸的 update_node，不污染 pendingOps 也不触发提交', async () => {
+    const base = makeCanvas([makeNode('n1', '原文')], 1)
+    const submitOps = vi.fn(async (revision: number, ops: CanvasOp[]) => ({
+      ...applyOpsLocally(base, ops),
+      revision: revision + 1,
+    }))
+    const ctrl = new CanvasSyncController({ initial: base, debounceMs: 50, submitOps })
+
+    ctrl.enqueue({ op: 'update_node', id: 'n1', width: 0, height: -220 }, { label: '调整节点尺寸' })
+    ctrl.enqueue({ op: 'update_node', id: 'n1', width: 10001, height: Number.NaN }, { label: '调整节点尺寸' })
+
+    expect(ctrl.getSnapshot().pendingOps).toHaveLength(0)
+    expect(ctrl.getSnapshot().canUndo).toBe(false)
+    expect(ctrl.getSnapshot().saveStatus).toBe('idle')
+    expect(await ctrl.flush()).toBe(true)
+    expect(submitOps).not.toHaveBeenCalled()
+
+    // 混合包含非法尺寸与合法文本时，剥离非法尺寸但保留文本提交
+    ctrl.enqueue({ op: 'update_node', id: 'n1', width: -10, text: '合法正文' })
+    expect(await ctrl.flush()).toBe(true)
+    expect(submitOps).toHaveBeenCalledTimes(1)
+    expect(submitOps).toHaveBeenCalledWith(1, [{ op: 'update_node', id: 'n1', text: '合法正文' }])
+    ctrl.dispose()
+  })
+})

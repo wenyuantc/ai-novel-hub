@@ -11,11 +11,12 @@ import {
   ThunderboltOutlined,
   UploadOutlined,
 } from '@ant-design/icons'
-import { Handle, NodeResizer, Position, useConnection, type NodeProps } from '@xyflow/react'
+import { Handle, Position, useConnection, type NodeProps } from '@xyflow/react'
 import { Button, Input, Progress, Select, Tag, Tooltip } from 'antd'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { buildUrl } from '../../../api/client'
 import { usePalette } from '../../../theme/usePalette'
+import { CanvasNodeResizer } from './CanvasNodeResizer'
 import { formatTimecodeMs } from './comments'
 import { applyPendingReviewSeek, createReviewSeekState, queueReviewSeek } from './mediaReview'
 import { CanvasNodeActionContext, type BusinessFlowNode } from './nodeContext'
@@ -191,17 +192,10 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
       style={{ width: '100%' }}
     >
       {capabilities.canEdit && (
-        <NodeResizer
-          isVisible={selected}
-          minWidth={260}
-          maxWidth={480}
-          minHeight={220}
-          maxHeight={520}
-          handleClassName="drama-canvas-resize-handle"
-          lineClassName="drama-canvas-resize-line"
-          onResizeEnd={(_evt, params) => {
-            actions.onResizeNode(node.id, Math.round(params.width), Math.round(params.height))
-          }}
+        <CanvasNodeResizer
+          kind="audio"
+          isVisible={Boolean(selected)}
+          onCommit={(rect) => actions.onResizeNode(node.id, rect)}
         />
       )}
 

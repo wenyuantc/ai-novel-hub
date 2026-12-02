@@ -23,9 +23,9 @@ import {
   ZoomInOutlined,
   ZoomOutOutlined,
 } from '@ant-design/icons'
-import { Panel, useViewport } from '@xyflow/react'
+import { Panel, useStore } from '@xyflow/react'
 import { Alert, Button, Dropdown, Form, Input, Modal, Space, Tag, Tooltip, Typography, type MenuProps } from 'antd'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { buildUrl } from '../../../api/client'
 import { useModalWidth } from '../../../hooks/useIsMobile'
 import { usePalette } from '../../../theme/usePalette'
@@ -35,7 +35,23 @@ import type { CanvasCommentControls, ImageReviewTarget } from './reviewTypes'
 import type { AlignMode } from './layout'
 import type { CanvasDetail, CanvasWorkflowGraph } from './types'
 
-export function CanvasBottomControls({
+const CanvasZoomPercentButton = memo(function CanvasZoomPercentButton({
+  zoomMenu,
+}: {
+  zoomMenu: MenuProps['items']
+}) {
+  // 仅订阅取整后的缩放百分比，画布平移或细微浮点变化时不重渲染底栏
+  const zoomPercent = useStore((s) => Math.round(s.transform[2] * 100))
+  return (
+    <Dropdown menu={{ items: zoomMenu }} trigger={['click']} placement="top">
+      <Button size="small" type="text" className="drama-canvas-zoom-btn" aria-label="选择缩放比例">
+        {zoomPercent}%
+      </Button>
+    </Dropdown>
+  )
+})
+
+export const CanvasBottomControls = memo(function CanvasBottomControls({
   canEdit,
   selectionMode,
   spacePanning,
@@ -68,17 +84,17 @@ export function CanvasBottomControls({
   onToggleMinimap: () => void
   onOpenShortcuts: () => void
 }) {
-  const { zoom } = useViewport()
-  const zoomPercent = Math.round(zoom * 100)
-
-  const zoomMenu: MenuProps['items'] = [
-    { key: '0.5', label: '缩放至 50%', onClick: () => onZoomTo(0.5) },
-    { key: '0.75', label: '缩放至 75%', onClick: () => onZoomTo(0.75) },
-    { key: '1', label: '重置为 100%（0）', onClick: () => onZoomTo(1) },
-    { key: '1.5', label: '缩放至 150%', onClick: () => onZoomTo(1.5) },
-    { type: 'divider' },
-    { key: 'fit', label: '适配全部节点（F）', onClick: onFitView },
-  ]
+  const zoomMenu = useMemo<MenuProps['items']>(
+    () => [
+      { key: '0.5', label: '缩放至 50%', onClick: () => onZoomTo(0.5) },
+      { key: '0.75', label: '缩放至 75%', onClick: () => onZoomTo(0.75) },
+      { key: '1', label: '重置为 100%（0）', onClick: () => onZoomTo(1) },
+      { key: '1.5', label: '缩放至 150%', onClick: () => onZoomTo(1.5) },
+      { type: 'divider' },
+      { key: 'fit', label: '适配全部节点（F）', onClick: onFitView },
+    ],
+    [onZoomTo, onFitView],
+  )
 
   const activePan = !selectionMode || spacePanning
 
@@ -112,11 +128,7 @@ export function CanvasBottomControls({
         <Tooltip title="缩小（-）">
           <Button size="small" type="text" icon={<MinusOutlined />} aria-label="缩小画布" onClick={onZoomOut} />
         </Tooltip>
-        <Dropdown menu={{ items: zoomMenu }} trigger={['click']} placement="top">
-          <Button size="small" type="text" className="drama-canvas-zoom-btn" aria-label="选择缩放比例">
-            {zoomPercent}%
-          </Button>
-        </Dropdown>
+        <CanvasZoomPercentButton zoomMenu={zoomMenu} />
         <Tooltip title="放大（+）">
           <Button size="small" type="text" icon={<PlusOutlined />} aria-label="放大画布" onClick={onZoomIn} />
         </Tooltip>
@@ -175,7 +187,7 @@ export function CanvasBottomControls({
       </div>
     </Panel>
   )
-}
+})
 
 export function CanvasMultiSelectBar({
   selectedCount,

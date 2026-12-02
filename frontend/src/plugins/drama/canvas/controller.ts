@@ -21,6 +21,7 @@ import {
   MAX_GROUPS_PER_CANVAS,
   type CanvasLimits,
 } from './model'
+import { sanitizeCanvasOp } from './resize'
 import type { CanvasConflictState, CanvasDetail, CanvasOp, CanvasSources } from './types'
 
 export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
@@ -155,7 +156,9 @@ export class CanvasSyncController {
       mergeKey,
     }: { recordUndo?: boolean; immediate?: boolean; label?: string; mergeKey?: string } = {},
   ): void {
-    const list = (Array.isArray(ops) ? ops : [ops]).map(cloneCanvasOp)
+    const list = (Array.isArray(ops) ? ops : [ops])
+      .map((op) => sanitizeCanvasOp(cloneCanvasOp(op)))
+      .filter((op): op is CanvasOp => op !== null)
     if (list.length === 0) return
     if (this.conflict !== null) {
       // 处于冲突态时仍然允许继续编辑本地副本，不丢内容，但暂停自动提交直至用户确认冲突处理方式
@@ -238,8 +241,17 @@ export class CanvasSyncController {
     if (this.pendingOps.length === 0) return true
 
     const batch = this.pendingOps
-    this.inFlightOps = batch
+      .map((op) => sanitizeCanvasOp(op))
+      .filter((op): op is CanvasOp => op !== null)
     this.pendingOps = []
+    if (batch.length === 0) {
+      this.recomputeLocal()
+      this.saveStatus = 'idle'
+      this.error = ''
+      this.emit()
+      return true
+    }
+    this.inFlightOps = batch
     this.saveStatus = 'saving'
     this.error = ''
     this.notice = ''

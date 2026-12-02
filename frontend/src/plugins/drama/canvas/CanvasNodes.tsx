@@ -24,12 +24,13 @@ import {
   UploadOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons'
-import { Handle, NodeResizer, Position, useConnection, type NodeProps } from '@xyflow/react'
+import { Handle, Position, useConnection, type NodeProps } from '@xyflow/react'
 import { Button, Dropdown, Input, Popover, Progress, Tag, Tooltip } from 'antd'
 import { memo, useContext, useState } from 'react'
 import MediaImage from '../../../components/media/MediaImage'
 import MediaVideo from '../../../components/media/MediaVideo'
 import { usePalette } from '../../../theme/usePalette'
+import { CanvasNodeResizer } from './CanvasNodeResizer'
 import { describeLightingRig } from './lighting'
 import { canAcceptIncoming, nodeTypeLabel, outputKind, refTypeLabel, resolveCurrentSheetMeta } from './model'
 import {
@@ -415,17 +416,10 @@ export const TextCanvasNode = memo(function TextCanvasNode({ data, selected }: N
       data-testid={`canvas-node-${node.id}`}
     >
       {actions.capabilities.canEdit && (
-        <NodeResizer
+        <CanvasNodeResizer
+          kind="text"
           isVisible={Boolean(selected)}
-          minWidth={248}
-          maxWidth={640}
-          minHeight={164}
-          maxHeight={560}
-          lineClassName="drama-canvas-resizer-line"
-          handleClassName="drama-canvas-resizer-handle"
-          onResizeEnd={(_event, params) => {
-            actions.onResizeNode(node.id, Math.round(params.width), Math.round(params.height))
-          }}
+          onCommit={(rect) => actions.onResizeNode(node.id, rect)}
         />
       )}
       <NodePorts
@@ -498,17 +492,10 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
       data-testid={`canvas-node-${node.id}`}
     >
       {actions.capabilities.canEdit && (
-        <NodeResizer
+        <CanvasNodeResizer
+          kind="image"
           isVisible={Boolean(selected)}
-          minWidth={248}
-          maxWidth={640}
-          minHeight={180}
-          maxHeight={600}
-          lineClassName="drama-canvas-resizer-line"
-          handleClassName="drama-canvas-resizer-handle"
-          onResizeEnd={(_event, params) => {
-            actions.onResizeNode(node.id, Math.round(params.width), Math.round(params.height))
-          }}
+          onCommit={(rect) => actions.onResizeNode(node.id, rect)}
         />
       )}
       <NodePorts
@@ -833,17 +820,10 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
       data-testid={`canvas-node-${node.id}`}
     >
       {actions.capabilities.canEdit && (
-        <NodeResizer
+        <CanvasNodeResizer
+          kind="video"
           isVisible={Boolean(selected)}
-          minWidth={248}
-          maxWidth={640}
-          minHeight={190}
-          maxHeight={600}
-          lineClassName="drama-canvas-resizer-line"
-          handleClassName="drama-canvas-resizer-handle"
-          onResizeEnd={(_event, params) => {
-            actions.onResizeNode(node.id, Math.round(params.width), Math.round(params.height))
-          }}
+          onCommit={(rect) => actions.onResizeNode(node.id, rect)}
         />
       )}
       <NodePorts
@@ -1027,18 +1007,15 @@ export const GroupCanvasNode = memo(function GroupCanvasNode({ data, selected }:
       data-testid={`canvas-group-${group.id}`}
     >
       {canEdit && (
-        <NodeResizer
+        <CanvasNodeResizer
+          kind="group"
           isVisible={Boolean(selected)}
-          minWidth={300}
-          minHeight={200}
-          lineClassName="drama-canvas-resizer-line"
-          handleClassName="drama-canvas-resizer-handle"
-          onResizeEnd={(_event, params) => {
+          onCommit={(rect) => {
             actions.onUpdateGroup(group.id, {
-              x: Math.round(params.x),
-              y: Math.round(params.y),
-              width: Math.round(params.width),
-              height: Math.round(params.height),
+              x: rect.x,
+              y: rect.y,
+              width: rect.width,
+              height: rect.height,
             })
           }}
         />

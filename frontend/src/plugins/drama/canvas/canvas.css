@@ -404,6 +404,7 @@
 }
 
 .drama-canvas-script-shot-item {
+  flex-shrink: 0;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-control);
   background: var(--color-surface);
@@ -701,6 +702,22 @@
   gap: 6px;
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.react-flow__node[style*="height"] .drama-canvas-textarea:not(.drama-canvas-inline-prompt) {
+  max-height: none;
+}
+
+.react-flow__node[style*="height"] .drama-canvas-script-node .drama-canvas-inline-prompt {
+  flex: 0 0 auto;
+}
+
+.react-flow__node[style*="height"] .drama-canvas-script-shots {
+  flex: 1;
+  min-height: 96px;
+  max-height: none;
 }
 
 .drama-canvas-textarea {
@@ -964,6 +981,7 @@
 /* 自定义 NodeResizer */
 .drama-canvas-resizer-line {
   border-color: var(--color-primary) !important;
+  z-index: 7;
 }
 
 .drama-canvas-resizer-handle {
@@ -972,6 +990,13 @@
   border-radius: 3px !important;
   border: 1.5px solid var(--color-primary) !important;
   background: var(--color-surface-raised) !important;
+  z-index: 8;
+}
+
+.drama-canvas-resizer-handle::after {
+  content: '';
+  position: absolute;
+  inset: -6px;
 }
 
 /* 分组框节点（Group / Frame） */
@@ -1299,8 +1324,7 @@
   padding: 4px 8px;
   border-radius: 999px;
   border: 1px solid var(--color-border);
-  background: color-mix(in srgb, var(--color-surface-raised) 94%, transparent);
-  backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--color-surface-raised) 96%, transparent);
   box-shadow: 0 6px 20px color-mix(in srgb, var(--color-surface-foreground) 10%, transparent);
 }
 
@@ -1316,14 +1340,13 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 右下角磨砂悬浮导航小地图（与左下悬浮胶囊保持一致的知页 Studio 视觉语言） */
+/* 右下角悬浮导航小地图（与左下悬浮胶囊保持一致的知页 Studio 视觉语言） */
 .drama-canvas-minimap-card {
   width: fit-content;
   padding: 6px;
   border-radius: 14px;
   border: 1px solid var(--color-border);
-  background: color-mix(in srgb, var(--color-surface-raised) 92%, transparent);
-  backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--color-surface-raised) 96%, transparent);
   box-shadow:
     0 8px 24px color-mix(in srgb, var(--color-surface-foreground) 10%, transparent),
     0 1px 3px color-mix(in srgb, var(--color-surface-foreground) 5%, transparent);

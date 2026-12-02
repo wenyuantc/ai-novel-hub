@@ -14,9 +14,10 @@ import {
   StopOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons'
-import { Handle, NodeResizer, Position, useConnection, type NodeProps } from '@xyflow/react'
+import { Handle, Position, useConnection, type NodeProps } from '@xyflow/react'
 import { Button, Dropdown, Input, InputNumber, Progress, Tag, Tooltip } from 'antd'
 import { memo, useContext, useMemo, useState } from 'react'
+import { CanvasNodeResizer } from './CanvasNodeResizer'
 import { CanvasNodeActionContext, type BusinessFlowNode } from './nodeContext'
 import type { ScriptShotItem } from './types'
 import { useDramaSettings } from '../settings'
@@ -150,17 +151,10 @@ export const ScriptCanvasNode = memo(function ScriptCanvasNode({
       data-testid={`canvas-node-${node.id}`}
     >
       {capabilities.canEdit && (
-        <NodeResizer
+        <CanvasNodeResizer
+          kind="script"
           isVisible={Boolean(selected)}
-          minWidth={320}
-          maxWidth={680}
-          minHeight={240}
-          maxHeight={760}
-          lineClassName="drama-canvas-resizer-line"
-          handleClassName="drama-canvas-resizer-handle"
-          onResizeEnd={(_event, params) => {
-            actions.onResizeNode(node.id, Math.round(params.width), Math.round(params.height))
-          }}
+          onCommit={(rect) => actions.onResizeNode(node.id, rect)}
         />
       )}
 

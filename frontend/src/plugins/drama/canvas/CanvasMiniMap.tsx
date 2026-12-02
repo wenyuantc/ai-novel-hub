@@ -25,6 +25,7 @@ const MiniMapMetaContext = createContext<MiniMapContextValue | null>(null)
 
 const MINIMAP_WIDTH = 196
 const MINIMAP_HEIGHT = 114
+const MINIMAP_STYLE = { width: MINIMAP_WIDTH, height: MINIMAP_HEIGHT }
 const DRAG_CLICK_THRESHOLD = 4
 
 function topRoundedBarPath(x: number, y: number, width: number, height: number, radius: number): string {
@@ -192,7 +193,7 @@ const LEGEND_ITEMS: ReadonlyArray<{ key: 'text' | 'image' | 'ref' | 'video' | 'n
   { key: 'note', label: '便签' },
 ]
 
-export function CanvasMiniMap({
+export const CanvasMiniMap = memo(function CanvasMiniMap({
   nodes,
   groups,
   runningNodeIds,
@@ -300,7 +301,7 @@ export function CanvasMiniMap({
               zoomable
               ariaLabel="短剧画布缩略导航图"
               className="drama-canvas-minimap"
-              style={{ width: MINIMAP_WIDTH, height: MINIMAP_HEIGHT }}
+              style={MINIMAP_STYLE}
               bgColor="transparent"
               maskColor={palette.minimap.mask}
               maskStrokeColor={palette.minimap.maskStroke}
@@ -326,4 +327,4 @@ export function CanvasMiniMap({
       </div>
     </Panel>
   )
-}
+})

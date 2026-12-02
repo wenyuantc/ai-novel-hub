@@ -57,6 +57,7 @@ import {
 } from './nodeContext'
 import type { NodeTaskState } from './taskState'
 import type { CanvasCommentControls } from './reviewTypes'
+import { isValidCanvasCoord, isValidCanvasDim, overlayLiveNodes, type ResizeDraft } from './resize'
 import type { CanvasCommentThread, CanvasDetail, CanvasViewport, EdgeRole, NodeType } from './types'
 
 const CANVAS_NODE_TYPES = {
@@ -72,6 +73,11 @@ const CANVAS_NODE_TYPES = {
 const CANVAS_EDGE_TYPES = {
   drama: DramaCanvasEdge,
 }
+
+const SNAP_GRID: [number, number] = [20, 20]
+const PRO_OPTIONS = { hideAttribution: true }
+const DELETE_KEY_CODES = ['Backspace', 'Delete']
+const SELECTION_PAN_BUTTONS = [1, 2]
 
 export interface CanvasGraphHandle {
   zoomIn: () => void
@@ -193,6 +199,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const [dragPositions, setDragPositions] = useState<Record<string, { x: number; y: number }>>({})
+  const [resizeDrafts, setResizeDrafts] = useState<Record<string, ResizeDraft>>({})
   const [measuredSizes, setMeasuredSizes] = useState<Record<string, { width: number; height: number }>>({})
   const [selectedGroupIds, setSelectedGroupIds] = useState<ReadonlySet<string>>(() => new Set())
   const [selectedEdgeIds, setSelectedEdgeIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -211,6 +218,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   const selectedNodeIdsRef = useRef(selectedNodeIds)
   const selectedGroupIdsRef = useRef(selectedGroupIds)
   const dragPositionsRef = useRef(dragPositions)
+  const activeResizeIdsRef = useRef<Set<string>>(new Set())
 
   useEffect(() => { canvasRef.current = canvas }, [canvas])
   useEffect(() => { measuredSizesRef.current = measuredSizes }, [measuredSizes])
@@ -339,7 +347,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     return stats
   }, [canvas.nodes, canvas.edges])
 
-  const rfNodes = useMemo<CanvasFlowNode[]>(() => {
+  const stableNodes = useMemo<CanvasFlowNode[]>(() => {
     const groupMemberCount = new Map<string, { total: number; runnable: number }>()
     for (const g of canvas.groups ?? []) groupMemberCount.set(g.id, { total: 0, runnable: 0 })
     for (const n of canvas.nodes) {
@@ -353,14 +361,16 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     const groupNodes: CanvasFlowNode[] = (canvas.groups ?? []).map((group) => {
       const stat = groupMemberCount.get(group.id) ?? { total: 0, runnable: 0 }
       const progressText = groupRunProgress[group.id] ?? ''
+      const measured = measuredSizes[group.id]
       return {
         id: group.id,
         type: 'group',
-        position: dragPositions[group.id] ?? { x: group.x, y: group.y },
+        position: { x: group.x, y: group.y },
         width: group.width,
         height: group.height,
         initialWidth: group.width,
         initialHeight: group.height,
+        ...(measured ? { measured } : {}),
         zIndex: -1,
         selected: selectedGroupIds.has(group.id),
         draggable: canEdit,
@@ -392,11 +402,12 @@ function CanvasGraphInner(props: CanvasGraphProps) {
       return {
         id: node.id,
         type: node.type,
-        position: dragPositions[node.id] ?? { x: node.x, y: node.y },
+        position: { x: node.x, y: node.y },
         ...(node.width != null ? { width: node.width } : {}),
         ...(node.height != null ? { height: node.height } : {}),
         initialWidth: node.width ?? measured?.width ?? fallbackW,
         initialHeight: node.height ?? measured?.height ?? fallbackH,
+        ...(measured ? { measured } : {}),
         zIndex: 1,
         selected: selectedNodeIds.has(node.id),
         draggable: canEdit,
@@ -417,7 +428,6 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   }, [
     canvas.groups,
     canvas.nodes,
-    dragPositions,
     measuredSizes,
     selectedGroupIds,
     selectedNodeIds,
@@ -427,6 +437,11 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     groupRunProgress,
     portStats,
   ])
+
+  const rfNodes = useMemo<CanvasFlowNode[]>(
+    () => overlayLiveNodes(stableNodes, dragPositions, resizeDrafts),
+    [stableNodes, dragPositions, resizeDrafts],
+  )
 
   const rfEdges = useMemo<CanvasFlowEdge[]>(() => {
     const nodeById = new Map(canvas.nodes.map((n) => [n.id, n]))
@@ -476,11 +491,31 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   const onNodesChange = useCallback(
     (changes: NodeChange<CanvasFlowNode>[]) => {
       const posUpdates: Array<{ id: string; pos: { x: number; y: number } | null }> = []
+      const resizeDraftUpdates = new Map<string, ResizeDraft>()
+      const resizeEndedIds = new Set<string>()
       const dimUpdates: Array<{ id: string; width: number; height: number }> = []
       const nodeSelUpdates: Array<{ id: string; selected: boolean }> = []
       const groupSelUpdates: Array<{ id: string; selected: boolean }> = []
 
+      const resizingIdsInBatch = new Set<string>()
+      for (const change of changes) {
+        if (change.type === 'dimensions' && change.resizing === true) {
+          resizingIdsInBatch.add(change.id)
+          activeResizeIdsRef.current.add(change.id)
+        } else if (change.type === 'dimensions' && change.resizing === false) {
+          activeResizeIdsRef.current.delete(change.id)
+        }
+      }
+
       const groupsById = new Map((canvasRef.current.groups ?? []).map((g) => [g.id, g]))
+      const getResizeDraftEntry = (id: string): ResizeDraft => {
+        let entry = resizeDraftUpdates.get(id)
+        if (!entry) {
+          entry = {}
+          resizeDraftUpdates.set(id, entry)
+        }
+        return entry
+      }
 
       for (const change of changes) {
         if (change.type === 'position') {
@@ -499,11 +534,65 @@ function CanvasGraphInner(props: CanvasGraphProps) {
             }
           } else if (change.dragging === false) {
             posUpdates.push({ id: change.id, pos: null })
+          } else if (
+            change.position &&
+            (resizingIdsInBatch.has(change.id) || activeResizeIdsRef.current.has(change.id)) &&
+            isValidCanvasCoord(change.position.x) &&
+            isValidCanvasCoord(change.position.y)
+          ) {
+            // NodeResizer 拖动左上/右上/左下角时实时同步位置，不污染 dragPositions
+            const entry = getResizeDraftEntry(change.id)
+            entry.x = change.position.x
+            entry.y = change.position.y
           }
-        } else if (change.type === 'dimensions' && change.dimensions) {
-          const { width, height } = change.dimensions
-          if (width > 0 && height > 0) {
-            dimUpdates.push({ id: change.id, width: Math.round(width), height: Math.round(height) })
+        } else if (change.type === 'dimensions') {
+          if (change.resizing === true && change.dimensions) {
+            const { width, height } = change.dimensions
+            if (isValidCanvasDim(width) && isValidCanvasDim(height)) {
+              const roundedW = Math.round(width)
+              const roundedH = Math.round(height)
+              const entry = getResizeDraftEntry(change.id)
+              if (change.setAttributes === 'width') {
+                entry.width = roundedW
+              } else if (change.setAttributes === 'height') {
+                entry.height = roundedH
+              } else {
+                entry.width = roundedW
+                entry.height = roundedH
+              }
+              measuredSizesRef.current = {
+                ...measuredSizesRef.current,
+                [change.id]: { width: roundedW, height: roundedH },
+              }
+            }
+          } else if (change.resizing === false) {
+            resizeEndedIds.add(change.id)
+            if (
+              change.dimensions &&
+              isValidCanvasDim(change.dimensions.width) &&
+              isValidCanvasDim(change.dimensions.height)
+            ) {
+              dimUpdates.push({
+                id: change.id,
+                width: Math.round(change.dimensions.width),
+                height: Math.round(change.dimensions.height),
+              })
+            }
+          } else if (change.dimensions) {
+            const { width, height } = change.dimensions
+            if (isValidCanvasDim(width) && isValidCanvasDim(height)) {
+              const roundedW = Math.round(width)
+              const roundedH = Math.round(height)
+              if (activeResizeIdsRef.current.has(change.id)) {
+                // 缩放进行中由 resizeDrafts 实时提供尺寸，避免 ResizeObserver 每帧触发 stableNodes 全图重建
+                measuredSizesRef.current = {
+                  ...measuredSizesRef.current,
+                  [change.id]: { width: roundedW, height: roundedH },
+                }
+              } else {
+                dimUpdates.push({ id: change.id, width: roundedW, height: roundedH })
+              }
+            }
           }
         } else if (change.type === 'select') {
           if (groupsById.has(change.id)) {
@@ -524,6 +613,34 @@ function CanvasGraphInner(props: CanvasGraphProps) {
               mutated = true
             } else if (item.id in next) {
               delete next[item.id]
+              mutated = true
+            }
+          }
+          return mutated ? next : prev
+        })
+      }
+
+      if (resizeDraftUpdates.size > 0 || resizeEndedIds.size > 0) {
+        setResizeDrafts((prev) => {
+          const next = { ...prev }
+          let mutated = false
+          for (const [id, patch] of resizeDraftUpdates) {
+            const old = prev[id]
+            const merged: ResizeDraft = { ...old, ...patch }
+            if (
+              !old ||
+              old.x !== merged.x ||
+              old.y !== merged.y ||
+              old.width !== merged.width ||
+              old.height !== merged.height
+            ) {
+              next[id] = merged
+              mutated = true
+            }
+          }
+          for (const id of resizeEndedIds) {
+            if (id in next) {
+              delete next[id]
               mutated = true
             }
           }
@@ -940,6 +1057,54 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   )
 
   const effectiveSelectionMode = canEdit && selectionMode && !spacePanning && !placementMode
+  const connectionLineStyle = useMemo(
+    () => ({ stroke: palette.primary, strokeWidth: 2.2, strokeDasharray: '6 4' }),
+    [palette.primary],
+  )
+  const onNodeClick = useCallback(
+    (_event: ReactMouseEvent, node: CanvasFlowNode) => {
+      setMenu(null)
+      setSelectedEdgeIds(new Set())
+      if (node.type === 'group') {
+        setSelectedGroupIds(new Set([node.id]))
+        onSelectionChange(new Set(), null)
+        return
+      }
+      setSelectedGroupIds(new Set())
+      onSelectionChange(new Set([node.id]), node.id)
+    },
+    [onSelectionChange],
+  )
+  const onEdgeClick = useCallback(
+    (_event: ReactMouseEvent, edge: CanvasFlowEdge) => {
+      setMenu(null)
+      setSelectedGroupIds(new Set())
+      setSelectedEdgeIds(new Set([edge.id]))
+      onSelectionChange(new Set(), null)
+    },
+    [onSelectionChange],
+  )
+  const onPaneClick = useCallback(
+    (event: ReactMouseEvent) => {
+      setMenu(null)
+      if (placementMode) {
+        const point = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+        setCommentPoint({ x: Math.round(point.x * 100) / 100, y: Math.round(point.y * 100) / 100 })
+        return
+      }
+      setSelectedGroupIds(new Set())
+      setSelectedEdgeIds(new Set())
+      onSelectionChange(new Set(), null)
+    },
+    [placementMode, rf, onSelectionChange],
+  )
+  const handleZoomIn = useCallback(() => void rf.zoomIn({ duration: 150 }), [rf])
+  const handleZoomOut = useCallback(() => void rf.zoomOut({ duration: 150 }), [rf])
+  const handleZoomTo = useCallback((zoom: number) => void rf.zoomTo(zoom, { duration: 150 }), [rf])
+  const handleFitView = useCallback(() => void rf.fitView({ padding: 0.16, duration: 220 }), [rf])
+  const handleToggleSnap = useCallback(() => setSnapToGrid((v) => !v), [])
+  const handleToggleMinimap = useCallback(() => setMinimapVisible((v) => !v), [])
+  const handleCloseMinimap = useCallback(() => setMinimapVisible(false), [])
 
   return (
     <CanvasNodeActionContext.Provider value={actions}>
@@ -968,34 +1133,9 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           isValidConnection={isValidConnection}
           onDelete={onDelete}
           onMoveEnd={onMoveEnd}
-          onNodeClick={(_, node) => {
-            setMenu(null)
-            setSelectedEdgeIds(new Set())
-            if (node.type === 'group') {
-              setSelectedGroupIds(new Set([node.id]))
-              onSelectionChange(new Set(), null)
-              return
-            }
-            setSelectedGroupIds(new Set())
-            onSelectionChange(new Set([node.id]), node.id)
-          }}
-          onEdgeClick={(_, edge) => {
-            setMenu(null)
-            setSelectedGroupIds(new Set())
-            setSelectedEdgeIds(new Set([edge.id]))
-            onSelectionChange(new Set(), null)
-          }}
-          onPaneClick={(event) => {
-            setMenu(null)
-            if (placementMode) {
-              const point = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY })
-              setCommentPoint({ x: Math.round(point.x * 100) / 100, y: Math.round(point.y * 100) / 100 })
-              return
-            }
-            setSelectedGroupIds(new Set())
-            setSelectedEdgeIds(new Set())
-            onSelectionChange(new Set(), null)
-          }}
+          onNodeClick={onNodeClick}
+          onEdgeClick={onEdgeClick}
+          onPaneClick={onPaneClick}
           onPaneContextMenu={onPaneContextMenu}
           onNodeContextMenu={onNodeContextMenu}
           onEdgeContextMenu={onEdgeContextMenu}
@@ -1007,17 +1147,17 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           edgesReconnectable={canEdit}
           elementsSelectable
           selectionOnDrag={effectiveSelectionMode}
-          panOnDrag={effectiveSelectionMode ? [1, 2] : true}
+          panOnDrag={effectiveSelectionMode ? SELECTION_PAN_BUTTONS : true}
           zoomOnDoubleClick={!canEdit}
           snapToGrid={snapToGrid}
-          snapGrid={[20, 20]}
+          snapGrid={SNAP_GRID}
           connectionRadius={32}
           connectionLineType={ConnectionLineType.Bezier}
-          connectionLineStyle={{ stroke: palette.primary, strokeWidth: 2.2, strokeDasharray: '6 4' }}
-          deleteKeyCode={canEdit && !props.shortcutsBlocked && !placementMode ? ['Backspace', 'Delete'] : null}
+          connectionLineStyle={connectionLineStyle}
+          deleteKeyCode={canEdit && !props.shortcutsBlocked && !placementMode ? DELETE_KEY_CODES : null}
           minZoom={0.1}
           maxZoom={2.5}
-          proOptions={{ hideAttribution: true }}
+          proOptions={PRO_OPTIONS}
         >
           <Background gap={20} />
 
@@ -1029,13 +1169,13 @@ function CanvasGraphInner(props: CanvasGraphProps) {
             minimapVisible={minimapVisible}
             hasNodes={canvas.nodes.length > 0}
             onToggleSelectionMode={props.onToggleSelectionMode}
-            onZoomIn={() => void rf.zoomIn({ duration: 150 })}
-            onZoomOut={() => void rf.zoomOut({ duration: 150 })}
-            onZoomTo={(zoom) => void rf.zoomTo(zoom, { duration: 150 })}
-            onFitView={() => void rf.fitView({ padding: 0.16, duration: 220 })}
-            onToggleSnap={() => setSnapToGrid((v) => !v)}
+            onZoomIn={handleZoomIn}
+            onZoomOut={handleZoomOut}
+            onZoomTo={handleZoomTo}
+            onFitView={handleFitView}
+            onToggleSnap={handleToggleSnap}
             onAutoLayout={props.onAutoLayout}
-            onToggleMinimap={() => setMinimapVisible((v) => !v)}
+            onToggleMinimap={handleToggleMinimap}
             onOpenShortcuts={props.onOpenShortcuts}
           />
 
@@ -1075,9 +1215,9 @@ function CanvasGraphInner(props: CanvasGraphProps) {
               nodes={canvas.nodes}
               groups={canvas.groups ?? []}
               runningNodeIds={runningNodeIds}
-              onFitView={() => void rf.fitView({ padding: 0.16, duration: 220 })}
+              onFitView={handleFitView}
               onFocusItem={handleMiniMapFocus}
-              onClose={() => setMinimapVisible(false)}
+              onClose={handleCloseMinimap}
             />
           )}
         </ReactFlow>

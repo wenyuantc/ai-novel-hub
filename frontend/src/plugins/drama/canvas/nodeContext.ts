@@ -79,7 +79,7 @@ export interface CanvasNodeActions {
   onDuplicateNode: (nodeId: string) => void
   onDeleteNode: (nodeId: string) => void
   onPreviewImage: (objectId: string, title: string, nodeId?: string, resultId?: number | null) => void
-  onResizeNode: (nodeId: string, width: number, height: number) => void
+  onResizeNode: (nodeId: string, rect: { width: number; height: number; x?: number; y?: number }) => void
   onQuickAddFromPort: (nodeId: string, handleType: 'source' | 'target', clientX: number, clientY: number) => void
   canConnectFrom: (fromNodeId: string, candidateNodeId: string, fromHandleType: 'source' | 'target') => boolean
   onUpdateGroup: (

@@ -1,8 +1,9 @@
 import { CodeOutlined, EditOutlined, EyeOutlined, InfoCircleOutlined } from '@ant-design/icons'
-import { NodeResizer, type NodeProps } from '@xyflow/react'
+import type { NodeProps } from '@xyflow/react'
 import { App, Button, Input, Popover, Space, Tooltip, Typography } from 'antd'
 import { memo, useContext, useRef, useState } from 'react'
 import { usePalette } from '../../../theme/usePalette'
+import { CanvasNodeResizer } from './CanvasNodeResizer'
 import { buildNoteSettings, nodeDisplayTitle } from './model'
 import { CanvasNodeActionContext, type BusinessFlowNode } from './nodeContext'
 import NoteMarkdown from './NoteMarkdown'
@@ -205,6 +206,13 @@ export function CanvasNoteEditor({
   )
 }
 
+function areNoteNodePropsEqual(
+  prev: NodeProps<BusinessFlowNode>,
+  next: NodeProps<BusinessFlowNode>,
+): boolean {
+  return prev.selected === next.selected && prev.data.node === next.data.node
+}
+
 export const NoteCanvasNode = memo(function NoteCanvasNode({ data, selected }: NodeProps<BusinessFlowNode>) {
   const actions = useContext(CanvasNodeActionContext)
   const palette = usePalette()
@@ -217,15 +225,10 @@ export const NoteCanvasNode = memo(function NoteCanvasNode({ data, selected }: N
       style={{ background: tone.bg, color: tone.text, borderColor: tone.border, height: '100%', minHeight: 160 }}
     >
       {actions.capabilities.canEdit && (
-        <NodeResizer
+        <CanvasNodeResizer
+          kind="note"
           isVisible={Boolean(selected)}
-          minWidth={200}
-          maxWidth={800}
-          minHeight={160}
-          maxHeight={800}
-          lineClassName="drama-canvas-resizer-line"
-          handleClassName="drama-canvas-resizer-handle"
-          onResizeEnd={(_event, size) => actions.onResizeNode(node.id, Math.round(size.width), Math.round(size.height))}
+          onCommit={(rect) => actions.onResizeNode(node.id, rect)}
         />
       )}
       <CanvasNoteEditor
@@ -237,6 +240,6 @@ export const NoteCanvasNode = memo(function NoteCanvasNode({ data, selected }: N
       />
     </article>
   )
-})
+}, areNoteNodePropsEqual)
 
 export default NoteCanvasNode
