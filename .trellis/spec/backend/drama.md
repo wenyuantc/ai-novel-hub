@@ -137,12 +137,13 @@
 | 批量结构写入 | `POST /canvases/{cid}/ops`，`{revision, ops:[...]}`（12 种 op：分组增改删、节点增改删、边增改删含 `role`、`set_viewport`、`set_timeline`、`set_current_result`），单事务执行成功则 `revision + 1`；过期返回 409 `code="stale_revision"` |
 | 剧内素材源 | `GET /series/{sid}/canvas-sources` → `{looks, scenes, props, shots, episodes, chapters}` |
 | 输入预览与生成 | `GET /canvases/{cid}/nodes/{nid}/inputs?ai_config_id=...`（含角色分桶 `first_frame`/`last_frame`/`audio` 与 `is_stale` 指纹）；`POST /canvases/{cid}/nodes/{nid}/run` → 202 `TaskOut`（`kind="drama.canvas"`，图片支持 `count=1|2|4` 多候选） |
-| 视频抽帧与宫格拆图 | `POST /canvases/{cid}/nodes/{nid}/extract-frame`（首帧/尾帧/指定毫秒抽取为新图片节点）；`POST /canvases/{cid}/nodes/{nid}/slice-grid`（Pillow 自动去边切分 `2×2`/`3×3` 宫格）；`POST /canvases/{cid}/nodes/{nid}/expand-shots`（将 `script` 拆镜展开为多镜图文视频流） |
-| 图像编辑工坊 | `POST /canvases/{cid}/nodes/{nid}/edit-image` → 202 `TaskOut`（`inpaint`/`outpaint`/`upscale`/`remove_bg`/`camera_angle` 五模式，复用图片模型与 Pillow 后处理） |
+| 视频抽帧与宫格拆图 | `POST /canvases/{cid}/nodes/{nid}/extract-frame`（首帧/尾帧/指定毫秒抽取为新图片节点）；`POST /canvases/{cid}/nodes/{nid}/slice-grid`（Pillow 切分 `3×1`/`2×2`/`3×3` 宫格，支持指定 `result_id`、`panel_labels` 与 `auto_trim_border=false` 零串栏直切，单格 `< 256px` 返回 `warnings`）；`POST /canvases/{cid}/nodes/{nid}/expand-shots`（将 `script` 拆镜展开为多镜图文视频流） |
+| 角色三视图／设定表 | `POST /canvases/{cid}/nodes/{nid}/character-sheet` → 202 `CanvasCharacterSheetOut`（`{canvas, task, node, result}`，`turnaround_3view` 3×1 或 `expression_2x2` 2×2，支持 `ref_type="look"` 含默认造型图回退与普通图片节点） |
+| 图像编辑工坊 | `POST /canvases/{cid}/nodes/{nid}/edit-image` → 202 `CanvasImageEditOut`（含 `task`，`inpaint`/`outpaint`/`upscale`/`remove_bg`/`camera_angle`/`lighting` 六模式，`camera_angle` 支持可选叠加 `lighting`） |
 | 历史结果与媒体 | `GET /canvases/{cid}/nodes/{nid}/results`、`DELETE /canvas-results/{id}`、`POST /canvases/{cid}/nodes/{nid}/upload`（图片 ≤10MB、音频 ≤50MB 含 32 柱波形、视频 ≤200MB） |
 | 复制与双向存回 | `POST /canvases/{cid}/nodes/{nid}/duplicate`（独立复制媒体）；`POST /canvases/{cid}/nodes/{nid}/promote`（图片→素材、视频→分镜版本）；`POST /canvases/{cid}/nodes/{nid}/writeback-shots`（`script` 拆镜批量写回整集分镜） |
 | 时间线成片导出 | `GET/POST /canvases/{cid}/exports`（202 `kind="drama.canvas_export"`，`non_ai_admission=True`，FFmpeg `xfade` 转场 + 多轨混音导出 H.264/AAC MP4）、`DELETE /canvases/{cid}/exports/{eid}` |
-| 个人工作流模板 | `GET/POST /canvas-workflows`、`PATCH/DELETE /canvas-workflows/{wid}`（按 `owner_id == user.id` 严格隔离，4 套内置工作流） |
+| 个人工作流模板 | `GET/POST /canvas-workflows`、`PATCH/DELETE /canvas-workflows/{wid}`（按 `owner_id == user.id` 严格隔离，5 套内置工作流） |
 | 项目智能体工具 | 插件启用时经 `PluginManifest.agent_tools` 注入 7 个 `drama_canvas_*` 白名单工具（2 只读 + 5 写/运行）；即使 `auto_execute=True` 也一律走提案确认卡；工具自声明 `extra_id_keys` 由插件层严检 `ctx.project_id` 与启用态 |
 
 ### 3. 数据与执行契约
@@ -167,8 +168,8 @@
 
 ### 5. 回归入口
 
-- 后端：`test_drama_canvas_migration.py`、`test_drama_canvas_ops.py`、`test_drama_canvas_workflows.py`、`test_drama_canvas_refs.py`、`test_drama_canvas_generation.py`、`test_drama_canvas_media.py`、`test_drama_canvas_transfer.py`、`test_drama_backup_notice.py`、`test_drama_canvas_m1.py`、`test_drama_canvas_m2.py`、`test_drama_canvas_m3.py`、`test_drama_canvas_m4.py`、`test_drama_canvas_m5.py`、`test_drama_canvas_m6_agent.py`。
-- 前端：`frontend/src/plugins/drama/canvas/{model,controller,history,layout,taskState,directorRig}.test.ts`、`frontend/src/components/agent/agentUI.test.ts`、`frontend/src/plugins/drama/{drama,mediaState}.test.ts`、`frontend/src/theme/noHardcodedColors.test.ts`。
+- 后端：`test_drama_canvas_migration.py`、`test_drama_canvas_ops.py`、`test_drama_canvas_workflows.py`、`test_drama_canvas_refs.py`、`test_drama_canvas_generation.py`、`test_drama_canvas_media.py`、`test_drama_canvas_transfer.py`、`test_drama_backup_notice.py`、`test_drama_canvas_m1.py`、`test_drama_canvas_m2.py`、`test_drama_canvas_m3.py`、`test_drama_canvas_m4.py`、`test_drama_canvas_m5.py`、`test_drama_canvas_m6_agent.py`、`test_drama_canvas_photo_studio.py`。
+- 前端：`frontend/src/plugins/drama/canvas/{model,controller,history,layout,taskState,directorRig,lighting}.test.ts`、`frontend/src/components/agent/agentUI.test.ts`、`frontend/src/plugins/drama/{drama,mediaState}.test.ts`、`frontend/src/theme/noHardcodedColors.test.ts`。
 
 ## 场景：时间线字幕与视频擦除
 
@@ -271,3 +272,52 @@
 ### 7. 错误写法与正确方式
 
 错误：便签改色只发 `{color}` 丢标题、用 `NodeType` 作为结果类型、向 AI 发送便签预览、非成员管理员自动请求批注、撤权后保留旧响应或渲染原始 HTML。正确：合并便签设置、独立 `ResultKind`、成员门控与请求代次守卫，Markdown 只解析 AST 并经 React 文本／白名单链接渲染。
+
+## 场景：专业摄影控制面板（角色三视图与电影灯光控制器）
+
+### 1. 范围与触发
+
+在无限创作画布内新增一键角色三视图／多表情设定表生成与可视化电影灯光控制器，零数据库表变更、零 Alembic 迁移（保持 schema `0092` 与单书备份 v24）。复用 `drama.canvas` 任务处理器与统一图片模型接口，扩展 `ImageEditMode`（新增 `lighting`、`character_sheet`）、`CanvasNodeSettings` / `AgentNodeSettings`（新增 `lighting`、`sheet_mode` 并放宽 `grid_rows: 1..3`）、M2 宫格切图（`3×1`/`2×2`/`3×3`）及内置工作流模板。
+
+### 2. 接口与签名
+
+| 操作 | 契约 |
+| --- | --- |
+| 角色三视图／设定表 | `POST /canvases/{cid}/nodes/{nid}/character-sheet` → 202 `CanvasCharacterSheetOut`（`{canvas, task, node, result}`）。请求：`{mode: "turnaround_3view"\|"expression_2x2", source_result_id?, output_mode?, expressions?, background?, style_note?, aspect_ratio?, size?, ai_config_id?, expected_config_instance_key?}` |
+| 图像编辑／重打光 | `POST /canvases/{cid}/nodes/{nid}/edit-image` → 202 `CanvasImageEditOut`（`{canvas, task, node, result}`）。`mode="lighting"` 必填 `lighting`；`mode="camera_angle"` 可选叠加 `lighting` 组合重绘；其他模式禁止传 `lighting` |
+| 宫格切图扩展 | `POST /canvases/{cid}/nodes/{nid}/slice-grid` → `CanvasSplitGridOut`（新增 `warnings: list[str]`）。请求允许合法形状 `VALID_GRID_SHAPES={(3,1),(2,2),(3,3)}`，新增可选 `result_id`、`panel_labels`（长度须等于 `cols*rows`）、`auto_trim_border: bool = True` |
+| 节点设置与智能体 | `CanvasNodeSettings` 与 `AgentNodeSettings` 同构校验 `lighting: CanvasLightingSettings`、`sheet_mode`、`grid_rows: 1..3`；跨剧工作流与 v24 单书备份完整往返保留 |
+
+### 3. 数据、权限与执行契约
+
+- **严格布光 Schema（`canvas_schemas.py` / `canvas_lighting.py`）**：三灯位 `key` / `fill` / `rim` 各自校验 `enabled`、严格有限浮点数 `azimuth ∈ [-180, 180]`、`elevation ∈ [-30, 85]`（`Field(strict=True, allow_inf_nan=False)` 拒绝布尔与非有限数）、`intensity ∈ [0, 100]`、`kelvin ∈ [2700, 8000]`、`gel ∈ {none, warm_amber, cool_cyan, magenta_neon, emerald_tint, crimson_red}`、`softness ∈ {hard, medium, soft}`；全局字段含 `preset`（5 套电影预设：`rembrandt`/`butterfly`/`cyber_neon`/`golden_rim`/`low_key`）、`contrast_ratio`（`1:1`..`16:1`）、`ambient_level ∈ [0, 100]`、`lock_subject: bool`；至少开启一盏有效光源（`enabled=True and intensity>0`）。
+- **双模式提示词与模型能力预检**：`build_lighting_prompt(lighting, relight=True)` 用于 Relight（锁定主体身份与构图，仅重构三灯位方向、色温、色纸与光比），`relight=False` 用于普通 `image` 节点生图时在 `canvas_run.assemble_inputs` 注入摄影布光指令；`validate_image_model_capability` 在需要参考图、重打光或设定表时前置核验所选图片模型是否支持 `edit`/`reference_images` 与 `aspect_ratio`/`size`，`mode="lighting"` 未显式传 `aspect_ratio` 时从源图真实像素推断最近比例（`infer_aspect_ratio_from_size`）以防拉伸。
+- **原子受理与忙碌互斥（`canvas_handler.py` / `canvas.py`）**：`start_image_edit` 与 `start_character_sheet` 遵循无锁前置读 → `db.rollback()` 释放读事务 → 预算/模型能力预检 → `prepare_task_admission` → `create_task`；所有结构写入（`new_node` 派生新节点与 `reference` 边、`new_version` 更新节点 `settings`、递增 `canvas.revision`、创建 `pending` 结果）与来源校验（`_verify_edit_source_in_lock`）全部放在 `CanvasHandler.validate_and_claim` 同一写事务锁内，任一失败自动回滚零孤儿节点。`validate_retry` 通过内部参数 `_retry_target_node_id` 复用原派生节点且不递增 `revision`。`_active_node_task(..., include_edit_sources=True)` 覆盖编辑/设定表任务 `edit_spec.from_node_id` 与 `source_media_node_id`，运行中删除源节点、目标节点、画布或源历史结果一律 409。
+- **角色造型默认图回退与无边框切图**：`ref_type="look"` 节点先读本造型选定图，无图则自动回退至同角色默认造型的选定图；普通 `image` 节点优先读显式 `source_result_id` → 本节点当前结果 → 上游有效图片参考。`turnaround_3view`（`3×1`，推荐 `16:9`）与 `expression_2x2`（`2×2`，推荐 `1:1`）在生成结果 `params` 中记录 `sheet_mode`、`grid_cols`、`grid_rows`、`panel_labels`；前端按 `current_result.params` 动态呈现「拆3图 / 拆4图」并传 `result_id`、`auto_trim_border=false`、`trim_margin_ratio=0.0`、`spawn_videos=false` 零串栏直切；任意子图单边 `< 256px` 返回 `warnings`。
+- **双源过期追踪（`canvas_fingerprint.py`）**：普通生图纳入 `settings.lighting`；`source="edited"` 结果分别计算 `compute_edit_lighting_fingerprint` 与 `compute_character_sheet_fingerprint`，当 `source_media_object_id` 或节点已保存布光/设定表参数变化时自动标出 `is_stale=True`。
+- **前端约束与主题规范**：极坐标舞台与色温/色纸色板全部托管于 `frontend/src/theme/palette.ts`（`ChartPalette.canvasLighting` 与 `kelvinToColor`），严禁组件或 CSS 硬编码颜色（`noHardcodedColors.test.ts` 守卫）；`model.ts`/`history.ts`/`layout.ts`/`controller.ts` 6 处边界统一经 `cloneNodeSettings`/`cloneCanvasOp` 深拷贝嵌套 `lighting` 对象；写接口返回后通过 `controller.reconcileServerCanvas` 三方合并并经 `useCanvasTasks.trackSubmittedTask` 立即追踪任务；打开布光或三视图弹窗时同时在 `CanvasPage` 全局 `keydown` 与 `CanvasGraph.shortcutsBlocked` 双层屏蔽快捷键。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| 布尔角度、NaN/Inf、色温越界、全灯关闭、其他编辑模式夹带 `lighting` | 422 请求校验拒绝 |
+| 非法宫格形状（如 `1×3`、`4×1`）或 `panel_labels` 长度不等于 `cols*rows` | 422 拒绝 |
+| 所选图片模型不支持参考图编辑／当前目标画幅 | 400 可读能力错误，前端弹窗展示原因并提供一键修正比例 |
+| 角色造型及默认造型均无可用参考图，或节点无源图／非 ready 状态 | 400 明确提示，不入队不扣费 |
+| 预算不足、模型配置变更、并发抢占或受理失败 | 402/409 原子回滚，不产生孤儿节点、连线或 `revision` 递增 |
+| 编辑／三视图运行期间删除来源节点、派生节点、画布或源历史结果 | 409 拒绝 |
+| viewer 发起三视图／重打光／保存布光 | 403 拒绝 |
+| 切图子格单边 `< 256px` | 200 完成切图并在 `warnings` 返回低分辨率提示 |
+
+### 5. 正常、基本与异常示例
+
+正常：拖入无图非默认角色造型节点，点击「三视图」自动回退默认造型图产出 `3×1` 设定表，完成后一键「拆3图」零串栏拆为正面/侧面/背面 3 个独立参考节点；在首帧图片节点拖拽左冷蓝轮廓光 + 右暖橙主光发起 Relight，保持源图比例并实时展示任务进度。基本：未出图的普通图片节点在布光弹窗点击「仅保存布光到节点」，随后常规生图自动注入布光提示词并可保存为个人工作流模板或内置「角色定妆与电影布光流」复用。异常：受理阶段触发并发冲突或预算失败时画布零残留节点；Relight 源图被替换后派生节点立即标记 `is_stale`。
+
+### 6. 必需测试
+
+后端 `test_drama_canvas_photo_studio.py` 覆盖布光/三视图 Schema 严格校验、5 套预设与提示词、模型能力矩阵、双源 `is_stale` 指纹、原子受理回滚/并发/忙碌保护/重试复用、`3×1` 零串栏无边框像素切图与低分辨率告警、角色默认造型回退、Relight 像素比例继承与 `camera_angle + lighting` 组合、真实 `OpenAICompatProvider`/`GeminiProvider` 适配器参数契约、工作流模板 + 智能体 `_op_apply_workflow` + v24 单书备份往返及 viewer 403；与全量 `drama_canvas_*` 套件联跑。前端 `lighting.test.ts` 与 `noHardcodedColors.test.ts` 覆盖极坐标换算、描述词、模型能力校验、深拷贝隔离、三方合并、结果驱动切图元信息与零硬编码色。
+
+### 7. 错误写法与正确方式
+
+错误：在 `create_task` 之前就提交派生新节点并递增 `revision`（失败后留孤儿节点）、用 `auto_trim_border=True` 切 `3×1` 角色三视图导致白底被裁穿串栏、把 `relight=True` 提示词混入普通文生图、用 `ShallowCopy` 复制 `node.settings` 导致撤销栈串改 `lighting`、或在组件中手写十六进制色温颜色。正确：在 `CanvasHandler.validate_and_claim` 锁内原子建节点与结果；设定表切图固定无边框直切；区分 `relight=True/False` 提示词；全链路深拷贝 `settings` 与 `reconcileServerCanvas` 三方合并；颜色全部经 `palette.ts` 读取。
