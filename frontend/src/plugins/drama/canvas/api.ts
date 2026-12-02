@@ -1,6 +1,7 @@
 import { ApiError, api, request, type RequestOptions } from '../../../api/client'
 import type { Task } from '../../../api/types'
-import { dramaWrite } from '../write'
+import { dramaActorRequest, dramaWrite } from '../write'
+import type { CanvasModelIds, CanvasModelType } from './canvasModels'
 import type {
   CandidateCount,
   CanvasCharacterSheetOut,
@@ -65,6 +66,25 @@ export const canvasApi = {
 
   remove: (canvasId: number) =>
     dramaWrite<void>(`${BASE}/canvases/${canvasId}`, { method: 'DELETE' }),
+
+  getModels: (canvasId: number, isCurrent?: () => boolean) =>
+    dramaActorRequest<CanvasModelIds>(`${BASE}/canvases/${canvasId}/models`, {
+      method: 'GET',
+      isCurrent,
+    }),
+
+  setModel: (
+    canvasId: number,
+    type: CanvasModelType,
+    configId: number | null,
+    isCurrent?: () => boolean,
+    expectedInstance?: string,
+  ) =>
+    dramaWrite<CanvasModelIds>(`${BASE}/canvases/${canvasId}/models`, {
+      method: 'PATCH',
+      body: expectedInstance ? { [type]: configId, expected_instances: { [type]: expectedInstance } } : { [type]: configId },
+      isCurrent,
+    }),
 
   applyOps: (canvasId: number, revision: number, ops: CanvasOp[], isCurrent?: () => boolean) =>
     dramaWrite<CanvasDetail>(`${BASE}/canvases/${canvasId}/ops`, {

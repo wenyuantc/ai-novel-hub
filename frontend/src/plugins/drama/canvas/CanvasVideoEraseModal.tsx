@@ -16,6 +16,7 @@ interface Props {
   canvasId: number
   node: CanvasNode
   aiConfigs: readonly AIConfig[]
+  canvasVideoConfigId?: number | null
   canUseAI: boolean
   isCurrent: () => boolean
   onClose: () => void
@@ -51,7 +52,7 @@ function validSize(width: number, height: number): boolean {
 }
 
 /** 以真实视频帧或海报为底图，框选并提交可回退的视频字幕/水印擦除。 */
-export default function CanvasVideoEraseModal({ canvasId, node, aiConfigs, canUseAI, isCurrent, onClose, onSubmit }: Props) {
+export default function CanvasVideoEraseModal({ canvasId, node, aiConfigs, canvasVideoConfigId = null, canUseAI, isCurrent, onClose, onSubmit }: Props) {
   const { token } = theme.useToken()
   const width = useModalWidth(1080)
   const hintId = useId()
@@ -93,6 +94,7 @@ export default function CanvasVideoEraseModal({ canvasId, node, aiConfigs, canUs
   )
   const caps = capabilities.data
   const defaultConfig = configs.find((cfg) => cfg.id === node.settings.ai_config_id)
+    ?? (canvasVideoConfigId != null ? configs.find((cfg) => cfg.id === canvasVideoConfigId) : undefined)
     ?? configs.find((cfg) => cfg.is_default) ?? configs[0]
   const chosenService = serviceChoice === 'auto'
     ? defaultConfig?.id ?? (caps?.deployment_external_api ? 'deployment' : undefined)

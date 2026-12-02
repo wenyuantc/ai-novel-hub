@@ -50,6 +50,7 @@ export interface CanvasDirectorRigModalProps {
   open: boolean
   node: CanvasNode
   imageConfigs: readonly AIConfig[]
+  canvasImageConfigId?: number | null
   onClose: () => void
   onSubmit: (req: CanvasImageEditRequest) => Promise<void>
 }
@@ -58,6 +59,7 @@ export default function CanvasDirectorRigModal({
   open,
   node,
   imageConfigs,
+  canvasImageConfigId = null,
   onClose,
   onSubmit,
 }: CanvasDirectorRigModalProps) {
@@ -110,7 +112,7 @@ export default function CanvasDirectorRigModal({
     setPitch(Math.max(-45, Math.min(60, nextPitch)))
   }
 
-  const activeImageModel = resolveSelectedImageModel(selectedConfigId, imageConfigs)
+  const activeImageModel = resolveSelectedImageModel(selectedConfigId, imageConfigs, canvasImageConfigId)
   const rigCapability = checkImageModelCapability(activeImageModel, {
     hasReferences: true,
     hasMask: false,
@@ -172,6 +174,7 @@ export default function CanvasDirectorRigModal({
           value={selectedConfigId}
           onChange={setSelectedConfigId}
           imageConfigs={imageConfigs}
+          canvasImageConfigId={canvasImageConfigId}
           disabled={submitting}
         />
 

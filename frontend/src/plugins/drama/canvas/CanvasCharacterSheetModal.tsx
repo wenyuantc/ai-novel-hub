@@ -34,6 +34,7 @@ export interface CanvasCharacterSheetModalProps {
   open: boolean
   node: CanvasNode
   imageConfigs: readonly AIConfig[]
+  canvasImageConfigId?: number | null
   onClose: () => void
   onSubmit: (req: CanvasCharacterSheetRequest) => Promise<void>
 }
@@ -42,6 +43,7 @@ export default function CanvasCharacterSheetModal({
   open,
   node,
   imageConfigs,
+  canvasImageConfigId = null,
   onClose,
   onSubmit,
 }: CanvasCharacterSheetModalProps) {
@@ -60,7 +62,7 @@ export default function CanvasCharacterSheetModal({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
-  const activeImageModel = resolveSelectedImageModel(selectedConfigId, imageConfigs)
+  const activeImageModel = resolveSelectedImageModel(selectedConfigId, imageConfigs, canvasImageConfigId)
   const capability = checkImageModelCapability(activeImageModel, {
     hasReferences: true,
     hasMask: false,
@@ -130,6 +132,7 @@ export default function CanvasCharacterSheetModal({
           value={selectedConfigId}
           onChange={setSelectedConfigId}
           imageConfigs={imageConfigs}
+          canvasImageConfigId={canvasImageConfigId}
           disabled={submitting}
         />
 

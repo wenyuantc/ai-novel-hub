@@ -85,10 +85,17 @@ import CanvasCharacterSheetModal from './CanvasCharacterSheetModal'
 import CanvasDirectorRigModal from './CanvasDirectorRigModal'
 import CanvasImageStudioModal from './CanvasImageStudioModal'
 import CanvasLightingModal from './CanvasLightingModal'
+import CanvasModelBar from './CanvasModelBar'
 import CanvasWritebackModal from './CanvasWritebackModal'
+import {
+  resolveCanvasTaskModel,
+  resolveConfirmedCanvasModelId,
+  type CanvasModelType,
+} from './canvasModels'
 import { resolveImageRequestModel } from './lighting'
 import NodeDetailsPanel from './NodeDetails'
 import { canvasCapabilities } from './taskState'
+import { useCanvasModelSettings } from './useCanvasModelSettings'
 import type {
   CanvasCharacterSheetRequest,
   CanvasDetail,
@@ -162,6 +169,19 @@ function CanvasWorkspace({
     if (!access.canUseAI) return
     void loadAIConfigs().catch(() => {})
   }, [access.canUseAI, loadAIConfigs])
+
+  const showCanvasModels = capabilities.canEdit && capabilities.canUseAI
+  const canvasModels = useCanvasModelSettings(cid, showCanvasModels, canUseAINow)
+  const { reload: reloadCanvasModels, binding: canvasModelBinding } = canvasModels
+  const handleRefreshCanvasModels = useCallback(async () => {
+    try {
+      await loadAIConfigs(true)
+      reloadCanvasModels()
+      message.success('已刷新最新模型配置')
+    } catch (err) {
+      message.error(errorMessage(err))
+    }
+  }, [loadAIConfigs, reloadCanvasModels, message])
 
   const sourcesLoader = useLoader(useCallback(() => canvasApi.sources(sid), [sid]))
   const workflowsLoader = useLoader(useCallback(() => canvasApi.listWorkflows(), []))
@@ -1086,13 +1106,17 @@ function CanvasWorkspace({
         message.warning(`每个节点最多保留 ${settings.max_results_per_node} 条结果，请先删除旧结果`)
         return 'failed' as const
       }
-      const chosenId = latestNode.settings.ai_config_id ?? null
-      const expectedModelType = latestNode.type === 'script' ? 'text' : latestNode.type
-      const seen = aiConfigs.find(
-        (cfg) =>
-          (chosenId != null && cfg.id === chosenId) ||
-          (chosenId == null && cfg.model_type === expectedModelType && cfg.is_default),
+      const expectedModelType: CanvasModelType = latestNode.type === 'script' ? 'text' : latestNode.type
+      const resolved = resolveCanvasTaskModel(
+        expectedModelType,
+        latestNode.settings.ai_config_id,
+        canvasModelBinding,
+        aiConfigs,
       )
+      if (!resolved.ok) {
+        message.warning(resolved.reason)
+        return 'failed' as const
+      }
       return startNodeRun(
         nodeId,
         () =>
@@ -1100,8 +1124,8 @@ function CanvasWorkspace({
             cid,
             nodeId,
             {
-              ai_config_id: chosenId ?? undefined,
-              expected_config_instance_key: seen?.instance_key ?? undefined,
+              ai_config_id: resolved.aiConfigId,
+              expected_config_instance_key: resolved.expectedInstanceKey,
               count: latestNode.type === 'image' ? (latestNode.settings.candidate_count ?? 1) : undefined,
             },
             canEditNow,
@@ -1109,7 +1133,18 @@ function CanvasWorkspace({
         waitForCompletion,
       )
     },
-    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, aiConfigs, startNodeRun, cid, controller, message, settings],
+    [
+      canEditNow,
+      canUseAINow,
+      ensureSavedBeforeNodeAction,
+      canvasModelBinding,
+      aiConfigs,
+      startNodeRun,
+      cid,
+      controller,
+      message,
+      settings,
+    ],
   )
 
   const handleRunNode = useCallback(
@@ -1370,16 +1405,20 @@ function CanvasWorkspace({
       if (!canEditNow() || !canUseAINow()) return
       const ready = await ensureSavedBeforeNodeAction()
       if (!ready) return
+      const resolved = resolveCanvasTaskModel('image', undefined, canvasModelBinding, aiConfigs)
+      if (!resolved.ok) {
+        message.warning(resolved.reason)
+        return
+      }
       try {
-        const seenImg = aiConfigs.find((cfg) => cfg.model_type === 'image' && cfg.is_default)
         const out = await canvasApi.generateGrid(
           cid,
           nodeId,
           {
             cols,
             rows,
-            ai_config_id: seenImg?.id ?? undefined,
-            expected_config_instance_key: seenImg?.instance_key ?? undefined,
+            ...(resolved.aiConfigId === null ? { ai_config_id: null } : {}),
+            expected_config_instance_key: resolved.expectedInstanceKey,
             auto_run: true,
           },
           canEditNow,
@@ -1391,7 +1430,7 @@ function CanvasWorkspace({
         message.error(errorMessage(e))
       }
     },
-    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, aiConfigs, cid, controller, message],
+    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, canvasModelBinding, aiConfigs, cid, controller, message],
   )
 
   const handleSplitGrid = useCallback(
@@ -1799,7 +1838,22 @@ function CanvasWorkspace({
       if (!ready) return
       const baseCanvas = cloneCanvas(controller.getSnapshot().serverCanvas)
       const curNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === sourceNodeId)
-      const modelPayload = resolveImageRequestModel(req, curNode?.settings.ai_config_id, aiConfigs)
+      const hasExplicitModel = Object.prototype.hasOwnProperty.call(req, 'ai_config_id')
+      const explicitNodeModel = hasExplicitModel ? (req.ai_config_id ?? null) : (curNode?.settings.ai_config_id ?? null)
+      let canvasImageForRequest: number | null = null
+      if (explicitNodeModel === null) {
+        const resolvedCanvas = resolveCanvasTaskModel('image', null, canvasModelBinding, aiConfigs)
+        if (!resolvedCanvas.ok) {
+          throw new Error(resolvedCanvas.reason)
+        }
+        canvasImageForRequest = resolvedCanvas.aiConfigId
+      }
+      const modelPayload = resolveImageRequestModel(
+        req,
+        curNode?.settings.ai_config_id,
+        aiConfigs,
+        canvasImageForRequest,
+      )
       const payload: CanvasImageEditRequest = {
         ...req,
         ...(modelPayload.hasExplicitModel
@@ -1825,7 +1879,18 @@ function CanvasWorkspace({
       }
       message.success(req.mode === 'lighting' ? '电影重打光任务已发起，完成后将自动刷新结果' : '图像精修任务已发起，完成后将自动刷新结果')
     },
-    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, controller, aiConfigs, cid, refreshFromServer, trackSubmittedTask, message],
+    [
+      canEditNow,
+      canUseAINow,
+      ensureSavedBeforeNodeAction,
+      controller,
+      canvasModelBinding,
+      aiConfigs,
+      cid,
+      refreshFromServer,
+      trackSubmittedTask,
+      message,
+    ],
   )
 
   const handleSubmitCharacterSheet = useCallback(
@@ -1835,7 +1900,22 @@ function CanvasWorkspace({
       if (!ready) return
       const baseCanvas = cloneCanvas(controller.getSnapshot().serverCanvas)
       const curNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === sourceNodeId)
-      const modelPayload = resolveImageRequestModel(req, curNode?.settings.ai_config_id, aiConfigs)
+      const hasExplicitModel = Object.prototype.hasOwnProperty.call(req, 'ai_config_id')
+      const explicitNodeModel = hasExplicitModel ? (req.ai_config_id ?? null) : (curNode?.settings.ai_config_id ?? null)
+      let canvasImageForRequest: number | null = null
+      if (explicitNodeModel === null) {
+        const resolvedCanvas = resolveCanvasTaskModel('image', null, canvasModelBinding, aiConfigs)
+        if (!resolvedCanvas.ok) {
+          throw new Error(resolvedCanvas.reason)
+        }
+        canvasImageForRequest = resolvedCanvas.aiConfigId
+      }
+      const modelPayload = resolveImageRequestModel(
+        req,
+        curNode?.settings.ai_config_id,
+        aiConfigs,
+        canvasImageForRequest,
+      )
       const payload: CanvasCharacterSheetRequest = {
         ...req,
         ...(modelPayload.hasExplicitModel
@@ -1857,7 +1937,17 @@ function CanvasWorkspace({
           : '2×2 多表情设定表任务已发起，出图后可一键拆分为 4 张表情参考图',
       )
     },
-    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, controller, aiConfigs, cid, trackSubmittedTask, message],
+    [
+      canEditNow,
+      canUseAINow,
+      ensureSavedBeforeNodeAction,
+      controller,
+      canvasModelBinding,
+      aiConfigs,
+      cid,
+      trackSubmittedTask,
+      message,
+    ],
   )
 
   const handleSaveNodeLighting = useCallback(
@@ -2028,6 +2118,19 @@ function CanvasWorkspace({
     ? canvas.nodes.find((n) => n.id === characterSheetNodeId) ?? null
     : null
   const imageConfigs = useMemo(() => aiConfigs.filter((cfg) => cfg.model_type === 'image'), [aiConfigs])
+  const confirmedCanvasImageId = useMemo(
+    () => resolveConfirmedCanvasModelId(canvasModels.values, 'image', aiConfigs),
+    [canvasModels.values, aiConfigs],
+  )
+  const confirmedCanvasVideoId = useMemo(
+    () => resolveConfirmedCanvasModelId(canvasModels.values, 'video', aiConfigs),
+    [canvasModels.values, aiConfigs],
+  )
+  const selectedNodeCanvasModelId = useMemo(() => {
+    if (!selectedNode || selectedNode.type === 'note' || selectedNode.ref_type != null) return null
+    const modelType: CanvasModelType = selectedNode.type === 'script' ? 'text' : selectedNode.type
+    return resolveConfirmedCanvasModelId(canvasModels.values, modelType, aiConfigs)
+  }, [selectedNode, canvasModels.values, aiConfigs])
   const videoEraseNode = videoEraseNodeId ? canvas.nodes.find((node) => node.id === videoEraseNodeId) ?? null : null
   const conflict = snapshot.conflict
   const showInspector = inspectorOpen && Boolean(selectedNode)
@@ -2074,6 +2177,14 @@ function CanvasWorkspace({
             {(canvas.groups ?? []).length > 0 ? ` · ${(canvas.groups ?? []).length} 分组` : ''}
           </Typography.Text>
         </div>
+
+        {showCanvasModels && (
+          <CanvasModelBar
+            settings={canvasModels}
+            aiConfigs={aiConfigs}
+            onRefresh={handleRefreshCanvasModels}
+          />
+        )}
 
         <div className="drama-canvas-toolbar-group">
           {capabilities.canEdit && (
@@ -2384,6 +2495,7 @@ function CanvasWorkspace({
               saveStatus={snapshot.saveStatus}
               sources={sourcesLoader.data ?? null}
               aiConfigs={aiConfigs}
+              canvasModelConfigId={selectedNodeCanvasModelId}
               capabilities={capabilities}
               taskState={byNode[selectedNode.id] ?? null}
               submitting={tasks.submittingNodes.has(selectedNode.id)}
@@ -2482,6 +2594,7 @@ function CanvasWorkspace({
             saveStatus={snapshot.saveStatus}
             sources={sourcesLoader.data ?? null}
             aiConfigs={aiConfigs}
+            canvasModelConfigId={selectedNodeCanvasModelId}
             capabilities={capabilities}
             taskState={byNode[selectedNode.id] ?? null}
             submitting={tasks.submittingNodes.has(selectedNode.id)}
@@ -2579,6 +2692,7 @@ function CanvasWorkspace({
           node={imageStudioNode}
           mediaObjectId={imageStudioTarget.mediaObjectId}
           imageConfigs={imageConfigs}
+          canvasImageConfigId={confirmedCanvasImageId}
           onClose={() => setImageStudioTarget(null)}
           onSubmit={(req) => handleSubmitImageEdit(imageStudioNode.id, req)}
         />
@@ -2591,6 +2705,7 @@ function CanvasWorkspace({
           open
           node={directorRigNode}
           imageConfigs={imageConfigs}
+          canvasImageConfigId={confirmedCanvasImageId}
           onClose={() => setDirectorRigNodeId(null)}
           onSubmit={(req) => handleSubmitImageEdit(directorRigNode.id, req)}
         />
@@ -2610,6 +2725,7 @@ function CanvasWorkspace({
           canEdit={capabilities.canEdit}
           canGenerate={capabilities.canGenerate}
           imageConfigs={imageConfigs}
+          canvasImageConfigId={confirmedCanvasImageId}
           onClose={() => setLightingModalNodeId(null)}
           onSubmitRelight={(req) => handleSubmitImageEdit(lightingModalNode.id, req)}
           onSaveNodeLighting={(nextLighting, nextAiConfigId) =>
@@ -2625,6 +2741,7 @@ function CanvasWorkspace({
           open
           node={characterSheetNode}
           imageConfigs={imageConfigs}
+          canvasImageConfigId={confirmedCanvasImageId}
           onClose={() => setCharacterSheetNodeId(null)}
           onSubmit={(req) => handleSubmitCharacterSheet(characterSheetNode.id, req)}
         />
@@ -2638,6 +2755,7 @@ function CanvasWorkspace({
             canvasId={cid}
             node={videoEraseNode}
             aiConfigs={aiConfigs}
+            canvasVideoConfigId={confirmedCanvasVideoId}
             canUseAI={capabilities.canUseAI}
             isCurrent={canEditNow}
             onClose={() => setVideoEraseNodeId(null)}

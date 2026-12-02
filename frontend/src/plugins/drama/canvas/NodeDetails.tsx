@@ -172,6 +172,7 @@ export default function NodeDetailsPanel({
   saveStatus,
   sources,
   aiConfigs,
+  canvasModelConfigId = null,
   capabilities,
   taskState,
   submitting,
@@ -202,6 +203,7 @@ export default function NodeDetailsPanel({
   saveStatus: string
   sources: CanvasSources | null
   aiConfigs: readonly AIConfig[]
+  canvasModelConfigId?: number | null
   capabilities: CanvasCapabilities
   taskState: NodeTaskState | null
   submitting: boolean
@@ -252,6 +254,11 @@ export default function NodeDetailsPanel({
     () => aiConfigs.filter((cfg) => cfg.model_type === targetModelType),
     [aiConfigs, targetModelType],
   )
+  const canvasModelConfig = useMemo(
+    () => (canvasModelConfigId != null ? matchingConfigs.find((cfg) => cfg.id === canvasModelConfigId) ?? null : null),
+    [canvasModelConfigId, matchingConfigs],
+  )
+  const effectivePreviewConfigId = node.settings.ai_config_id ?? canvasModelConfig?.id
   const isMissingSavedModel =
     node.settings.ai_config_id != null &&
     !matchingConfigs.some((cfg) => cfg.id === node.settings.ai_config_id)
@@ -292,7 +299,7 @@ export default function NodeDetailsPanel({
     if (isNote || isRef || !persisted || saveStatus === 'saving') return
     let active = true
     void canvasApi
-      .previewInputs(canvasId, node.id, node.settings.ai_config_id)
+      .previewInputs(canvasId, node.id, effectivePreviewConfigId)
       .then((data) => {
         if (active) setInputs(data)
       })
@@ -302,7 +309,7 @@ export default function NodeDetailsPanel({
     return () => {
       active = false
     }
-  }, [canvasId, node.id, isNote, isRef, persisted, node.settings.ai_config_id, edgeVersion, saveStatus, node.text])
+  }, [canvasId, node.id, isNote, isRef, persisted, effectivePreviewConfigId, edgeVersion, saveStatus, node.text])
 
   const updateSetting = <K extends keyof CanvasNodeSettings>(key: K, value: CanvasNodeSettings[K]) => {
     if (!capabilities.canEdit || isRef) return
@@ -494,7 +501,11 @@ export default function NodeDetailsPanel({
                   showSearch
                   optionFilterProp="searchText"
                   loading={configsLoading}
-                  placeholder="跟随作品/账号默认模型"
+                  placeholder={
+                    canvasModelConfig
+                      ? `跟随画布模型：${canvasModelConfig.name}（${canvasModelConfig.model}）`
+                      : '跟随作品/账号默认模型'
+                  }
                   value={isMissingSavedModel ? undefined : (node.settings.ai_config_id ?? undefined)}
                   options={matchingConfigs.map((cfg) => ({
                     value: cfg.id,

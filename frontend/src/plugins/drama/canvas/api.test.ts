@@ -156,3 +156,42 @@ describe('五个审片批注API与身份守卫', () => {
     })
   })
 })
+
+describe('画布四类模型偏好API与身份守卫', () => {
+  it('读取与部分更新携带身份头和expected_instances，清空发送显式null', async () => {
+    const models = {
+      text: 1, image: null, video: 3, audio: 4,
+      instances: { text: '11111111-1111-4111-8111-111111111111', image: null, video: null, audio: null },
+    }
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json(models))
+    vi.stubGlobal('fetch', fetch)
+
+    expect(await canvasApi.getModels(9, () => true)).toEqual(models)
+    await canvasApi.setModel(9, 'audio', 4, () => true, '22222222-2222-4222-8222-222222222222')
+    await canvasApi.setModel(9, 'image', null, () => true)
+
+    expect(fetch.mock.calls.map(([url, init]) => [
+      url, init?.method, init?.body ? JSON.parse(String(init.body)) : null,
+    ])).toEqual([
+      ['/api/v1/plugins/drama/canvases/9/models', 'GET', null],
+      ['/api/v1/plugins/drama/canvases/9/models', 'PATCH', {
+        audio: 4, expected_instances: { audio: '22222222-2222-4222-8222-222222222222' },
+      }],
+      ['/api/v1/plugins/drama/canvases/9/models', 'PATCH', { image: null }],
+    ])
+    for (const [, init] of fetch.mock.calls) {
+      expect(init).toMatchObject({
+        credentials: 'include',
+        headers: { 'X-Editor-Actor-Id': String(actor.id), 'X-Editor-Actor-Created-At': actor.created_at },
+      })
+    }
+  })
+
+  it('作用域失效时阻止模型偏好读写出站', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({}))
+    vi.stubGlobal('fetch', fetch)
+    await expect(canvasApi.getModels(9, () => false)).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(canvasApi.setModel(9, 'text', 1, () => false)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+})

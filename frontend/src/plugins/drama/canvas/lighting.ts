@@ -284,36 +284,47 @@ export function checkImageModelCapability(
   return { ok: true }
 }
 
-/** 根据弹窗内手动选择的模型 ID 解析实际生效的图片模型配置（留空时回退本人默认图片模型）。 */
+/** 根据弹窗内手动选择解析实际生效的图片模型（优先级：手动选择 > 画布顶部图片模型 > 本人默认图片模型）。 */
 export function resolveSelectedImageModel(
   selectedId: number | null | undefined,
   imageConfigs: readonly AIConfig[],
+  canvasImageConfigId?: number | null,
 ): AIConfig | null {
   if (selectedId != null) {
     return imageConfigs.find((cfg) => cfg.id === selectedId) ?? null
   }
+  if (canvasImageConfigId != null) {
+    return imageConfigs.find((cfg) => cfg.id === canvasImageConfigId) ?? null
+  }
   return imageConfigs.find((cfg) => cfg.model_type === 'image' && cfg.is_default) ?? null
 }
 
-/** 构造 edit-image / character-sheet 请求的模型绑定载荷：显式传入 null 时清空节点旧绑定并走默认模型。 */
+/**
+ * 构造 edit-image / character-sheet 请求的模型绑定载荷：
+ * - 显式传入 ai_config_id=id：按该 ID 执行并绑定到节点；
+ * - 显式传入 ai_config_id=null：不固化到节点（new_version 清空旧绑定），执行回退画布图片模型或默认模型，并按实际生效模型携带 instance_key；
+ * - 省略 ai_config_id：按节点原绑定 > 画布图片模型 > 默认模型解析。
+ */
 export function resolveImageRequestModel(
   req: { ai_config_id?: number | null },
   nodeAiConfigId: number | null | undefined,
   aiConfigs: readonly AIConfig[],
+  canvasImageConfigId?: number | null,
 ): {
   hasExplicitModel: boolean
   ai_config_id?: number | null
   expected_config_instance_key?: string
 } {
   const hasExplicitModel = Object.prototype.hasOwnProperty.call(req, 'ai_config_id')
-  const chosenId = hasExplicitModel ? (req.ai_config_id ?? null) : (nodeAiConfigId ?? null)
+  const explicitId = hasExplicitModel ? (req.ai_config_id ?? null) : (nodeAiConfigId ?? null)
+  const effectiveId = explicitId ?? canvasImageConfigId ?? null
   const seen =
-    chosenId != null
-      ? aiConfigs.find((cfg) => cfg.id === chosenId)
+    effectiveId != null
+      ? aiConfigs.find((cfg) => cfg.id === effectiveId && cfg.model_type === 'image')
       : aiConfigs.find((cfg) => cfg.model_type === 'image' && cfg.is_default)
   return {
     hasExplicitModel,
-    ai_config_id: hasExplicitModel ? chosenId : (seen?.id ?? undefined),
+    ai_config_id: hasExplicitModel ? explicitId : (nodeAiConfigId ?? undefined),
     expected_config_instance_key: seen?.instance_key ?? undefined,
   }
 }

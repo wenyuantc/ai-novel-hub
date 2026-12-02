@@ -37,6 +37,7 @@ export interface CanvasImageStudioModalProps {
   node: CanvasNode
   mediaObjectId: string
   imageConfigs: readonly AIConfig[]
+  canvasImageConfigId?: number | null
   initialMode?: StudioTab
   onClose: () => void
   onSubmit: (req: CanvasImageEditRequest) => Promise<void>
@@ -47,6 +48,7 @@ export default function CanvasImageStudioModal({
   node,
   mediaObjectId,
   imageConfigs,
+  canvasImageConfigId = null,
   initialMode = 'inpaint',
   onClose,
   onSubmit,
@@ -188,7 +190,7 @@ export default function CanvasImageStudioModal({
     return out.toDataURL('image/png')
   }
 
-  const activeImageModel = resolveSelectedImageModel(selectedConfigId, imageConfigs)
+  const activeImageModel = resolveSelectedImageModel(selectedConfigId, imageConfigs, canvasImageConfigId)
   const studioCapability = checkImageModelCapability(activeImageModel, {
     hasReferences: true,
     hasMask: tab === 'inpaint' || tab === 'outpaint',
@@ -269,6 +271,7 @@ export default function CanvasImageStudioModal({
           value={selectedConfigId}
           onChange={setSelectedConfigId}
           imageConfigs={imageConfigs}
+          canvasImageConfigId={canvasImageConfigId}
           disabled={submitting}
         />
 

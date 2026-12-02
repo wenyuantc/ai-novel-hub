@@ -11,18 +11,20 @@ export interface CanvasImageModelPickerProps {
   value: number | null
   onChange: (nextId: number | null) => void
   imageConfigs: readonly AIConfig[]
+  canvasImageConfigId?: number | null
   disabled?: boolean
   label?: string
 }
 
 /**
  * 摄影与图像编辑弹窗共用的图片模型选择器：
- * 支持手动选择/切换任意已配置图片模型、清空跟随默认、一键刷新配置列表，以及新标签跳转 `/settings/ai` 新增或修改模型配置。
+ * 支持手动选择/切换任意已配置图片模型、清空跟随画布/默认模型、一键刷新配置列表，以及新标签跳转 `/settings/ai` 新增或修改模型配置。
  */
 export default function CanvasImageModelPicker({
   value,
   onChange,
   imageConfigs,
+  canvasImageConfigId = null,
   disabled = false,
   label = '图片模型：',
 }: CanvasImageModelPickerProps) {
@@ -31,14 +33,18 @@ export default function CanvasImageModelPicker({
   const loadConfigs = useAIConfigStore((s) => s.load)
   const modelSource = useAIModelSource('image')
 
+  const canvasConfig =
+    canvasImageConfigId != null ? (imageConfigs.find((cfg) => cfg.id === canvasImageConfigId) ?? null) : null
   const defaultConfig = imageConfigs.find((cfg) => cfg.is_default) ?? null
   const isMissingSelected = value != null && !imageConfigs.some((cfg) => cfg.id === value)
 
-  const placeholder = defaultConfig
-    ? `跟随默认：${defaultConfig.name}（${defaultConfig.model}）`
-    : modelSource === 'owner'
-      ? '跟随作者授权默认图片模型'
-      : '跟随默认图片模型（或手动选择）'
+  const placeholder = canvasConfig
+    ? `跟随画布模型：${canvasConfig.name}（${canvasConfig.model}）`
+    : defaultConfig
+      ? `跟随默认：${defaultConfig.name}（${defaultConfig.model}）`
+      : modelSource === 'owner'
+        ? '跟随作者授权默认图片模型'
+        : '跟随默认图片模型（或手动选择）'
 
   const handleRefresh = async () => {
     try {

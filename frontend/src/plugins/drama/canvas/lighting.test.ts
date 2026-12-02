@@ -435,5 +435,14 @@ describe('角色设定表与 3×1 切图 API 契约', () => {
       ai_config_id: 11,
       expected_config_instance_key: 'inst-gpt',
     })
+
+    // 传入画布顶部图片模型 11：弹窗留空时能力预检与 instance_key 均跟随画布顶部模型，且不把 11 写死进请求 ai_config_id
+    expect(resolveSelectedImageModel(null, configs, 11)?.id).toBe(11)
+    expect(resolveSelectedImageModel(10, configs, 11)?.id).toBe(10)
+    expect(resolveImageRequestModel({ ai_config_id: null }, 10, configs, 11)).toEqual({
+      hasExplicitModel: true,
+      ai_config_id: null,
+      expected_config_instance_key: 'inst-gpt',
+    })
   })
 })

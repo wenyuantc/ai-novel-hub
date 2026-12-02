@@ -30,6 +30,7 @@ export interface CanvasLightingModalProps {
   canEdit: boolean
   canGenerate: boolean
   imageConfigs: readonly AIConfig[]
+  canvasImageConfigId?: number | null
   onClose: () => void
   onSubmitRelight: (req: CanvasImageEditRequest) => Promise<void>
   onSaveNodeLighting?: (lighting: CanvasLightingSettings | null, aiConfigId?: number | null) => void
@@ -42,6 +43,7 @@ export default function CanvasLightingModal({
   canEdit,
   canGenerate,
   imageConfigs,
+  canvasImageConfigId = null,
   onClose,
   onSubmitRelight,
   onSaveNodeLighting,
@@ -59,7 +61,7 @@ export default function CanvasLightingModal({
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
-  const activeImageModel = resolveSelectedImageModel(selectedConfigId, imageConfigs)
+  const activeImageModel = resolveSelectedImageModel(selectedConfigId, imageConfigs, canvasImageConfigId)
   const effectiveRatio: ImageAspectRatio | null =
     aspectChoice === 'auto'
       ? (node.settings.aspect_ratio as ImageAspectRatio | undefined) ?? null
@@ -159,6 +161,7 @@ export default function CanvasLightingModal({
           value={selectedConfigId}
           onChange={setSelectedConfigId}
           imageConfigs={imageConfigs}
+          canvasImageConfigId={canvasImageConfigId}
           disabled={submitting}
         />
 
