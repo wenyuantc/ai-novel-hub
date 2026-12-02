@@ -49,6 +49,8 @@ class ToolCtx:
     # 确认路径无执行身份，不能使用作者共享向量。
     execution: "Callable[[], TaskExecutionIdentity] | None" = None
     text_binding: "ResolvedProjectModel | None" = None
+    # 确认服务在业务根锁外暂存的两阶段媒体凭据（仅供 drama_canvas_sync_assets 在业务事务内原子 CAS 提升）。
+    prepared_media: Any = None
 
     @property
     def project_id(self) -> int:

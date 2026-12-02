@@ -349,6 +349,89 @@ async def _cleanup_unlinked_objects(
         await db.commit()
 
 
+async def attach_promoted_asset_image(
+    db: AsyncSession,
+    *,
+    series_id: int,
+    target_type: str,
+    target_id: int,
+    media_object_id: str,
+    source: str,
+    prompt: str,
+    select: bool,
+) -> DramaAssetImage:
+    """在已提交/已提升为 ready 的媒体对象上创建资产图行（纯 DB、不提交事务）。"""
+    if select:
+        await db.execute(
+            update(DramaAssetImage)
+            .where(
+                DramaAssetImage.owner_type == target_type,
+                DramaAssetImage.owner_id == target_id,
+                DramaAssetImage.is_selected,
+            )
+            .values(is_selected=False)
+        )
+        await db.flush()
+    asset_source = source if source in ("generated", "uploaded") else "generated"
+    asset_image = DramaAssetImage(
+        series_id=series_id,
+        owner_type=target_type,
+        owner_id=target_id,
+        media_object_id=media_object_id,
+        source=asset_source,
+        status="ready",
+        prompt=prompt,
+        reference_image_ids=[],
+        error_message="",
+        is_selected=bool(select),
+    )
+    db.add(asset_image)
+    await db.flush()
+    return asset_image
+
+
+async def attach_promoted_shot_video(
+    db: AsyncSession,
+    *,
+    shot_id: int,
+    canvas_id: int,
+    node_id: str,
+    result_id: int,
+    media_object_id: str,
+    poster_object_id: str | None,
+    duration_ms: int,
+    prompt: str,
+    select: bool,
+) -> DramaShotVideo:
+    """在已提交/已提升为 ready 的媒体对象上创建分镜视频版本行（纯 DB、不提交事务）。"""
+    if select:
+        await db.execute(
+            update(DramaShotVideo)
+            .where(DramaShotVideo.shot_id == shot_id, DramaShotVideo.is_selected)
+            .values(is_selected=False)
+        )
+        await db.flush()
+    version = DramaShotVideo(
+        shot_id=shot_id,
+        status="ready",
+        media_object_id=media_object_id,
+        poster_object_id=poster_object_id,
+        duration_ms=duration_ms,
+        params={
+            "source": "drama_canvas",
+            "canvas_id": canvas_id,
+            "node_id": node_id,
+            "result_id": result_id,
+            "prompt": prompt,
+        },
+        error_message="",
+        is_selected=bool(select),
+    )
+    db.add(version)
+    await db.flush()
+    return version
+
+
 async def promote_result(
     db: AsyncSession, actor: int, canvas_id: int, node_id: str, body: CanvasPromoteRequest
 ) -> CanvasPromoteOut:
@@ -374,7 +457,7 @@ async def promote_result(
     owner_user_id = await db.scalar(select(Project.user_id).where(Project.id == series.project_id))
 
     if node.type == "image":
-        await _require_same_series_target(db, series.id, body.target_type, body.target_id)
+        await require_same_series_target(db, series.id, body.target_type, body.target_id)
         await images.ensure_capacity(db, body.target_id, body.target_type)
         src_obj = await videos.require_object(db, series.project_id, row.media_object_id, "image")
         copied_id: str | None = None
@@ -390,37 +473,21 @@ async def promote_result(
             copied_id = copied.id
             # copy() 内部已提交，在作品写锁下重验归属、目标与容量后再插入新资产图行
             cur_series, _, _ = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
-            await _require_same_series_target(db, cur_series.id, body.target_type, body.target_id)
+            await require_same_series_target(db, cur_series.id, body.target_type, body.target_id)
             await images.ensure_capacity(db, body.target_id, body.target_type)
             prompt = ""
             if isinstance(row.params, dict) and isinstance(row.params.get("prompt"), str):
                 prompt = row.params["prompt"]
-            if body.select:
-                await db.execute(
-                    update(DramaAssetImage)
-                    .where(
-                        DramaAssetImage.owner_type == body.target_type,
-                        DramaAssetImage.owner_id == body.target_id,
-                        DramaAssetImage.is_selected,
-                    )
-                    .values(is_selected=False)
-                )
-                await db.flush()
-            asset_source = row.source if row.source in ("generated", "uploaded") else "generated"
-            asset_image = DramaAssetImage(
+            asset_image = await attach_promoted_asset_image(
+                db,
                 series_id=cur_series.id,
-                owner_type=body.target_type,
-                owner_id=body.target_id,
+                target_type=body.target_type,
+                target_id=body.target_id,
                 media_object_id=copied.id,
-                source=asset_source,
-                status="ready",
+                source=row.source,
                 prompt=prompt,
-                reference_image_ids=[],
-                error_message="",
-                is_selected=bool(body.select),
+                select=bool(body.select),
             )
-            db.add(asset_image)
-            await db.flush()
             out = CanvasPromoteOut(
                 target_type=body.target_type,
                 target_id=body.target_id,
@@ -437,7 +504,7 @@ async def promote_result(
             raise
 
     # 视频结果存回分镜的新版本（不自动选定！）
-    await _require_same_series_target(db, series.id, "shot", body.target_id)
+    await require_same_series_target(db, series.id, "shot", body.target_id)
     await videos.require_capacity(db, body.target_id)
     if not row.duration_ms or row.duration_ms <= 0:
         raise BadRequestError("视频结果缺少有效时长，无法存回分镜")
@@ -472,33 +539,20 @@ async def promote_result(
             copied_ids.append(copied_poster_id)
 
         cur_series, _, _ = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
-        await _require_same_series_target(db, cur_series.id, "shot", body.target_id)
+        await require_same_series_target(db, cur_series.id, "shot", body.target_id)
         await videos.require_capacity(db, body.target_id)
-        if body.select:
-            await db.execute(
-                update(DramaShotVideo)
-                .where(DramaShotVideo.shot_id == body.target_id, DramaShotVideo.is_selected)
-                .values(is_selected=False)
-            )
-            await db.flush()
-        version = DramaShotVideo(
+        version = await attach_promoted_shot_video(
+            db,
             shot_id=body.target_id,
-            status="ready",
+            canvas_id=canvas_id,
+            node_id=node_id,
+            result_id=row.id,
             media_object_id=copied_video.id,
             poster_object_id=copied_poster_id,
             duration_ms=row.duration_ms,
-            params={
-                "source": "drama_canvas",
-                "canvas_id": canvas_id,
-                "node_id": node_id,
-                "result_id": row.id,
-                "prompt": row.params.get("prompt", "") if isinstance(row.params, dict) else "",
-            },
-            error_message="",
-            is_selected=bool(body.select),
+            prompt=row.params.get("prompt", "") if isinstance(row.params, dict) else "",
+            select=bool(body.select),
         )
-        db.add(version)
-        await db.flush()
         out = CanvasPromoteOut(
             target_type="shot",
             target_id=body.target_id,
@@ -516,7 +570,7 @@ async def promote_result(
         raise
 
 
-async def _require_same_series_target(db: AsyncSession, series_id: int, target_type: str, target_id: int) -> None:
+async def require_same_series_target(db: AsyncSession, series_id: int, target_type: str, target_id: int) -> None:
     if target_type == "look":
         found = await db.scalar(
             select(DramaLook.id)

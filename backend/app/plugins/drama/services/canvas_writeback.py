@@ -3,7 +3,7 @@
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import BadRequestError, ConflictError, NotFoundError
+from app.core.errors import BadRequestError, NotFoundError
 from app.plugins.drama.canvas_schemas import (
     CanvasPromoteOut,
     CanvasPromoteRequest,
@@ -12,9 +12,8 @@ from app.plugins.drama.canvas_schemas import (
 )
 from app.plugins.drama.models import DramaEpisode, DramaShot
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import canvas_media, canvas_storyboard
+from app.plugins.drama.services import canvas_media, canvas_storyboard, media_lifecycle
 from app.plugins.drama.settings import get_drama_settings
-from app.plugins.drama.video_models import DramaShotVideo
 
 
 async def writeback_asset(
@@ -75,16 +74,8 @@ async def writeback_episode_shots(
     if body.mode == "replace":
         if existing_shots:
             shot_ids = [s.id for s in existing_shots]
-            active_vid = await db.scalar(
-                select(DramaShotVideo.id)
-                .where(
-                    DramaShotVideo.shot_id.in_(shot_ids),
-                    DramaShotVideo.status.in_(("pending", "generating")),
-                )
-                .limit(1)
-            )
-            if active_vid is not None:
-                raise ConflictError("目标剧集存在正在生成的分镜视频，请先取消后再覆盖分镜")
+            await media_lifecycle.require_idle(db, series.project_id, episode_ids=[episode.id], shot_ids=shot_ids)
+            await media_lifecycle.discard_shots(db, series.project_id, shot_ids)
             await db.execute(delete(DramaShot).where(DramaShot.episode_id == episode.id))
             await db.flush()
         next_pos = 1

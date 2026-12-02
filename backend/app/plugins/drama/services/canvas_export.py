@@ -216,21 +216,21 @@ async def render(
         clip_specs = [
             ffmpeg.TimelineClipSpec(
                 path=path,
-                trim_start_ms=int(raw.get("trim_start_ms") or 0),
+                trim_start_ms=int(raw["trim_start_ms"]) if raw.get("trim_start_ms") is not None else 0,
                 trim_end_ms=raw.get("trim_end_ms"),
                 mute=bool(raw.get("mute")),
                 transition=str(raw.get("transition") or "cut"),
-                transition_ms=int(raw.get("transition_ms") or 400),
+                transition_ms=int(raw["transition_ms"]) if raw.get("transition_ms") is not None else 400,
             )
             for path, raw in zip(video_paths, raw_clips, strict=True)
         ]
         audio_specs = [
             ffmpeg.TimelineAudioSpec(
                 path=path,
-                offset_ms=int(raw.get("offset_ms") or 0),
-                volume=float(raw.get("volume") if raw.get("volume") is not None else 1.0),
-                fade_in_ms=int(raw.get("fade_in_ms") or 0),
-                fade_out_ms=int(raw.get("fade_out_ms") or 0),
+                offset_ms=int(raw["offset_ms"]) if raw.get("offset_ms") is not None else 0,
+                volume=float(raw["volume"]) if raw.get("volume") is not None else 1.0,
+                fade_in_ms=int(raw["fade_in_ms"]) if raw.get("fade_in_ms") is not None else 0,
+                fade_out_ms=int(raw["fade_out_ms"]) if raw.get("fade_out_ms") is not None else 0,
                 loop=bool(raw.get("loop")),
             )
             for path, raw in zip(audio_paths, raw_audios, strict=True)

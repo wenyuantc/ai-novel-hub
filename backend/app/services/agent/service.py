@@ -1,6 +1,7 @@
 """会话与审核入口：业务效果和提案状态始终在同一事务中持久化。"""
 
 import asyncio
+import copy
 import hashlib
 import hmac
 import json
@@ -8,7 +9,7 @@ import logging
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import String, cast, exists, func, or_, select, update
@@ -928,6 +929,7 @@ async def execute_change(
     db: AsyncSession, task_context: TaskContext, change: AgentChange, *, user_id: int, compare_preview: bool = True,
     scope: "AiScope | None" = None, audit_coordinator: transactions.AgentAuditCoordinator,
     task_admission: "tasks_tool.PreparedTaskAdmission | None" = None,
+    prepared_media: Any = None,
 ) -> AgentChange:
     """调用方负责会话互斥与提交；savepoint 保证返回 error 的工具也不会留下部分修改。
 
@@ -968,11 +970,16 @@ async def execute_change(
     tool = await get_tool_for_db(db, change.tool_name)
     if tool is None:
         raise BadRequestError("工具不存在")
-    if tool.name == "start_task":
+    if tool.name in ("start_task", "drama_canvas_export"):
         await require_task_admission_open(db)
+    effective_prepared_media = (
+        prepared_media
+        if prepared_media is not None and getattr(prepared_media, "change_key", None) == change.change_key
+        else None
+    )
     ctx = ToolCtx(
         db, project, user_id, task_context, scope, visibility_locked=True, audit_coordinator=audit_coordinator,
-        grant=grant,
+        grant=grant, prepared_media=effective_prepared_media,
     )
     fresh = await tool.preview(ctx, change.arguments)
     if "error" in fresh:
@@ -1458,6 +1465,17 @@ async def decide_change(
     cid, turn_id, turn_key = initial.conversation_id, initial.turn_task_id, initial.turn_task_key
     conversation_key = await _conversation_key(db, user_id, project_id, cid)
     initial_snapshot = tasks_tool.ChangeSnapshot.of(initial)
+    should_stage_sync = (
+        confirm
+        and initial.tool_name == "drama_canvas_sync_assets"
+        and initial.status == "proposed"
+        and isinstance(initial.arguments, dict)
+    )
+    sync_change_key = initial.change_key
+    sync_arguments = copy.deepcopy(initial.arguments) if should_stage_sync else None
+    if should_stage_sync:
+        # 锁外预核对视图版本与参数可见性，避免过期/非法确认浪费媒体暂存 I/O（锁内仍完整重验）。
+        await _require_change_action(db, user_id, project_id, initial, expected, require_visible_arguments=True)
     await db.rollback()  # 在等待会话占用前释放只读事务和旧快照。
     task_admission = None
     if confirm:
@@ -1471,11 +1489,24 @@ async def decide_change(
     async with conversation_operations.hold(
         db, engine.request_worker, cid, user_id, project_id, conversation_key=conversation_key,
     ):
+        prepared_media = None
         try:
+            if should_stage_sync and sync_arguments is not None:
+                # 仅持会话串行占位、完全在业务根锁外完成两阶段媒体暂存拷贝，失败自动回收 pending 行。
+                from app.plugins.drama import agent_tools as drama_agent_tools
+
+                prepared_media = await drama_agent_tools.prepare_sync_assets_media(
+                    engine.ctx.sessionmaker,
+                    change_key=sync_change_key,
+                    project_id=project_id,
+                    user_id=user_id,
+                    raw_arguments=sync_arguments,
+                )
             async with transactions.audit_scope(db, engine.ctx.sessionmaker) as coordinator:
                 return await _decide_change(
                     db, engine, user_id, project_id, change_id, expected, cid=cid, turn_id=turn_id, turn_key=turn_key,
                     confirm=confirm, resume=resume, coordinator=coordinator, task_admission=task_admission,
+                    prepared_media=prepared_media,
                 )
         except BaseException:
             # 审计与业务事务已核实后再确认外部调用退出，最后释放持久会话占用。
@@ -1484,6 +1515,18 @@ async def decide_change(
                 await drain(activity.confirm_exit(engine.request_worker.lease))
             raise
         finally:
+            if prepared_media is not None and prepared_media.all_root_ids:
+                # 仅清理仍为 pending 的未提交暂存媒体；若根事务已提交为 ready（含提交结果未知），绝不误删。
+                from app.media import service as media_service
+
+                await drain(
+                    media_service.discard_staged(
+                        engine.ctx.sessionmaker,
+                        prepared_media.all_root_ids,
+                        owner_id=prepared_media.owner_id,
+                        project_id=prepared_media.project_id,
+                    )
+                )
             db.info.pop("external_call_in_progress", None)
 
 
@@ -1491,6 +1534,7 @@ async def _decide_change(
     db: AsyncSession, engine: "TaskEngine", user_id: int, project_id: int, change_id: int, expected: ChangeAction, *,
     cid: int, turn_id: int | None, turn_key: str | None, confirm: bool, resume: bool,
     coordinator: transactions.AgentAuditCoordinator, task_admission: "tasks_tool.PreparedTaskAdmission | None",
+    prepared_media: Any = None,
 ) -> ChangeOut:
     entry, change = await _change_entry(db, user_id, project_id, change_id, lock=True)
     if change.conversation_id != cid or change.turn_task_id != turn_id or change.turn_task_key != turn_key:
@@ -1530,7 +1574,7 @@ async def _decide_change(
         if confirm:
             await execute_change(
                 db, engine.ctx, change, user_id=user_id, audit_coordinator=coordinator,
-                task_admission=task_admission,
+                task_admission=task_admission, prepared_media=prepared_media,
             )
         else:
             change.status, change.result = "rejected", {"message": "用户拒绝了该修改"}
@@ -1538,7 +1582,14 @@ async def _decide_change(
         await db.flush()
         await db.refresh(change)
         original_result = ChangeOut.model_validate(change).model_dump(mode="json")
-        admitted = confirm and change.tool_name == "start_task" and change.status == "executed"
+        admitted = confirm and change.status == "executed" and (
+            change.tool_name == "start_task"
+            or (
+                change.kind == "task"
+                and isinstance(change.result, dict)
+                and type(change.result.get("task_id")) is int
+            )
+        )
         await coordinator.commit(db, engine.ctx.sessionmaker)
         if admitted:
             engine.notify_queue_changed()
@@ -1714,6 +1765,10 @@ async def _undo_changes(
         raise BadRequestError("外部操作无法撤销")
     if any(row.kind == "task" for row in rows):
         raise ConflictError("已启动的任务不能撤销，请在任务面板取消")
+    if any(row.tool_name.startswith("drama_canvas_") for row in rows):
+        raise BadRequestError(
+            "短剧画布编排与资产存回操作暂不支持智能体一键撤销，请在画布使用 Ctrl+Z 或在短剧工作台手动调整"
+        )
     memory_changed = False
     attempted_effects = []
     factory = engine.ctx.sessionmaker if engine is not None else visibility_sessionmaker(db)
@@ -1830,17 +1885,32 @@ async def undo_turn(
                     AgentChange.turn_task_id == task_id,
                     AgentChange.status == "executed",
                     AgentChange.kind.not_in(("task", "external")),
+                    ~AgentChange.tool_name.startswith("drama_canvas_"),
                 )
                 .order_by(AgentChange.seq.desc(), AgentChange.id.desc())
             )
         )
         await _require_turn_actions(db, user_id, project_id, rows, expected)
-        skipped = await db.scalar(
-            select(func.count(AgentChange.id)).where(
-                AgentChange.turn_task_id == task_id,
-                AgentChange.status == "executed",
-                AgentChange.kind == "external",
+        skipped_external = int(
+            await db.scalar(
+                select(func.count(AgentChange.id)).where(
+                    AgentChange.turn_task_id == task_id,
+                    AgentChange.status == "executed",
+                    AgentChange.kind == "external",
+                )
             )
+            or 0
+        )
+        skipped_canvas = int(
+            await db.scalar(
+                select(func.count(AgentChange.id)).where(
+                    AgentChange.turn_task_id == task_id,
+                    AgentChange.status == "executed",
+                    AgentChange.kind.not_in(("task", "external")),
+                    AgentChange.tool_name.startswith("drama_canvas_"),
+                )
+            )
+            or 0
         )
         changes = await _undo_changes(
             db, user_id, project_id, rows, engine, turn_grant=agent_access.task_grant(task),
@@ -1861,7 +1931,13 @@ async def undo_turn(
         final = _public_change_models(projected["changes"], proofs, db)
         if [item.model_dump(mode="json") for item in final] != [item.model_dump(mode="json") for item in changes]:
             raise NotFoundError("修改提案不存在")
+        skip_parts: list[str] = []
+        if skipped_external:
+            skip_parts.append(f"{skipped_external} 项外部操作")
+        if skipped_canvas:
+            skip_parts.append(f"{skipped_canvas} 项短剧画布操作")
+        notice = f"已跳过 {'、'.join(skip_parts)}（无法撤销）" if skip_parts else None
         return TurnChangesOut(
             changes=final, task=projected["task"],
-            notice=f"已跳过 {skipped} 项外部操作（无法撤销）" if skipped else None,
+            notice=notice,
         )

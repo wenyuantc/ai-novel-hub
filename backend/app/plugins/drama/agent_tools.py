@@ -7,26 +7,39 @@
 - 参数字段避开 references.py 的全局保留 ID 名（如 target_id / parent_id / type_id）。
 """
 
+import hashlib
+import json
+import math
 from collections import defaultdict, deque
+from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import BadRequestError, NotFoundError
+from app.core.errors import AppError, BadRequestError, ConflictError, NotFoundError
+from app.media import service as media_service
+from app.models import Project, Task
+from app.models.entities import OPEN_TASK_STATUSES
 from app.plugins import state as plugin_state
+from app.plugins.drama.canvas_export_handler import CanvasExportHandler
 from app.plugins.drama.canvas_models import (
     DramaCanvas,
     DramaCanvasEdge,
     DramaCanvasGroup,
     DramaCanvasNode,
+    DramaCanvasResult,
     DramaCanvasWorkflow,
 )
 from app.plugins.drama.canvas_schemas import (
     CANVAS_TEXT_MAX,
+    CanvasExportTaskRequest,
     CanvasLightingSettings,
     CanvasOpsRequest,
+    CanvasTimelineIn,
+    CanvasWritebackEpisodeShotsRequest,
     CharacterSheetMode,
     EdgeRole,
     GroupColor,
@@ -34,16 +47,43 @@ from app.plugins.drama.canvas_schemas import (
     NodeType,
     NoteColor,
     RefType,
+    TimelineAudioTrackIn,
+    TimelineClipIn,
+    TimelineSubtitleIn,
     UUIDStr,
+    VideoAspectRatio,
     VideoResolution,
     validate_node_settings,
 )
-from app.plugins.drama.models import DramaSeries
+from app.plugins.drama.models import (
+    DramaAssetImage,
+    DramaCharacter,
+    DramaEpisode,
+    DramaLook,
+    DramaProp,
+    DramaScene,
+    DramaSeries,
+    DramaShot,
+)
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import canvas_refs
+from app.plugins.drama.services import (
+    canvas_export,
+    canvas_media,
+    canvas_refs,
+    canvas_storyboard,
+    canvas_timeline,
+    canvas_writeback,
+    media_lifecycle,
+    videos,
+)
 from app.plugins.drama.settings import DRAMA_HARD_LIMITS, get_drama_settings
-from app.services import project_access
+from app.plugins.drama.video_models import DramaShotVideo
+from app.services import project_access, task_service
+from app.services.agent.external_activity import drain
 from app.services.agent.tools.base import EmptyArgs, Tool, ToolCtx
+from app.services.agent.tools.tasks import DeferredEngine
+from app.services.collaboration_task_access import task_grant_identity
+from app.services.task_engine.drain import require_task_admission_open
 
 _BUILTIN_WORKFLOWS: dict[str, dict[str, Any]] = {
     "text_to_video": {
@@ -280,63 +320,407 @@ async def _op_list_canvases(ctx: ToolCtx, args: CanvasListArgs) -> dict[str, Any
 
 # ---------------- 2. drama_canvas_get (read) ----------------
 
+_GET_CANVAS_CHAR_BUDGET = 7200
+
 
 class CanvasGetArgs(EmptyArgs):
     canvas_id: int = Field(gt=0, description="画布 ID（可从当前页面上下文或 drama_canvas_list 获取）")
+    view: Literal["summary", "nodes", "sources", "timeline"] = Field(
+        default="summary",
+        description=(
+            "视图模式：summary（默认全览摘要，含预算控制与时间线/来源摘要）| "
+            "nodes（按页读取完整节点详情）| sources（按页读取同剧造型/场景/道具/分镜/剧集）| "
+            "timeline（读取完整时间线三轨与预计时长）"
+        ),
+    )
+    page: int = Field(default=1, ge=1, le=200, description="分视图页码（从 1 开始）")
+    page_size: int = Field(default=30, ge=1, le=50, description="分视图每页条数（1–50）")
+
+
+def _node_duration_ms(n: Any) -> int | None:
+    if n.ref_type == "shot":
+        if n.reference and not n.reference.deleted and n.reference.duration_ms and n.reference.duration_ms > 0:
+            return int(n.reference.duration_ms)
+        return None
+    if n.current_result and n.current_result.status == "ready" and n.current_result.duration_ms:
+        return int(n.current_result.duration_ms)
+    return None
+
+
+def _node_script_shot_count(n: Any) -> int | None:
+    if n.type != "script":
+        return None
+    if n.current_result and n.current_result.status == "ready" and isinstance(n.current_result.params, dict):
+        shots = n.current_result.params.get("shots")
+        if isinstance(shots, list):
+            return len(shots)
+    return 0
+
+
+def _format_canvas_node(n: Any, *, text_limit: int, compact: bool, omit_settings: bool = False) -> dict[str, Any]:
+    # 便签严格走字段白名单，绝不向模型暴露正文与标题
+    is_note = n.type == "note"
+    text_val = "" if is_note else (n.text[:text_limit] if text_limit > 0 else "")
+    settings_val = {"color": n.settings.get("color", "amber")} if is_note else n.settings
+    duration_ms = _node_duration_ms(n)
+    script_shot_count = _node_script_shot_count(n)
+    item: dict[str, Any] = {
+        "id": n.id,
+        "type": n.type,
+        "status": n.current_result.status if n.current_result else (
+            n.latest_result.status if n.latest_result else "empty"
+        ),
+        "has_media": bool(
+            (n.current_result and n.current_result.media_object_id)
+            or (n.reference and not n.reference.deleted and n.reference.media_object_id)
+        ),
+        "x": n.x,
+        "y": n.y,
+    }
+    if not compact or n.group_id is not None:
+        item["group_id"] = n.group_id
+    if not compact or n.ref_type is not None:
+        item["ref_type"] = n.ref_type
+        item["ref_id"] = n.ref_id
+        item["ref_title"] = n.reference.title if n.reference else None
+    item["text"] = text_val
+    if not omit_settings and (not compact or bool(settings_val)):
+        item["settings"] = settings_val
+    if not compact or n.is_stale:
+        item["is_stale"] = n.is_stale
+    if duration_ms is not None or n.type in ("video", "audio") or not compact:
+        item["duration_ms"] = duration_ms
+    if script_shot_count is not None or not compact:
+        item["script_shot_count"] = script_shot_count
+    return item
+
+
+def _format_sources_slice(sources: Any, *, start: int, limit: int) -> dict[str, Any]:
+    end = start + limit
+    return {
+        "looks": [{"id": x.id, "title": f"{x.character_name} · {x.name}"} for x in sources.looks[start:end]],
+        "scenes": [{"id": x.id, "title": f"{x.location} ({x.time_of_day})"} for x in sources.scenes[start:end]],
+        "props": [{"id": x.id, "title": x.name} for x in sources.props[start:end]],
+        "episodes": [
+            {"id": x.id, "number": x.number, "title": x.title, "shot_count": x.shot_count}
+            for x in sources.episodes[start:end]
+        ],
+        "shots": [
+            {
+                "id": x.id,
+                "episode_id": x.episode_id,
+                "episode_number": x.episode_number,
+                "position": x.position,
+                "title": x.title,
+            }
+            for x in sources.shots[start:end]
+        ],
+        "totals": {
+            "looks": len(sources.looks),
+            "scenes": len(sources.scenes),
+            "props": len(sources.props),
+            "episodes": len(sources.episodes),
+            "shots": len(sources.shots),
+        },
+    }
+
+
+def _format_timeline_summary(
+    tl: canvas_timeline.ExistingTimelineSummary,
+    *,
+    clip_cap: int = 20,
+    audio_cap: int = 15,
+    sub_cap: int = 8,
+) -> dict[str, Any]:
+    return {
+        "clip_count": tl.clip_count,
+        "audio_track_count": tl.audio_track_count,
+        "subtitle_count": tl.subtitle_count,
+        "estimated_duration_ms": tl.estimated_duration_ms,
+        "invalid_clip_count": tl.invalid_clip_count,
+        "invalid_audio_count": tl.invalid_audio_count,
+        "clips": [
+            {
+                "id": c.get("id"),
+                "node_id": c.get("node_id"),
+                "trim_start_ms": c.get("trim_start_ms", 0),
+                "trim_end_ms": c.get("trim_end_ms"),
+                "mute": bool(c.get("mute")),
+                "transition": c.get("transition", "cut"),
+                "transition_ms": c.get("transition_ms", 400),
+            }
+            for c in tl.clips[:clip_cap]
+        ],
+        "audio_tracks": [
+            {
+                "id": a.get("id"),
+                "node_id": a.get("node_id"),
+                "track_type": a.get("track_type", "voiceover"),
+                "offset_ms": a.get("offset_ms", 0),
+                "volume": a.get("volume", 1.0),
+                "loop": bool(a.get("loop")),
+            }
+            for a in tl.audio_tracks[:audio_cap]
+        ],
+        "subtitles_preview": [
+            {
+                "id": s.get("id"),
+                "start_ms": s.get("start_ms"),
+                "end_ms": s.get("end_ms"),
+                "speaker": s.get("speaker", ""),
+                "text": str(s.get("text") or "")[:60],
+            }
+            for s in tl.subtitles[:sub_cap]
+        ],
+    }
+
+
+def _json_len(payload: dict[str, Any]) -> int:
+    return len(json.dumps(payload, ensure_ascii=False))
 
 
 async def _op_get_canvas(ctx: ToolCtx, args: CanvasGetArgs) -> dict[str, Any]:
     series, canvas = await _require_project_canvas(ctx, args.canvas_id)
     detail = await canvas_svc.build_canvas_detail(ctx.db, series, canvas)
-    sources = await canvas_refs.list_series_sources(ctx.db, series)
-    return {
-        "canvas_id": detail.id,
-        "series_id": detail.series_id,
-        "name": detail.name,
-        "revision": detail.revision,
-        "groups": [
-            {"id": g.id, "title": g.title, "color": g.color, "x": g.x, "y": g.y}
-            for g in detail.groups
-        ],
-        "nodes": [
-            {
-                "id": n.id,
-                "type": n.type,
-                "group_id": n.group_id,
-                "ref_type": n.ref_type,
-                "ref_id": n.ref_id,
-                "ref_title": n.reference.title if n.reference else None,
-                "text": "" if n.type == "note" else n.text[:400],
-                "settings": {"color": n.settings.get("color", "amber")} if n.type == "note" else n.settings,
-                "status": n.current_result.status if n.current_result else (
-                    n.latest_result.status if n.latest_result else "empty"
-                ),
-                "has_media": bool(
-                    (n.current_result and n.current_result.media_object_id)
-                    or (n.reference and not n.reference.deleted and n.reference.media_object_id)
-                ),
-                "is_stale": n.is_stale,
-                "x": n.x,
-                "y": n.y,
-            }
-            for n in detail.nodes
-        ],
-        "edges": [
+    offset = (args.page - 1) * args.page_size
+
+    if args.view == "nodes":
+        total_nodes = len(detail.nodes)
+        page_nodes = detail.nodes[offset : offset + args.page_size]
+        page_ids = {n.id for n in page_nodes}
+        page_edges = [
             {"from_node_id": e.source_id, "to_node_id": e.target_id, "role": e.role}
             for e in detail.edges
-        ],
-        "timeline_clip_count": len((detail.timeline or {}).get("clips") or []),
-        "available_sources": {
-            "looks": [{"id": x.id, "title": f"{x.character_name} · {x.name}"} for x in sources.looks[:20]],
-            "scenes": [{"id": x.id, "title": f"{x.location} ({x.time_of_day})"} for x in sources.scenes[:20]],
-            "props": [{"id": x.id, "title": x.name} for x in sources.props[:20]],
-            "episodes": [{"id": x.id, "number": x.number, "title": x.title} for x in sources.episodes[:20]],
-        },
-        "builtin_workflows": [
-            {"preset_id": pid, "title": meta["title"], "node_count": len(meta["nodes"])}
-            for pid, meta in _BUILTIN_WORKFLOWS.items()
-        ],
-    }
+            if e.source_id in page_ids or e.target_id in page_ids
+        ]
+        total_pages = max(1, math.ceil(total_nodes / args.page_size))
+
+        def _build_nodes_payload(
+            *,
+            text_limit: int,
+            compact: bool,
+            omit_settings: bool,
+            node_count: int,
+            edge_count: int,
+        ) -> dict[str, Any]:
+            result: dict[str, Any] = {
+                "view": "nodes",
+                "canvas_id": detail.id,
+                "series_id": detail.series_id,
+                "name": detail.name,
+                "revision": detail.revision,
+                "page": args.page,
+                "page_size": args.page_size,
+                "total_nodes": total_nodes,
+                "total_pages": total_pages,
+                "nodes": [
+                    _format_canvas_node(n, text_limit=text_limit, compact=compact, omit_settings=omit_settings)
+                    for n in page_nodes[:node_count]
+                ],
+                "edges": page_edges[:edge_count],
+            }
+            if edge_count < len(page_edges):
+                result["edges_truncated"] = True
+                result["total_page_edges"] = len(page_edges)
+            if node_count < len(page_nodes):
+                result["nodes_truncated_in_page"] = True
+                result["hint"] = "单页内容超出字符预算，请减小 page_size 后翻页读取"
+            return result
+
+        for text_limit, compact, omit_settings in (
+            (400, False, False),
+            (160, False, False),
+            (80, True, False),
+            (32, True, False),
+            (32, True, True),
+            (0, True, True),
+        ):
+            payload = _build_nodes_payload(
+                text_limit=text_limit,
+                compact=compact,
+                omit_settings=omit_settings,
+                node_count=len(page_nodes),
+                edge_count=len(page_edges),
+            )
+            if _json_len(payload) <= _GET_CANVAS_CHAR_BUDGET:
+                return payload
+
+        edge_cap = len(page_edges)
+        while edge_cap > 0:
+            edge_cap = edge_cap // 2
+            payload = _build_nodes_payload(
+                text_limit=0, compact=True, omit_settings=True, node_count=len(page_nodes), edge_count=edge_cap
+            )
+            if _json_len(payload) <= _GET_CANVAS_CHAR_BUDGET:
+                return payload
+
+        node_cap = len(page_nodes)
+        while node_cap > 1:
+            node_cap = max(1, node_cap // 2)
+            payload = _build_nodes_payload(
+                text_limit=0, compact=True, omit_settings=True, node_count=node_cap, edge_count=0
+            )
+            if _json_len(payload) <= _GET_CANVAS_CHAR_BUDGET:
+                return payload
+        return _build_nodes_payload(text_limit=0, compact=True, omit_settings=True, node_count=1, edge_count=0)
+
+    if args.view == "sources":
+        sources = await canvas_refs.list_series_sources(ctx.db, series)
+        effective_limit = args.page_size
+        while True:
+            sliced = _format_sources_slice(sources, start=offset, limit=effective_limit)
+            max_total = max(sliced["totals"].values(), default=0)
+            payload = {
+                "view": "sources",
+                "canvas_id": detail.id,
+                "series_id": detail.series_id,
+                "name": detail.name,
+                "revision": detail.revision,
+                "page": args.page,
+                "page_size": args.page_size,
+                "total_pages": max(1, math.ceil(max_total / args.page_size)),
+                "available_sources": sliced,
+            }
+            if effective_limit < args.page_size:
+                payload["truncated"] = True
+            if _json_len(payload) <= _GET_CANVAS_CHAR_BUDGET or effective_limit <= 2:
+                return payload
+            effective_limit = max(2, effective_limit // 2)
+
+    if args.view == "timeline":
+        tl = canvas_timeline.summarize_existing_timeline(detail.timeline, detail)
+        total_subs = tl.subtitle_count
+        page_subs = tl.subtitles[offset : offset + args.page_size]
+        clip_cap, audio_cap, sub_cap = len(tl.clips), len(tl.audio_tracks), len(page_subs)
+        while True:
+            payload = {
+                "view": "timeline",
+                "canvas_id": detail.id,
+                "series_id": detail.series_id,
+                "name": detail.name,
+                "revision": detail.revision,
+                "clip_count": tl.clip_count,
+                "audio_track_count": tl.audio_track_count,
+                "subtitle_count": total_subs,
+                "estimated_duration_ms": tl.estimated_duration_ms,
+                "invalid_clip_count": tl.invalid_clip_count,
+                "invalid_audio_count": tl.invalid_audio_count,
+                "clips": tl.clips[:clip_cap],
+                "audio_tracks": tl.audio_tracks[:audio_cap],
+                "subtitles": page_subs[:sub_cap],
+                "page": args.page,
+                "page_size": args.page_size,
+                "total_pages": max(1, math.ceil(total_subs / args.page_size)),
+            }
+            if clip_cap < len(tl.clips) or audio_cap < len(tl.audio_tracks) or sub_cap < len(page_subs):
+                payload["truncated"] = True
+            if _json_len(payload) <= _GET_CANVAS_CHAR_BUDGET or (clip_cap <= 5 and audio_cap <= 3 and sub_cap <= 5):
+                return payload
+            if sub_cap > 5:
+                sub_cap = max(5, sub_cap // 2)
+            elif audio_cap > 3:
+                audio_cap = max(3, audio_cap // 2)
+            else:
+                clip_cap = max(5, clip_cap // 2)
+
+    # 默认 view="summary"：自适应字符预算，绝不让 tool_result 8000 字硬截断掉 timeline 或 available_sources
+    sources = await canvas_refs.list_series_sources(ctx.db, series)
+    tl = canvas_timeline.summarize_existing_timeline(detail.timeline, detail)
+    total_nodes = len(detail.nodes)
+    total_edges = len(detail.edges)
+    initial_text = 160 if total_nodes <= 15 else (80 if total_nodes <= 30 else 48)
+    builtin_wfs = [
+        {"preset_id": pid, "title": meta["title"], "node_count": len(meta["nodes"])}
+        for pid, meta in _BUILTIN_WORKFLOWS.items()
+    ]
+    groups_data = [
+        {"id": g.id, "title": g.title, "color": g.color, "x": g.x, "y": g.y}
+        for g in detail.groups
+    ]
+
+    def _build_summary(
+        *,
+        text_limit: int,
+        node_cap: int,
+        edge_cap: int,
+        source_cap: int,
+        omit_settings: bool,
+        clip_cap: int,
+        audio_cap: int,
+        sub_cap: int,
+    ) -> dict[str, Any]:
+        avail = _format_sources_slice(sources, start=0, limit=source_cap)
+        sources_truncated = any(cnt > source_cap for cnt in avail["totals"].values())
+        nodes_truncated = total_nodes > node_cap
+        edges_truncated = total_edges > edge_cap
+        hints: list[str] = []
+        if nodes_truncated or text_limit < 160:
+            hints.append('节点已按摘要预算精简，可用 view="nodes" 配合 page/page_size 分页查看完整节点详情')
+        if sources_truncated:
+            hints.append('同剧资产/分镜数量较多，可用 view="sources" 配合 page/page_size 分页查看全部 ID')
+        if tl.clip_count > clip_cap or tl.audio_track_count > audio_cap or tl.subtitle_count > sub_cap:
+            hints.append('时间线条目较多，可用 view="timeline" 查看完整三轨与字幕')
+        payload: dict[str, Any] = {
+            "view": "summary",
+            "canvas_id": detail.id,
+            "series_id": detail.series_id,
+            "name": detail.name,
+            "revision": detail.revision,
+            "total_nodes": total_nodes,
+            "total_edges": total_edges,
+            "nodes_truncated": nodes_truncated,
+            "edges_truncated": edges_truncated,
+            "sources_truncated": sources_truncated,
+            "groups": groups_data,
+            "nodes": [
+                _format_canvas_node(n, text_limit=text_limit, compact=True, omit_settings=omit_settings)
+                for n in detail.nodes[:node_cap]
+            ],
+            "edges": [
+                {"from_node_id": e.source_id, "to_node_id": e.target_id, "role": e.role}
+                for e in detail.edges[:edge_cap]
+            ],
+            "timeline_clip_count": tl.clip_count,
+            "timeline": _format_timeline_summary(tl, clip_cap=clip_cap, audio_cap=audio_cap, sub_cap=sub_cap),
+            "available_sources": avail,
+            "builtin_workflows": builtin_wfs,
+        }
+        if hints:
+            payload["hints"] = hints
+        return payload
+
+    steps = [
+        (initial_text, 40, 80, 15, False, 20, 15, 8),
+        (min(initial_text, 40), 30, 50, 15, True, 20, 15, 6),
+        (16, 24, 30, 12, True, 16, 10, 4),
+        (0, 16, 16, 10, True, 12, 8, 2),
+        (0, 8, 0, 8, True, 8, 4, 0),
+        (0, 4, 0, 5, True, 4, 2, 0),
+    ]
+    payload = _build_summary(
+        text_limit=steps[0][0],
+        node_cap=steps[0][1],
+        edge_cap=steps[0][2],
+        source_cap=steps[0][3],
+        omit_settings=steps[0][4],
+        clip_cap=steps[0][5],
+        audio_cap=steps[0][6],
+        sub_cap=steps[0][7],
+    )
+    for text_limit, node_cap, edge_cap, source_cap, omit_settings, clip_cap, audio_cap, sub_cap in steps[1:]:
+        if _json_len(payload) <= _GET_CANVAS_CHAR_BUDGET:
+            break
+        payload = _build_summary(
+            text_limit=text_limit,
+            node_cap=node_cap,
+            edge_cap=edge_cap,
+            source_cap=source_cap,
+            omit_settings=omit_settings,
+            clip_cap=clip_cap,
+            audio_cap=audio_cap,
+            sub_cap=sub_cap,
+        )
+    return payload
 
 
 # ---------------- 3. drama_canvas_build_graph (small) ----------------
@@ -401,7 +785,14 @@ class AgentBuildNodeItem(EmptyArgs):
 class AgentBuildEdgeItem(EmptyArgs):
     from_key: str = Field(min_length=1, max_length=64, description="起点节点 key 或画布中已有节点 UUID")
     to_key: str = Field(min_length=1, max_length=64, description="终点节点 key 或画布中已有节点 UUID")
-    role: EdgeRole = Field(default="default", description="连线角色：default|first_frame|last_frame|reference|audio")
+    role: EdgeRole = Field(
+        default="default",
+        description=(
+            "连线角色：default（text/script 连下游节点必用）| "
+            "reference（仅 image 或造型/场景/道具引用 → script/image/video）| "
+            "first_frame / last_frame（仅 image → video）| audio（仅 audio → video）"
+        ),
+    )
 
 
 class CanvasBuildGraphArgs(EmptyArgs):
@@ -411,6 +802,41 @@ class CanvasBuildGraphArgs(EmptyArgs):
     edges: list[AgentBuildEdgeItem] = Field(default_factory=list, max_length=60)
     anchor_x: float | None = None
     anchor_y: float | None = None
+
+    @model_validator(mode="after")
+    def _validate_batch_structure(self):
+        # 纯输入校验（零 DB 读取）：在 scoped 模式下返回明确参数错误，帮助模型直接修正。
+        group_keys: set[str] = set()
+        for g in self.groups:
+            if g.key in group_keys:
+                raise ValueError(f"重复的分组 key：{g.key}")
+            group_keys.add(g.key)
+        nodes_by_key: dict[str, AgentBuildNodeItem] = {}
+        for n in self.nodes:
+            if n.key in nodes_by_key:
+                raise ValueError(f"重复的节点 key：{n.key}")
+            if n.group_key is not None and n.group_key not in group_keys:
+                raise ValueError(f"节点 {n.key} 引用了不存在的分组 key：{n.group_key}")
+            nodes_by_key[n.key] = n
+        batch_edges: set[tuple[str, str]] = set()
+        batch_roles: dict[tuple[str, str], str] = {}
+        for e in self.edges:
+            if e.from_key in nodes_by_key and e.to_key in nodes_by_key:
+                err = canvas_svc.validate_connection(
+                    nodes_by_key,
+                    batch_edges,
+                    e.from_key,
+                    e.to_key,
+                    role=e.role,
+                    edge_roles=batch_roles,
+                )
+                if err is not None:
+                    hint = "（text/script 节点连向下游请使用 role='default'）" if e.role == "reference" else ""
+                    raise ValueError(f"连线 {e.from_key}->{e.to_key}（role={e.role}）无效：{err}{hint}")
+                key = (e.from_key, e.to_key)
+                batch_edges.add(key)
+                batch_roles[key] = e.role
+        return self
 
 
 async def _build_graph_ops(
@@ -572,7 +998,13 @@ class AgentNodeUpdateItem(EmptyArgs):
 class AgentEdgeUpdateItem(EmptyArgs):
     from_node_id: UUIDStr
     to_node_id: UUIDStr
-    role: EdgeRole
+    role: EdgeRole = Field(
+        description=(
+            "连线角色：default（text/script 连下游必用）| "
+            "reference（仅 image/资产引用 → script/image/video）| "
+            "first_frame / last_frame（仅 image → video）| audio（仅 audio → video）"
+        ),
+    )
 
 
 class CanvasUpdateNodesArgs(EmptyArgs):
@@ -989,6 +1421,1169 @@ async def _op_run_nodes(ctx: ToolCtx, args: CanvasRunNodesArgs) -> dict[str, Any
     }
 
 
+# ---------------- 8. drama_canvas_set_timeline (small) ----------------
+
+
+class AgentTimelineClipItem(EmptyArgs):
+    node_id: UUIDStr = Field(description="画布中已就绪的视频节点 UUID")
+    trim_start_ms: int = Field(default=0, ge=0, le=3_600_000, description="裁剪起点（毫秒）")
+    trim_end_ms: int | None = Field(default=None, gt=0, le=3_600_000, description="可选：裁剪终点（毫秒）")
+    mute: bool = Field(default=False, description="是否静音该视频片段原声")
+    transition: Literal["cut", "fade", "dissolve"] = Field(
+        default="cut", description="与前一段的转场效果：cut|fade|dissolve"
+    )
+    transition_ms: int = Field(default=400, ge=0, le=3000, description="转场时长（毫秒，0 表示硬切无重叠）")
+
+    @model_validator(mode="after")
+    def _check_trim(self):
+        if self.trim_end_ms is not None and self.trim_end_ms <= self.trim_start_ms:
+            raise ValueError("裁剪结束时间必须大于开始时间")
+        return self
+
+
+class AgentTimelineAudioItem(EmptyArgs):
+    node_id: UUIDStr = Field(description="画布中已就绪的音频节点 UUID")
+    track_type: Literal["voiceover", "bgm", "sfx"] = Field(
+        default="voiceover", description="音轨类型：voiceover（配音）| bgm（配乐）| sfx（音效）"
+    )
+    offset_ms: int = Field(default=0, ge=0, le=3_600_000, description="时间线起始偏移（毫秒）")
+    volume: float = Field(default=1.0, ge=0.0, le=2.0, description="音量倍率（0.0–2.0）")
+    fade_in_ms: int = Field(default=0, ge=0, le=10_000, description="淡入时长（毫秒）")
+    fade_out_ms: int = Field(default=0, ge=0, le=10_000, description="淡出时长（毫秒）")
+    loop: bool = Field(default=False, description="是否循环铺满整条成片")
+
+
+class AgentTimelineSubtitleItem(EmptyArgs):
+    text: str = Field(min_length=1, max_length=1000, description="字幕文案")
+    start_ms: int = Field(ge=0, le=3_600_000, description="字幕起始时间（毫秒）")
+    end_ms: int = Field(gt=0, le=3_600_000, description="字幕结束时间（毫秒）")
+    speaker: str = Field(default="", max_length=64, description="可选：说话人")
+    font_size: int = Field(default=24, ge=12, le=96, description="字号（12–96）")
+    position: Literal["bottom", "center", "top"] = Field(default="bottom", description="字幕位置：bottom|center|top")
+
+    @model_validator(mode="after")
+    def _check_times(self):
+        if self.end_ms <= self.start_ms:
+            raise ValueError("字幕结束时间必须大于开始时间")
+        return self
+
+
+class CanvasSetTimelineArgs(EmptyArgs):
+    canvas_id: int = Field(gt=0, description="画布 ID")
+    auto_collect_videos: bool = Field(
+        default=False, description="是否按严格全序拓扑自动收集画布全部就绪视频节点"
+    )
+    default_transition: Literal["cut", "fade", "dissolve"] = Field(
+        default="cut", description="自动收集视频时的默认转场：cut|fade|dissolve"
+    )
+    default_transition_ms: int = Field(
+        default=400, ge=0, le=3000, description="自动收集视频时的默认转场时长（毫秒）"
+    )
+    auto_collect_audios: bool = Field(
+        default=False, description="是否自动挂载直连视频的配音轨（voiceover）与独立配乐轨（bgm）"
+    )
+    auto_collect_subtitles: bool = Field(
+        default=False, description="是否从上游音频台词或剧本分镜自动生成不重叠字幕"
+    )
+    clips: list[AgentTimelineClipItem] | None = Field(
+        default=None, max_length=200, description="显式视频片段列表；省略且 auto_collect_videos=false 时保留现有视频轨"
+    )
+    audio_tracks: list[AgentTimelineAudioItem] | None = Field(
+        default=None, max_length=50, description="显式音频轨列表；省略且 auto_collect_audios=false 时保留现有音轨"
+    )
+    subtitles: list[AgentTimelineSubtitleItem] | None = Field(
+        default=None, max_length=500, description="显式字幕列表；省略且 auto_collect_subtitles=false 时保留现有字幕"
+    )
+
+    @model_validator(mode="after")
+    def _check_mode(self):
+        if self.auto_collect_videos and self.clips is not None:
+            raise ValueError("auto_collect_videos=true 时请勿同时传入 clips")
+        if self.auto_collect_audios and self.audio_tracks is not None:
+            raise ValueError("auto_collect_audios=true 时请勿同时传入 audio_tracks")
+        if self.auto_collect_subtitles and self.subtitles is not None:
+            raise ValueError("auto_collect_subtitles=true 时请勿同时传入 subtitles")
+        if (
+            not self.auto_collect_videos
+            and not self.auto_collect_audios
+            and not self.auto_collect_subtitles
+            and self.clips is None
+            and self.audio_tracks is None
+            and self.subtitles is None
+        ):
+            raise ValueError("请至少开启一项自动收集或显式传入时间线轨道")
+        return self
+
+
+def _to_timeline_clips(items: list[AgentTimelineClipItem]) -> list[TimelineClipIn]:
+    return [
+        TimelineClipIn(
+            id=f"clip-{idx + 1}-{item.node_id[:8]}",
+            node_id=item.node_id,
+            trim_start_ms=item.trim_start_ms,
+            trim_end_ms=item.trim_end_ms,
+            mute=item.mute,
+            transition=item.transition,
+            transition_ms=item.transition_ms,
+        )
+        for idx, item in enumerate(items)
+    ]
+
+
+def _to_timeline_audios(items: list[AgentTimelineAudioItem]) -> list[TimelineAudioTrackIn]:
+    return [
+        TimelineAudioTrackIn(
+            id=f"aud-{idx + 1}-{item.node_id[:8]}",
+            node_id=item.node_id,
+            track_type=item.track_type,
+            offset_ms=item.offset_ms,
+            volume=item.volume,
+            fade_in_ms=item.fade_in_ms,
+            fade_out_ms=item.fade_out_ms,
+            loop=item.loop,
+        )
+        for idx, item in enumerate(items)
+    ]
+
+
+def _to_timeline_subtitles(items: list[AgentTimelineSubtitleItem]) -> list[TimelineSubtitleIn]:
+    return [
+        TimelineSubtitleIn(
+            id=f"sub-{idx + 1}-{item.start_ms}"[:64],
+            text=item.text,
+            start_ms=item.start_ms,
+            end_ms=item.end_ms,
+            speaker=item.speaker,
+            font_size=item.font_size,
+            position=item.position,
+        )
+        for idx, item in enumerate(items)
+    ]
+
+
+async def _resolve_set_timeline(
+    ctx: ToolCtx, args: CanvasSetTimelineArgs
+) -> tuple[
+    DramaCanvas,
+    CanvasTimelineIn,
+    canvas_timeline.ExistingTimelineSummary,
+    int,
+    list[str],
+    list[dict[str, Any]],
+]:
+    series, canvas = await _require_project_canvas(ctx, args.canvas_id)
+    detail = await canvas_svc.build_canvas_detail(ctx.db, series, canvas)
+    nodes_by_id = {n.id: n for n in detail.nodes}
+    old_summary = canvas_timeline.summarize_existing_timeline(detail.timeline, detail)
+    warnings: list[str] = []
+
+    if args.auto_collect_videos:
+        clips = canvas_timeline.collect_ready_video_clips(
+            detail,
+            default_transition=args.default_transition,
+            default_transition_ms=args.default_transition_ms,
+        )
+        if not clips:
+            raise BadRequestError("画布中尚无已就绪的视频节点可供编排时间线")
+    elif args.clips is not None:
+        clips = _to_timeline_clips(args.clips)
+    else:
+        if old_summary.invalid_clip_count > 0:
+            raise BadRequestError("原时间线包含失效视频片段，请传入 clips 或开启 auto_collect_videos=true 重新编排")
+        try:
+            clips = [TimelineClipIn.model_validate(item) for item in old_summary.clips]
+        except ValidationError as exc:
+            raise BadRequestError("原时间线视频轨数据无效，请传入 clips 或开启 auto_collect_videos=true") from exc
+
+    ranges, estimated_ms = canvas_timeline.compute_clip_time_ranges(clips, nodes_by_id)
+
+    if args.auto_collect_audios:
+        audio_tracks, audio_warnings = canvas_timeline.collect_connected_audio_tracks(clips, ranges, detail)
+        warnings.extend(audio_warnings)
+    elif args.audio_tracks is not None:
+        audio_tracks = _to_timeline_audios(args.audio_tracks)
+    else:
+        if old_summary.invalid_audio_count > 0:
+            raise BadRequestError(
+                "原时间线包含失效音频轨，请传入 audio_tracks 或开启 auto_collect_audios=true 一并更新"
+            )
+        try:
+            audio_tracks = [TimelineAudioTrackIn.model_validate(item) for item in old_summary.audio_tracks]
+        except ValidationError as exc:
+            raise BadRequestError(
+                "原时间线音频轨数据无效，请传入 audio_tracks 或开启 auto_collect_audios=true"
+            ) from exc
+
+    canvas_timeline.validate_audio_tracks(audio_tracks, nodes_by_id)
+
+    if args.auto_collect_subtitles:
+        subtitles = canvas_timeline.generate_subtitles_from_upstream(clips, ranges, detail)
+    elif args.subtitles is not None:
+        subtitles = _to_timeline_subtitles(args.subtitles)
+    else:
+        try:
+            subtitles = [TimelineSubtitleIn.model_validate(item) for item in old_summary.subtitles]
+        except ValidationError as exc:
+            raise BadRequestError("原时间线字幕数据无效，请传入 subtitles 或开启 auto_collect_subtitles=true") from exc
+
+    if old_summary.invalid_clip_count > 0 or old_summary.invalid_audio_count > 0:
+        warnings.append(
+            f"原时间线含失效条目（视频 {old_summary.invalid_clip_count} / 音频 {old_summary.invalid_audio_count}），"
+            "确认后将替换为校验通过的新时间线"
+        )
+
+    referenced_ids = sorted({*(c.node_id for c in clips), *(a.node_id for a in audio_tracks)})
+    media_refs = [
+        {
+            "node_id": nid,
+            "result_id": nodes_by_id[nid].current_result_id,
+            "ref_media": nodes_by_id[nid].reference.media_object_id if nodes_by_id[nid].reference else None,
+        }
+        for nid in referenced_ids
+    ]
+    timeline_in = CanvasTimelineIn(clips=clips, audio_tracks=audio_tracks, subtitles=subtitles)
+    return canvas, timeline_in, old_summary, estimated_ms, warnings, media_refs
+
+
+async def _preview_set_timeline(ctx: ToolCtx, args: CanvasSetTimelineArgs) -> dict[str, Any]:
+    canvas, timeline_in, old_summary, estimated_ms, warnings, media_refs = await _resolve_set_timeline(ctx, args)
+    orig_revision = canvas.revision
+    await canvas_svc.apply_ops(
+        ctx.db,
+        ctx.user_id,
+        canvas.id,
+        CanvasOpsRequest(
+            revision=orig_revision,
+            ops=[{"op": "set_timeline", "timeline": timeline_in.model_dump(mode="json")}],
+        ),
+    )
+    before_duration = (
+        f"未知（原时间线含 {old_summary.invalid_clip_count} 段失效片段）"
+        if old_summary.estimated_duration_ms is None
+        else f"{old_summary.estimated_duration_ms / 1000:.2f} 秒"
+    )
+    after_duration = f"{estimated_ms / 1000:.2f} 秒（预计总时长）"
+    diff = [
+        {
+            "field": f"canvas.{canvas.id}.timeline.clips",
+            "label": "视频轨片段",
+            "before": f"{old_summary.clip_count} 段",
+            "after": (
+                f"{len(timeline_in.clips)} 段（"
+                + " → ".join(c.node_id[:8] for c in timeline_in.clips[:6])
+                + (" …" if len(timeline_in.clips) > 6 else "")
+                + "）"
+                if timeline_in.clips
+                else "0 段"
+            ),
+        },
+        {
+            "field": f"canvas.{canvas.id}.timeline.audio_tracks",
+            "label": "音频轨（配音/配乐/音效）",
+            "before": f"{old_summary.audio_track_count} 条",
+            "after": f"{len(timeline_in.audio_tracks)} 条",
+        },
+        {
+            "field": f"canvas.{canvas.id}.timeline.subtitles",
+            "label": "字幕轨",
+            "before": f"{old_summary.subtitle_count} 条",
+            "after": f"{len(timeline_in.subtitles)} 条",
+        },
+        {
+            "field": f"canvas.{canvas.id}.timeline.duration",
+            "label": "预计成片时长",
+            "before": before_duration,
+            "after": after_duration,
+        },
+    ]
+    target_summary = (
+        f"画布「{canvas.name}」({len(timeline_in.clips)} 视频 / "
+        f"{len(timeline_in.audio_tracks)} 音频 / {len(timeline_in.subtitles)} 字幕)"
+    )
+    return {
+        "title": "编排短剧画布多轨时间线",
+        "target": target_summary,
+        "diff": diff,
+        "warnings": warnings,
+        "guards": [
+            {
+                "table": "drama_canvases",
+                "pk": {"id": canvas.id},
+                "revision": orig_revision,
+                "media_refs": media_refs,
+            }
+        ],
+    }
+
+
+async def _op_set_timeline(ctx: ToolCtx, args: CanvasSetTimelineArgs) -> dict[str, Any]:
+    canvas, timeline_in, _, estimated_ms, warnings, _ = await _resolve_set_timeline(ctx, args)
+    detail = await canvas_svc.apply_ops(
+        ctx.db,
+        ctx.user_id,
+        canvas.id,
+        CanvasOpsRequest(
+            revision=canvas.revision,
+            ops=[{"op": "set_timeline", "timeline": timeline_in.model_dump(mode="json")}],
+        ),
+    )
+    return {
+        "ok": True,
+        "action": "set_timeline",
+        "canvas_id": detail.id,
+        "revision": detail.revision,
+        "clip_count": len(timeline_in.clips),
+        "audio_track_count": len(timeline_in.audio_tracks),
+        "subtitle_count": len(timeline_in.subtitles),
+        "estimated_duration_ms": estimated_ms,
+        "warnings": warnings,
+    }
+
+
+# ---------------- 9. drama_canvas_export (task) ----------------
+
+
+class CanvasExportToolArgs(EmptyArgs):
+    canvas_id: int = Field(gt=0, description="画布 ID")
+    resolution: VideoResolution | None = Field(default=None, description="成片分辨率：480p | 720p | 1080p，默认 720p")
+    aspect_ratio: VideoAspectRatio | None = Field(
+        default=None, description="成片画幅：16:9 | 9:16 | 1:1，省略时跟随剧集画幅"
+    )
+    clips: list[AgentTimelineClipItem] | None = Field(
+        default=None, max_length=200, description="可选：临时指定导出视频片段；省略时使用画布已保存时间线"
+    )
+    audio_tracks: list[AgentTimelineAudioItem] | None = Field(
+        default=None, max_length=50, description="可选：临时指定导出音轨；省略时使用画布已保存时间线"
+    )
+    subtitles: list[AgentTimelineSubtitleItem] | None = Field(
+        default=None, max_length=500, description="可选：临时指定导出字幕；省略时使用画布已保存时间线"
+    )
+
+
+async def _resolve_export_request(
+    ctx: ToolCtx, args: CanvasExportToolArgs
+) -> tuple[DramaSeries, DramaCanvas, dict[str, Any], int]:
+    series, canvas = await _require_project_canvas(ctx, args.canvas_id)
+    saved_timeline = canvas.timeline if isinstance(canvas.timeline, dict) else {}
+    try:
+        clips_in = (
+            _to_timeline_clips(args.clips)
+            if args.clips is not None
+            else [TimelineClipIn.model_validate(item) for item in (saved_timeline.get("clips") or [])]
+        )
+        audios_in = (
+            _to_timeline_audios(args.audio_tracks)
+            if args.audio_tracks is not None
+            else [TimelineAudioTrackIn.model_validate(item) for item in (saved_timeline.get("audio_tracks") or [])]
+        )
+        subtitles_in = (
+            _to_timeline_subtitles(args.subtitles)
+            if args.subtitles is not None
+            else [TimelineSubtitleIn.model_validate(item) for item in (saved_timeline.get("subtitles") or [])]
+        )
+    except ValidationError as exc:
+        raise BadRequestError("当前画布时间线存在无效条目，请先使用 drama_canvas_set_timeline 重新编排") from exc
+
+    if not clips_in:
+        raise BadRequestError(
+            "画布时间线尚无视频片段，请先调用 drama_canvas_set_timeline 编排时间线并等待用户确认后再发起导出"
+        )
+    detail = await canvas_svc.build_canvas_detail(ctx.db, series, canvas)
+    nodes_by_id = {n.id: n for n in detail.nodes}
+    _, estimated_ms = canvas_timeline.compute_clip_time_ranges(clips_in, nodes_by_id)
+    canvas_timeline.validate_audio_tracks(audios_in, nodes_by_id)
+
+    aspect_ratio = args.aspect_ratio or (
+        series.aspect_ratio if series.aspect_ratio in {"16:9", "9:16", "1:1"} else "16:9"
+    )
+    resolution = args.resolution or "720p"
+    params = CanvasExportTaskRequest(
+        project_id=series.project_id,
+        series_id=series.id,
+        canvas_id=canvas.id,
+        clips=clips_in,
+        audio_tracks=audios_in,
+        subtitles=subtitles_in,
+        resolution=resolution,
+        aspect_ratio=aspect_ratio,
+    ).model_dump(mode="json")
+    return series, canvas, params, estimated_ms
+
+
+async def _preview_export(ctx: ToolCtx, args: CanvasExportToolArgs) -> dict[str, Any]:
+    await require_task_admission_open(ctx.db)
+    _, canvas, params, estimated_ms = await _resolve_export_request(ctx, args)
+    active_export = await ctx.db.scalar(
+        select(Task.id)
+        .where(
+            Task.resource_key == f"drama.canvas:{canvas.id}:export",
+            Task.status.in_(OPEN_TASK_STATUSES),
+        )
+        .limit(1)
+    )
+    if active_export is not None:
+        raise ConflictError("当前画布已有导出任务正在进行中，请等待完成或取消后再试")
+
+    # 在预览保存点内调用真实 handler 校验内容权限、FFmpeg 可用性、媒体元数据与 2GB 上限（外层自动回滚零残留）
+    spec = await CanvasExportHandler().validate_and_claim(
+        ctx.db,
+        ctx.task_context,
+        user_id=ctx.user_id,
+        kind=canvas_export.KIND,
+        params=params,
+    )
+    if task_grant_identity(spec.input if isinstance(spec.input, dict) else {}) != ctx.grant:
+        from app.services.agent.transactions import AgentAuthorizationChangedError
+
+        raise AgentAuthorizationChangedError()
+
+    frozen = spec.input["params"]
+    video_oids = [c["media_object_id"] for c in frozen["clips"]]
+    audio_oids = [a["media_object_id"] for a in frozen["audio_tracks"]]
+    subtitles_hash = hashlib.sha256(
+        json.dumps(frozen.get("subtitles") or [], ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+    return {
+        "title": "导出画布时间线成片 MP4",
+        "target": f"画布「{canvas.name}」({params['resolution']} · {params['aspect_ratio']})",
+        "diff": [
+            {"field": "resolution", "label": "输出分辨率", "before": None, "after": params["resolution"]},
+            {"field": "aspect_ratio", "label": "输出画幅", "before": None, "after": params["aspect_ratio"]},
+            {"field": "clips", "label": "视频片段数", "before": None, "after": f"{len(video_oids)} 段"},
+            {"field": "audio_tracks", "label": "音频轨数", "before": None, "after": f"{len(audio_oids)} 条"},
+            {
+                "field": "subtitles",
+                "label": "字幕条数",
+                "before": None,
+                "after": f"{len(frozen.get('subtitles') or [])} 条",
+            },
+            {
+                "field": "estimated_duration",
+                "label": "预计成片时长",
+                "before": None,
+                "after": f"{estimated_ms / 1000:.2f} 秒（预计总时长）",
+            },
+        ],
+        "warnings": [
+            "本地 FFmpeg 多轨渲染，不消耗 AI 模型额度；确认后将在后台排队生成 MP4 成片，可随时在任务面板取消"
+        ],
+        "guards": [
+            {
+                "table": "drama_canvases",
+                "pk": {"id": canvas.id},
+                "revision": canvas.revision,
+                "video_objects": video_oids,
+                "audio_objects": audio_oids,
+                "subtitles_hash": subtitles_hash,
+                "resolution": params["resolution"],
+                "aspect_ratio": params["aspect_ratio"],
+            }
+        ],
+    }
+
+
+async def _op_export(ctx: ToolCtx, args: CanvasExportToolArgs) -> dict[str, Any]:
+    _, canvas, params, _ = await _resolve_export_request(ctx, args)
+    task_out = await task_service.create_task(
+        ctx.db,
+        DeferredEngine(ctx.task_context),
+        ctx.user_id,
+        canvas_export.KIND,
+        params,
+    )
+    row = await ctx.db.get(Task, task_out.id)
+    if row is None or row.project_id != ctx.project_id or row.user_id != ctx.user_id:
+        raise NotFoundError("不存在")
+    if task_grant_identity(row.input if isinstance(row.input, dict) else {}) != ctx.grant:
+        from app.services.agent.transactions import AgentAuthorizationChangedError
+
+        raise AgentAuthorizationChangedError()
+    export_id = row.input.get("export_id") if isinstance(row.input, dict) else None
+    return {
+        "ok": True,
+        "action": "export_canvas",
+        "canvas_id": canvas.id,
+        "export_id": export_id,
+        "task_id": task_out.id,
+        "task_key": task_out.task_key,
+        "task": task_out.model_dump(mode="json"),
+        "resolution": params["resolution"],
+        "aspect_ratio": params["aspect_ratio"],
+    }
+
+
+# ---------------- 10. drama_canvas_sync_assets (small, two-phase staged copy) ----------------
+
+SyncDestType = Literal["look", "scene", "prop", "shot", "episode_shots"]
+
+
+class AgentSyncAssetItem(EmptyArgs):
+    node_id: UUIDStr = Field(description="画布源节点 UUID（图片/视频/脚本节点）")
+    dest_type: SyncDestType = Field(
+        description=(
+            "入库目标类型（仅支持同剧已有目标，不自动新建）："
+            "look|scene|prop（图片存回已有素材）、shot（视频存回已有分镜）、episode_shots（脚本分镜写入已有剧集）"
+        )
+    )
+    dest_id: int = Field(
+        gt=0, description="同剧已有目标的 ID（造型/场景/道具/分镜/剧集 ID，可从 drama_canvas_get 获取）"
+    )
+    result_id: int | None = Field(default=None, gt=0, description="可选：指定节点历史结果 ID，省略时使用当前展示结果")
+    select: bool | None = Field(
+        default=None, description="可选：是否立即设为当前选用版本（资产图默认 true，分镜视频默认 false）"
+    )
+    episode_mode: Literal["append", "replace"] = Field(
+        default="append", description="仅 dest_type=episode_shots：append（追加分镜）或 replace（覆盖原有分镜）"
+    )
+
+
+class CanvasSyncAssetsArgs(EmptyArgs):
+    canvas_id: int = Field(gt=0, description="画布 ID")
+    items: list[AgentSyncAssetItem] = Field(min_length=1, max_length=30, description="批量入库同步项（最多 30 项）")
+
+
+@dataclass(frozen=True, slots=True)
+class StagedSyncMediaItem:
+    item_index: int
+    node_id: str
+    result_id: int
+    dest_type: str
+    dest_id: int
+    source_media_id: str
+    staged_media_id: str
+    source_poster_id: str | None = None
+    staged_poster_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedSyncAssetsMedia:
+    change_key: str
+    project_id: int
+    owner_id: int
+    items_by_index: dict[int, StagedSyncMediaItem]
+    all_root_ids: tuple[str, ...]
+    expected_rows: int
+
+
+@dataclass(frozen=True, slots=True)
+class _ValidatedSyncItem:
+    index: int
+    kind: Literal["image", "video", "episode_shots"]
+    node_id: str
+    dest_type: SyncDestType
+    dest_id: int
+    target_label: str
+    result_id: int | None
+    source_media_id: str | None = None
+    source_poster_id: str | None = None
+    duration_ms: int | None = None
+    result_source: str = "generated"
+    prompt: str = ""
+    select: bool = False
+    episode_mode: Literal["append", "replace"] = "append"
+    episode_revision: int | None = None
+    existing_shot_count: int = 0
+    new_shot_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class _ValidatedSyncPlan:
+    series: DramaSeries
+    canvas: DramaCanvas
+    owner_user_id: int
+    items: list[_ValidatedSyncItem]
+    asset_counts: dict[tuple[str, int], int]
+    shot_counts: dict[int, int]
+
+    @property
+    def has_media_items(self) -> bool:
+        return any(item.kind in ("image", "video") for item in self.items)
+
+
+async def _validate_sync_plan(
+    db: AsyncSession,
+    *,
+    project_id: int,
+    args: CanvasSyncAssetsArgs,
+    check_lifecycle: bool,
+) -> _ValidatedSyncPlan:
+    await plugin_state.require_enabled(db, "drama")
+    row = (
+        await db.execute(
+            select(DramaSeries, DramaCanvas)
+            .join(DramaCanvas, DramaCanvas.series_id == DramaSeries.id)
+            .where(DramaCanvas.id == args.canvas_id, DramaSeries.project_id == project_id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError("画布不存在或不属于当前作品")
+    series, canvas = row[0], row[1]
+    owner_user_id = await db.scalar(select(Project.user_id).where(Project.id == series.project_id))
+    if owner_user_id is None:
+        raise NotFoundError("作品不存在")
+    limits = await get_drama_settings(db)
+
+    node_ids = list({item.node_id for item in args.items})
+    nodes_by_id = {
+        n.id: n
+        for n in await db.scalars(
+            select(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id, DramaCanvasNode.id.in_(node_ids))
+        )
+    }
+
+    seen_episode_ops: dict[int, str] = {}
+    replaced_episode_ids: set[int] = set()
+    for item in args.items:
+        if item.dest_type == "episode_shots":
+            if item.dest_id in seen_episode_ops:
+                raise BadRequestError(f"同批次不能对剧集 #{item.dest_id} 重复执行分镜回写")
+            seen_episode_ops[item.dest_id] = item.episode_mode
+            if item.episode_mode == "replace":
+                replaced_episode_ids.add(item.dest_id)
+
+    asset_added: dict[tuple[str, int], int] = defaultdict(int)
+    shot_added: dict[int, int] = defaultdict(int)
+    validated: list[_ValidatedSyncItem] = []
+
+    for idx, item in enumerate(args.items):
+        node = nodes_by_id.get(item.node_id)
+        if node is None:
+            raise NotFoundError(f"画布节点不存在：{item.node_id}")
+        if node.ref_type is not None:
+            raise BadRequestError(f"引用节点（{node.id[:8]}）不支持入库同步")
+
+        if item.dest_type in ("look", "scene", "prop"):
+            if node.type != "image":
+                raise BadRequestError(f"节点（{node.id[:8]}）不是图片节点，无法存回造型/场景/道具")
+            if item.dest_type == "look":
+                target_row = (
+                    await db.execute(
+                        select(DramaLook.name, DramaCharacter.name)
+                        .join(DramaCharacter, DramaCharacter.id == DramaLook.character_id)
+                        .where(DramaLook.id == item.dest_id, DramaCharacter.series_id == series.id)
+                    )
+                ).one_or_none()
+                if target_row is None:
+                    raise NotFoundError(f"目标造型 #{item.dest_id} 不存在或不属于当前短剧")
+                target_label = f"造型 · {target_row[1]}·{target_row[0]}"
+            elif item.dest_type == "scene":
+                scene_row = await db.scalar(
+                    select(DramaScene).where(DramaScene.id == item.dest_id, DramaScene.series_id == series.id)
+                )
+                if scene_row is None:
+                    raise NotFoundError(f"目标场景 #{item.dest_id} 不存在或不属于当前短剧")
+                target_label = f"场景 · {scene_row.location}" + (
+                    f" ({scene_row.time_of_day})" if scene_row.time_of_day else ""
+                )
+            else:
+                prop_row = await db.scalar(
+                    select(DramaProp).where(DramaProp.id == item.dest_id, DramaProp.series_id == series.id)
+                )
+                if prop_row is None:
+                    raise NotFoundError(f"目标道具 #{item.dest_id} 不存在或不属于当前短剧")
+                target_label = f"道具 · {prop_row.name}"
+
+            res_id = item.result_id if item.result_id is not None else node.current_result_id
+            if res_id is None:
+                raise BadRequestError(f"图片节点（{node.id[:8]}）尚无可供存回的已完成结果")
+            res_row = await db.get(DramaCanvasResult, res_id, populate_existing=True)
+            if res_row is None or res_row.node_id != node.id:
+                raise NotFoundError("画布结果不存在")
+            if res_row.status != "ready" or res_row.kind != "image" or not res_row.media_object_id:
+                raise BadRequestError(f"图片节点（{node.id[:8]}）只能存回已完成的图片结果")
+            await videos.require_object(db, series.project_id, res_row.media_object_id, "image")
+            asset_added[(item.dest_type, item.dest_id)] += 1
+            prompt = (
+                res_row.params["prompt"]
+                if isinstance(res_row.params, dict) and isinstance(res_row.params.get("prompt"), str)
+                else ""
+            )
+            validated.append(
+                _ValidatedSyncItem(
+                    index=idx,
+                    kind="image",
+                    node_id=node.id,
+                    dest_type=item.dest_type,
+                    dest_id=item.dest_id,
+                    target_label=target_label,
+                    result_id=res_row.id,
+                    source_media_id=res_row.media_object_id,
+                    result_source=res_row.source,
+                    prompt=prompt,
+                    select=True if item.select is None else bool(item.select),
+                )
+            )
+            continue
+
+        if item.dest_type == "shot":
+            if node.type != "video":
+                raise BadRequestError(f"节点（{node.id[:8]}）不是视频节点，无法存回分镜")
+            shot_ep = (
+                await db.execute(
+                    select(DramaShot, DramaEpisode)
+                    .join(DramaEpisode, DramaEpisode.id == DramaShot.episode_id)
+                    .where(DramaShot.id == item.dest_id, DramaEpisode.series_id == series.id)
+                )
+            ).one_or_none()
+            if shot_ep is None:
+                raise NotFoundError(f"目标分镜 #{item.dest_id} 不存在或不属于当前短剧")
+            shot, ep = shot_ep[0], shot_ep[1]
+            if ep.id in replaced_episode_ids:
+                raise BadRequestError("同批次不能同时覆盖整集分镜并向该集旧分镜存回视频")
+            res_id = item.result_id if item.result_id is not None else node.current_result_id
+            if res_id is None:
+                raise BadRequestError(f"视频节点（{node.id[:8]}）尚无可供存回的已完成结果")
+            res_row = await db.get(DramaCanvasResult, res_id, populate_existing=True)
+            if res_row is None or res_row.node_id != node.id:
+                raise NotFoundError("画布结果不存在")
+            if res_row.status != "ready" or res_row.kind != "video" or not res_row.media_object_id:
+                raise BadRequestError(f"视频节点（{node.id[:8]}）只能存回已完成的视频结果")
+            if not res_row.duration_ms or res_row.duration_ms <= 0:
+                raise BadRequestError(f"视频节点（{node.id[:8]}）缺少有效时长，无法存回分镜")
+            await videos.require_object(db, series.project_id, res_row.media_object_id, "video")
+            if res_row.poster_object_id:
+                await videos.require_object(db, series.project_id, res_row.poster_object_id, "image")
+            shot_added[item.dest_id] += 1
+            prompt = (
+                res_row.params.get("prompt", "")
+                if isinstance(res_row.params, dict) and isinstance(res_row.params.get("prompt"), str)
+                else ""
+            )
+            validated.append(
+                _ValidatedSyncItem(
+                    index=idx,
+                    kind="video",
+                    node_id=node.id,
+                    dest_type="shot",
+                    dest_id=item.dest_id,
+                    target_label=f"第 {ep.number} 集 · {shot.title or f'分镜 #{shot.id}'}",
+                    result_id=res_row.id,
+                    source_media_id=res_row.media_object_id,
+                    source_poster_id=res_row.poster_object_id,
+                    duration_ms=int(res_row.duration_ms),
+                    result_source=res_row.source,
+                    prompt=prompt,
+                    select=False if item.select is None else bool(item.select),
+                )
+            )
+            continue
+
+        # episode_shots
+        if node.type != "script":
+            raise BadRequestError(f"节点（{node.id[:8]}）不是脚本节点，无法批量写入剧集分镜")
+        ep = await db.get(DramaEpisode, item.dest_id, populate_existing=True)
+        if ep is None or ep.series_id != series.id:
+            raise NotFoundError(f"目标剧集 #{item.dest_id} 不存在或不属于当前短剧")
+        shots_payload = await canvas_storyboard.load_script_shots(db, node)
+        if not shots_payload:
+            raise BadRequestError(f"脚本节点（{node.id[:8]}）尚无结构化分镜可供写入")
+        existing_shots = list(
+            await db.scalars(
+                select(DramaShot).where(DramaShot.episode_id == ep.id).order_by(DramaShot.position, DramaShot.id)
+            )
+        )
+        total = len(shots_payload) + (len(existing_shots) if item.episode_mode == "append" else 0)
+        if total > max(limits.max_shots_per_episode, len(existing_shots)):
+            raise BadRequestError(f"每集最多 {limits.max_shots_per_episode} 条分镜")
+        if check_lifecycle and item.episode_mode == "replace" and existing_shots:
+            await media_lifecycle.require_idle(
+                db, series.project_id, episode_ids=[ep.id], shot_ids=[s.id for s in existing_shots]
+            )
+        validated.append(
+            _ValidatedSyncItem(
+                index=idx,
+                kind="episode_shots",
+                node_id=node.id,
+                dest_type="episode_shots",
+                dest_id=ep.id,
+                target_label=f"第 {ep.number} 集 · {ep.title}",
+                result_id=node.current_result_id,
+                episode_mode=item.episode_mode,
+                episode_revision=ep.revision,
+                existing_shot_count=len(existing_shots),
+                new_shot_count=len(shots_payload),
+            )
+        )
+
+    asset_counts: dict[tuple[str, int], int] = {}
+    for (owner_type, owner_id), added in asset_added.items():
+        existing = int(
+            await db.scalar(
+                select(func.count())
+                .select_from(DramaAssetImage)
+                .where(DramaAssetImage.owner_type == owner_type, DramaAssetImage.owner_id == owner_id)
+            )
+            or 0
+        )
+        if existing + added > limits.max_images_per_asset:
+            raise ConflictError(
+                f"每个素材最多保留 {limits.max_images_per_asset} 张图片，请先删除旧图",
+                extra={"code": "image_history_full"},
+            )
+        asset_counts[(owner_type, owner_id)] = existing
+
+    shot_counts: dict[int, int] = {}
+    for shot_id, added in shot_added.items():
+        existing = int(
+            await db.scalar(
+                select(func.count()).select_from(DramaShotVideo).where(DramaShotVideo.shot_id == shot_id)
+            )
+            or 0
+        )
+        if existing + added > limits.max_videos_per_shot:
+            raise ConflictError(
+                f"每条分镜最多保留 {limits.max_videos_per_shot} 个视频版本，请先删除旧版本",
+                extra={"code": "video_history_full"},
+            )
+        shot_counts[shot_id] = existing
+
+    return _ValidatedSyncPlan(
+        series=series,
+        canvas=canvas,
+        owner_user_id=owner_user_id,
+        items=validated,
+        asset_counts=asset_counts,
+        shot_counts=shot_counts,
+    )
+
+
+async def prepare_sync_assets_media(
+    sessionmaker,
+    *,
+    change_key: str,
+    project_id: int,
+    user_id: int,
+    raw_arguments: dict[str, Any],
+) -> PreparedSyncAssetsMedia | None:
+    """在业务根锁外执行两阶段无锁媒体暂存拷贝（pending），失败时立即回收已暂存项。"""
+    del user_id  # 写权限已在确认服务入口及锁内双端核验，这里按项目归属安全拷贝
+    try:
+        args = CanvasSyncAssetsArgs.model_validate(raw_arguments)
+    except ValidationError:
+        return None
+
+    async with sessionmaker() as db:
+        try:
+            plan = await _validate_sync_plan(db, project_id=project_id, args=args, check_lifecycle=False)
+        except AppError:
+            # 业务校验失败（如节点/目标已删、配额不足、插件停用）交由锁内 tool.preview 精准记录失败或 preview_changed
+            return None
+        owner_id = plan.owner_user_id
+        if not plan.has_media_items:
+            return PreparedSyncAssetsMedia(
+                change_key=change_key,
+                project_id=project_id,
+                owner_id=owner_id,
+                items_by_index={},
+                all_root_ids=(),
+                expected_rows=0,
+            )
+
+        staged_by_index: dict[int, StagedSyncMediaItem] = {}
+        staged_root_ids: list[str] = []
+        total_rows = 0
+        try:
+            for item in plan.items:
+                if item.kind == "image":
+                    assert item.source_media_id is not None and item.result_id is not None
+                    src_img = await videos.require_object(db, project_id, item.source_media_id, "image")
+                    copied_img, rows_cnt = await media_service.copy_staged(
+                        db,
+                        src_img,
+                        owner_id=owner_id,
+                        scope="project",
+                        project_id=project_id,
+                        plugin_id="drama",
+                    )
+                    copied_img_id = copied_img.id
+                    staged_root_ids.append(copied_img_id)
+                    total_rows += rows_cnt
+                    staged_by_index[item.index] = StagedSyncMediaItem(
+                        item_index=item.index,
+                        node_id=item.node_id,
+                        result_id=item.result_id,
+                        dest_type=item.dest_type,
+                        dest_id=item.dest_id,
+                        source_media_id=item.source_media_id,
+                        staged_media_id=copied_img_id,
+                    )
+                elif item.kind == "video":
+                    assert item.source_media_id is not None and item.result_id is not None
+                    src_vid = await videos.require_object(db, project_id, item.source_media_id, "video")
+                    copied_vid, vid_rows = await media_service.copy_staged(
+                        db,
+                        src_vid,
+                        owner_id=owner_id,
+                        scope="project",
+                        project_id=project_id,
+                        plugin_id="drama",
+                    )
+                    # copy_staged 后续可能 rollback 结束只读事务并使先前 ORM 实例过期，必须立即提取标量 ID。
+                    copied_vid_id = copied_vid.id
+                    staged_root_ids.append(copied_vid_id)
+                    total_rows += vid_rows
+                    staged_poster_id: str | None = None
+                    if item.source_poster_id:
+                        src_poster = await videos.require_object(db, project_id, item.source_poster_id, "image")
+                        copied_poster, poster_rows = await media_service.copy_staged(
+                            db,
+                            src_poster,
+                            owner_id=owner_id,
+                            scope="project",
+                            project_id=project_id,
+                            plugin_id="drama",
+                        )
+                        staged_poster_id = copied_poster.id
+                        staged_root_ids.append(staged_poster_id)
+                        total_rows += poster_rows
+                    staged_by_index[item.index] = StagedSyncMediaItem(
+                        item_index=item.index,
+                        node_id=item.node_id,
+                        result_id=item.result_id,
+                        dest_type=item.dest_type,
+                        dest_id=item.dest_id,
+                        source_media_id=item.source_media_id,
+                        staged_media_id=copied_vid_id,
+                        source_poster_id=item.source_poster_id,
+                        staged_poster_id=staged_poster_id,
+                    )
+        except BaseException:
+            await db.rollback()
+            if staged_root_ids:
+                await drain(
+                    media_service.discard_staged(
+                        sessionmaker,
+                        staged_root_ids,
+                        owner_id=owner_id,
+                        project_id=project_id,
+                    )
+                )
+            raise
+
+        return PreparedSyncAssetsMedia(
+            change_key=change_key,
+            project_id=project_id,
+            owner_id=owner_id,
+            items_by_index=staged_by_index,
+            all_root_ids=tuple(staged_root_ids),
+            expected_rows=total_rows,
+        )
+
+
+async def _preview_sync_assets(ctx: ToolCtx, args: CanvasSyncAssetsArgs) -> dict[str, Any]:
+    await project_access.require_project(ctx.db, ctx.user_id, ctx.project_id, "content.edit", grant_identity=ctx.grant)
+    plan = await _validate_sync_plan(ctx.db, project_id=ctx.project_id, args=args, check_lifecycle=True)
+    diff: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    item_guards: list[dict[str, Any]] = []
+    has_select = False
+    for item in plan.items:
+        if item.kind == "image":
+            if item.select:
+                has_select = True
+            diff.append(
+                {
+                    "field": f"sync.{item.index}.{item.dest_type}.{item.dest_id}",
+                    "label": f"图片入库 → {item.target_label}",
+                    "before": f"已有 {plan.asset_counts[(item.dest_type, item.dest_id)]} 张",
+                    "after": f"节点 {item.node_id[:8]}（{'设为当前主图' if item.select else '加入历史'}）",
+                }
+            )
+            item_guards.append(
+                {
+                    "index": item.index,
+                    "node_id": item.node_id,
+                    "result_id": item.result_id,
+                    "media_object_id": item.source_media_id,
+                    "dest_type": item.dest_type,
+                    "dest_id": item.dest_id,
+                    "existing_count": plan.asset_counts[(item.dest_type, item.dest_id)],
+                }
+            )
+        elif item.kind == "video":
+            if item.select:
+                has_select = True
+            diff.append(
+                {
+                    "field": f"sync.{item.index}.shot.{item.dest_id}",
+                    "label": f"视频入库 → {item.target_label}",
+                    "before": f"已有 {plan.shot_counts[item.dest_id]} 个版本",
+                    "after": f"节点 {item.node_id[:8]}（{'设为当前选用视频' if item.select else '存为候选版本'}）",
+                }
+            )
+            item_guards.append(
+                {
+                    "index": item.index,
+                    "node_id": item.node_id,
+                    "result_id": item.result_id,
+                    "media_object_id": item.source_media_id,
+                    "poster_object_id": item.source_poster_id,
+                    "dest_type": "shot",
+                    "dest_id": item.dest_id,
+                    "existing_count": plan.shot_counts[item.dest_id],
+                }
+            )
+        else:
+            mode_label = "覆盖替换原有分镜" if item.episode_mode == "replace" else "追加至现有分镜"
+            if item.episode_mode == "replace" and item.existing_shot_count > 0:
+                warnings.append(
+                    f"{item.target_label}将采用覆盖模式，替换原有的 {item.existing_shot_count} 条分镜并回收旧分镜视频"
+                )
+            diff.append(
+                {
+                    "field": f"sync.{item.index}.episode.{item.dest_id}",
+                    "label": f"脚本分镜入库 → {item.target_label}",
+                    "before": f"现有 {item.existing_shot_count} 条分镜",
+                    "after": f"{mode_label}（写入 {item.new_shot_count} 条）",
+                }
+            )
+            item_guards.append(
+                {
+                    "index": item.index,
+                    "node_id": item.node_id,
+                    "result_id": item.result_id,
+                    "dest_type": "episode_shots",
+                    "dest_id": item.dest_id,
+                    "episode_revision": item.episode_revision,
+                    "existing_shot_count": item.existing_shot_count,
+                    "new_shot_count": item.new_shot_count,
+                }
+            )
+    if has_select:
+        warnings.append("标记为立即选用的素材或分镜将替换原当前选用版本（旧版本仍保留在历史中）")
+
+    return {
+        "title": "批量将画布生成结果存回短剧资产库与分镜表",
+        "target": f"画布「{plan.canvas.name}」→ 短剧「{plan.series.title}」(共 {len(plan.items)} 项)",
+        "diff": diff,
+        "warnings": warnings,
+        "guards": [
+            {
+                "table": "drama_canvases",
+                "pk": {"id": plan.canvas.id},
+                "revision": plan.canvas.revision,
+                "items": item_guards,
+            }
+        ],
+    }
+
+
+async def _op_sync_assets(ctx: ToolCtx, args: CanvasSyncAssetsArgs) -> dict[str, Any]:
+    await project_access.require_project(ctx.db, ctx.user_id, ctx.project_id, "content.edit", grant_identity=ctx.grant)
+    plan = await _validate_sync_plan(ctx.db, project_id=ctx.project_id, args=args, check_lifecycle=True)
+
+    staged_map: dict[int, StagedSyncMediaItem] = {}
+    if plan.has_media_items:
+        prepared = ctx.prepared_media
+        if not isinstance(prepared, PreparedSyncAssetsMedia):
+            raise ConflictError("暂存媒体凭据缺失，请刷新后重新确认")
+        if prepared.project_id != plan.series.project_id or prepared.owner_id != plan.owner_user_id:
+            raise ConflictError("暂存媒体归属不匹配，请刷新后重新确认")
+        expected_media_indices = {item.index for item in plan.items if item.kind in ("image", "video")}
+        if set(prepared.items_by_index.keys()) != expected_media_indices:
+            raise ConflictError("暂存媒体清单与当前批次不一致，请刷新后重新确认")
+        for item in plan.items:
+            if item.kind not in ("image", "video"):
+                continue
+            staged = prepared.items_by_index.get(item.index)
+            if (
+                staged is None
+                or staged.node_id != item.node_id
+                or staged.result_id != item.result_id
+                or staged.dest_type != item.dest_type
+                or staged.dest_id != item.dest_id
+                or staged.source_media_id != item.source_media_id
+                or staged.source_poster_id != item.source_poster_id
+            ):
+                raise ConflictError("画布节点源结果已变化，请刷新后重新确认")
+            staged_map[item.index] = staged
+        await media_service.promote_staged(
+            ctx.db,
+            prepared.all_root_ids,
+            owner_id=plan.owner_user_id,
+            project_id=plan.series.project_id,
+            expected_rows=prepared.expected_rows,
+        )
+
+    synced_items: list[dict[str, Any]] = []
+    for item in plan.items:
+        if item.kind == "image":
+            staged = staged_map[item.index]
+            asset_image = await canvas_media.attach_promoted_asset_image(
+                ctx.db,
+                series_id=plan.series.id,
+                target_type=item.dest_type,
+                target_id=item.dest_id,
+                media_object_id=staged.staged_media_id,
+                source=item.result_source,
+                prompt=item.prompt,
+                select=item.select,
+            )
+            synced_items.append(
+                {
+                    "node_id": item.node_id,
+                    "dest_type": item.dest_type,
+                    "dest_id": item.dest_id,
+                    "asset_image_id": asset_image.id,
+                    "media_object_id": staged.staged_media_id,
+                    "is_selected": item.select,
+                }
+            )
+        elif item.kind == "video":
+            staged = staged_map[item.index]
+            assert item.result_id is not None and item.duration_ms is not None
+            version = await canvas_media.attach_promoted_shot_video(
+                ctx.db,
+                shot_id=item.dest_id,
+                canvas_id=plan.canvas.id,
+                node_id=item.node_id,
+                result_id=item.result_id,
+                media_object_id=staged.staged_media_id,
+                poster_object_id=staged.staged_poster_id,
+                duration_ms=item.duration_ms,
+                prompt=item.prompt,
+                select=item.select,
+            )
+            synced_items.append(
+                {
+                    "node_id": item.node_id,
+                    "dest_type": "shot",
+                    "dest_id": item.dest_id,
+                    "shot_video_id": version.id,
+                    "media_object_id": staged.staged_media_id,
+                    "poster_object_id": staged.staged_poster_id,
+                    "is_selected": item.select,
+                }
+            )
+        else:
+            out = await canvas_writeback.writeback_episode_shots(
+                ctx.db,
+                ctx.user_id,
+                plan.canvas.id,
+                item.node_id,
+                CanvasWritebackEpisodeShotsRequest(episode_id=item.dest_id, mode=item.episode_mode),
+            )
+            synced_items.append(
+                {
+                    "node_id": item.node_id,
+                    "dest_type": "episode_shots",
+                    "dest_id": out.episode_id,
+                    "episode_mode": item.episode_mode,
+                    "created_shot_ids": out.created_shot_ids,
+                    "total_shots": out.total_shots,
+                }
+            )
+
+    return {
+        "ok": True,
+        "action": "sync_assets",
+        "canvas_id": plan.canvas.id,
+        "synced_count": len(synced_items),
+        "items": synced_items,
+    }
+
+
 DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="drama_canvas_list",
@@ -1000,7 +2595,10 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="drama_canvas_get",
-        description="读取指定短剧画布的完整分组、节点、连线、状态以及剧内可引用资产摘要（只读）。",
+        description=(
+            "读取指定短剧画布的分组、节点（含时长与拆镜数）、连线、时间线摘要及剧内已有造型/场景/道具/分镜/剧集 ID；"
+            "支持 view=summary|nodes|sources|timeline 与分页（只读）。"
+        ),
         schema=CanvasGetArgs,
         kind="read",
         operation=_op_get_canvas,
@@ -1009,8 +2607,9 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="drama_canvas_build_graph",
         description=(
-            "在短剧画布中批量新建分组、节点（text/script/image/audio/video 或资产引用）和角色连线，"
-            "自动按拓扑排布防重叠坐标（需用户确认）。"
+            "在短剧画布中批量新建分组、节点（text/script/image/audio/video/note 或资产引用）和角色连线，"
+            "自动按拓扑排布防重叠坐标；text/script 连下游用 role='default'，reference 仅用于 image/资产引用，"
+            "first_frame/last_frame 仅用于 image→video，audio 仅用于 audio→video，note 不可连线（需用户确认）。"
         ),
         schema=CanvasBuildGraphArgs,
         kind="small",
@@ -1053,5 +2652,41 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
         operation=_op_run_nodes,
         preview_operation=_preview_run_nodes,
         extra_id_keys=frozenset({"canvas_id", "node_ids", "group_id"}),
+    ),
+    Tool(
+        name="drama_canvas_set_timeline",
+        description=(
+            "编排短剧画布底部多轨时间线（视频剪辑/转场、音频配音与配乐、字幕），支持自动按拓扑收集就绪视频、"
+            "自动挂接音频与上游台词字幕，确认后立即写入时间线；若后续需要导出成片，"
+            "请先等待本提案确认完成后再提议 drama_canvas_export（需用户确认）。"
+        ),
+        schema=CanvasSetTimelineArgs,
+        kind="small",
+        operation=_op_set_timeline,
+        preview_operation=_preview_set_timeline,
+        extra_id_keys=frozenset({"canvas_id", "node_id"}),
+    ),
+    Tool(
+        name="drama_canvas_export",
+        description=(
+            "使用画布已保存时间线（或显式片段）启动本地 FFmpeg 后台成片 MP4 导出任务（不消耗 AI 额度）。"
+            "若画布时间线尚为空，请先提议并等待用户确认 drama_canvas_set_timeline，再在续跑中调用本工具（需用户确认）。"
+        ),
+        schema=CanvasExportToolArgs,
+        kind="task",
+        operation=_op_export,
+        preview_operation=_preview_export,
+        extra_id_keys=frozenset({"canvas_id", "node_id"}),
+    ),
+    Tool(
+        name="drama_canvas_sync_assets",
+        description=(
+            "将画布中已完成的图片、视频或脚本分镜批量存回同剧已有的角色造型/场景/道具/分镜或剧集分镜表（不自动新建目标，需用户确认）。"
+        ),
+        schema=CanvasSyncAssetsArgs,
+        kind="small",
+        operation=_op_sync_assets,
+        preview_operation=_preview_sync_assets,
+        extra_id_keys=frozenset({"canvas_id", "node_id", "dest_id", "result_id"}),
     ),
 )

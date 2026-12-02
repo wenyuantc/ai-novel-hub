@@ -731,6 +731,9 @@ async def _process_calls(
                 await _result(db, job, call, {"error": "本轮最多调用 8 次工具，请直接回答或分批进行"}, commit=commit)
                 continue
             tool = await get_tool_for_db(db, call["name"])
+            # 插件工具会查询 plugins 表启用态并开启 RR 快照；在 yield 进度事件（另一连接写 tasks）
+            # 及后续 _lock_execution 加锁前必须结束该只读快照，避免 PostgreSQL REPEATABLE READ 触发 40001。
+            await finish_read()
             try:
                 args = json.loads(call["arguments"])
                 if not isinstance(args, dict):

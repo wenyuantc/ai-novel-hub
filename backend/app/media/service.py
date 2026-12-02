@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import logging
 import wave
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import ExitStack, aclosing
 from dataclasses import dataclass
 from io import BytesIO
@@ -13,7 +13,7 @@ from typing import BinaryIO
 from uuid import uuid4
 
 from PIL import Image, UnidentifiedImageError
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.images import IMAGE_EXTENSIONS, sniff_image
@@ -156,7 +156,7 @@ async def usage_of(db: AsyncSession, user_id: int) -> int:
 
 
 async def _publish(db, parts, *, owner_id, project_id, scope, plugin_id, origin, parent=None,
-                   object_id=None, write_guard=None):
+                   object_id=None, write_guard=None, staged: bool = False):
     try:
         if scope not in {"project", "user"} or (scope == "project") != (project_id is not None):
             raise BadRequestError("媒体归属范围无效")
@@ -209,6 +209,7 @@ async def _publish(db, parts, *, owner_id, project_id, scope, plugin_id, origin,
             await db.flush()
             rows.append(row)
         ids = [row.id for row in rows]
+        storage_keys = [row.storage_key for row in rows]
         await db.commit()
     except BaseException:
         await db.rollback()
@@ -217,8 +218,10 @@ async def _publish(db, parts, *, owner_id, project_id, scope, plugin_id, origin,
         # 传输不占数据库写锁。清理者保留年轻的 pending 行；删除意图禁止最后的 CAS 发布。
         # 单次传输的总时限远短于崩溃恢复的 24 小时宽限期。
         async with asyncio.timeout(6 * 3600):
-            for row, part in zip(rows, parts, strict=True):
-                await backend.put(row.storage_key, _chunks(part.file), size_hint=part.size, max_bytes=part.size)
+            for storage_key, part in zip(storage_keys, parts, strict=True):
+                await backend.put(storage_key, _chunks(part.file), size_hint=part.size, max_bytes=part.size)
+        if staged:
+            return rows[0]
         if write_guard is not None:
             await write_guard(db)
         published = await db.execute(update(MediaObject).where(
@@ -288,6 +291,37 @@ def _wrong_volume(obj: MediaObject):
 
 async def copy(db: AsyncSession, obj: MediaObject, *, owner_id: int, scope: str,
                project_id: int | None = None, plugin_id: str | None = None) -> MediaObject:
+    copied, _ = await _copy_impl(
+        db, obj, owner_id=owner_id, scope=scope, project_id=project_id, plugin_id=plugin_id, staged=False,
+    )
+    return copied
+
+
+async def copy_staged(
+    db: AsyncSession,
+    obj: MediaObject,
+    *,
+    owner_id: int,
+    scope: str,
+    project_id: int | None = None,
+    plugin_id: str | None = None,
+) -> tuple[MediaObject, int]:
+    """在独立短事务中预留并无锁传输独立副本（原件及全部派生变体），保持 status='pending' 待业务事务原子转 ready。"""
+    return await _copy_impl(
+        db, obj, owner_id=owner_id, scope=scope, project_id=project_id, plugin_id=plugin_id, staged=True,
+    )
+
+
+async def _copy_impl(
+    db: AsyncSession,
+    obj: MediaObject,
+    *,
+    owner_id: int,
+    scope: str,
+    project_id: int | None,
+    plugin_id: str | None,
+    staged: bool,
+) -> tuple[MediaObject, int]:
     if obj.parent_id is not None:
         raise BadRequestError("请选择媒体原件")
     variants = (await db.scalars(select(MediaObject).where(
@@ -304,5 +338,68 @@ async def copy(db: AsyncSession, obj: MediaObject, *, owner_id: int, scope: str,
             content.width, content.height = item.width, item.height
             content.duration_ms = item.duration_ms
             parts.append(content)
-        return await _publish(db, parts, owner_id=owner_id, project_id=project_id, scope=scope,
-                              plugin_id=plugin_id, origin="copy")
+        if staged and db.in_transaction():
+            # 结束前面读取源媒体元数据留下的只读事务，避免锁等待期间占用旧快照。
+            await db.rollback()
+        row = await _publish(
+            db, parts, owner_id=owner_id, project_id=project_id, scope=scope,
+            plugin_id=plugin_id, origin="copy", staged=staged,
+        )
+        return row, len(parts)
+
+
+async def promote_staged(
+    db: AsyncSession,
+    root_ids: Iterable[str],
+    *,
+    owner_id: int,
+    project_id: int,
+    expected_rows: int,
+) -> None:
+    """在业务根事务内原子将已暂存媒体（原件及全部派生变体）由 pending 推进为 ready。"""
+    ids = list(dict.fromkeys(root_ids))
+    if not ids:
+        if expected_rows != 0:
+            raise ConflictError("暂存媒体状态已变化，请重试")
+        return
+    published = await db.execute(
+        update(MediaObject)
+        .where(
+            or_(MediaObject.id.in_(ids), MediaObject.parent_id.in_(ids)),
+            MediaObject.status == "pending",
+            MediaObject.deleted_at.is_(None),
+            MediaObject.owner_user_id == owner_id,
+            MediaObject.project_id == project_id,
+        )
+        .values(status="ready")
+    )
+    if published.rowcount != expected_rows:
+        raise ConflictError("暂存媒体状态已变化，请重试")
+
+
+async def discard_staged(
+    sessionmaker,
+    root_ids: Iterable[str],
+    *,
+    owner_id: int,
+    project_id: int,
+) -> int:
+    """独立短事务清理仍处于 pending 的未提交暂存媒体；已原子提交为 ready 的对象绝不受影响。"""
+    ids = list(dict.fromkeys(root_ids))
+    if not ids:
+        return 0
+    now = project_lifecycle.now_utc()
+    async with sessionmaker() as db:
+        result = await db.execute(
+            update(MediaObject)
+            .where(
+                or_(MediaObject.id.in_(ids), MediaObject.parent_id.in_(ids)),
+                MediaObject.status == "pending",
+                MediaObject.deleted_at.is_(None),
+                MediaObject.owner_user_id == owner_id,
+                MediaObject.project_id == project_id,
+            )
+            .values(status="deleting", deleted_at=now)
+        )
+        await db.commit()
+        return int(result.rowcount or 0)
