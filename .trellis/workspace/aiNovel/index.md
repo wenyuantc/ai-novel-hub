@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 98
-- **Last Active**: 2026-12-02
+- **Total Sessions**: 99
+- **Last Active**: 2026-12-03
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1015 | Active |
+| `journal-2.md` | ~1040 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 99 | 2026-12-03 | AI 导演全链路闭环升级（TODOS #38）与 PG 插件工具并发冲突修复 | `e576ad7`, `26e39d7`, `17d2a24`, `830dacf` | `main` |
 | 98 | 2026-12-02 | 站内通知增加全部标记已读按钮 | `103a544`, `38f6748` | `main` |
 | 97 | 2026-12-02 | 短剧画布顶部四类模型动态切换 | `bd7b471`, `87e3bd2`, `6910cc9` | `main` |
 | 96 | 2026-12-02 | 专业摄影控制面板：一键角色三视图与电影灯光控制器（#37） | `3bd2d8e`, `e2ba18d`, `8626eeb` | `main` |

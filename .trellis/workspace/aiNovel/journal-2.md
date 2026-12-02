@@ -1013,3 +1013,28 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 99: AI 导演全链路闭环升级（TODOS #38）与 PG 插件工具并发冲突修复
+<!-- trellis-session: v=2 fp=988c304fd412cc9f -->
+
+**Date**: 2026-12-03
+**Task**: AI 导演全链路闭环升级（TODOS #38）与 PG 插件工具并发冲突修复
+**Branch**: `main`
+
+### Summary
+
+完成 TODOS #38：扩展短剧画布项目智能体白名单工具至 10 个（增强 drama_canvas_get 多视图分页/7200 字符预算/便签脱敏，新增 drama_canvas_set_timeline、drama_canvas_export、drama_canvas_sync_assets），实现两阶段无锁媒体暂存（copy_staged/promote_staged/discard_staged）、统一前后端全序排序、修复 transition_ms=0 与整集 replace 生命周期清理、上线 CanvasExportController 导出保活与四阶段导演快捷指令；并定位修复 PostgreSQL REPEATABLE READ 下 runner.py get_tool_for_db 后未 finish_read 导致 40001 并发冲突、CanvasBuildGraphArgs 批内连线角色校验与智能体同步静默 fitView。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e576ad7` | feat(drama): add staged media copy, unified timeline order, and AI director tools |
+| `26e39d7` | feat(frontend): add canvas export controller, director quick prompts, and agent closed-loop UI |
+| `17d2a24` | test(drama): add backend and frontend tests for AI director closed-loop |
+| `830dacf` | docs: sync drama spec, developer docs, README, and TODOS #38 |
+
+### Status
+
+[OK] **Completed**
