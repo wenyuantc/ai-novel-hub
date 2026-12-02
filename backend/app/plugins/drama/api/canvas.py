@@ -28,6 +28,8 @@ from app.plugins.drama.canvas_schemas import (
     CanvasGenerateGridRequest,
     CanvasImageEditOut,
     CanvasImageEditRequest,
+    CanvasModelsOut,
+    CanvasModelsPatch,
     CanvasOpsRequest,
     CanvasPatch,
     CanvasPromoteOut,
@@ -56,6 +58,7 @@ from app.plugins.drama.services import (
     canvas_export,
     canvas_image_edit,
     canvas_media,
+    canvas_models,
     canvas_refs,
     canvas_run,
     canvas_storyboard,
@@ -100,6 +103,20 @@ async def update_canvas(cid: ResourceId, body: CanvasPatch, user: EditorUser, db
 async def delete_canvas(cid: ResourceId, user: EditorUser, db: DbDep):
     await svc.delete_canvas(db, user.id, cid)
     return Response(status_code=204)
+
+
+@router.get("/canvases/{cid}/models", response_model=CanvasModelsOut)
+async def read_canvas_models(cid: ResourceId, user: EditorUser, db: DbDep, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await canvas_models.read_models(db, user.id, cid)
+
+
+@router.patch("/canvases/{cid}/models", response_model=CanvasModelsOut)
+async def update_canvas_models(
+    cid: ResourceId, body: CanvasModelsPatch, user: EditorUser, db: DbDep, response: Response,
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await canvas_models.update_models(db, user.id, cid, body)
 
 
 @router.post("/canvases/{cid}/ops", response_model=CanvasDetailOut)

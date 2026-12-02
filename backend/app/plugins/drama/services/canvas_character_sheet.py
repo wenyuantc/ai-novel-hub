@@ -17,7 +17,7 @@ from app.plugins.drama.canvas_schemas import (
 )
 from app.plugins.drama.models import DramaCharacter, DramaLook, DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import canvas_refs, canvas_run, videos
+from app.plugins.drama.services import canvas_models, canvas_refs, canvas_run, videos
 from app.plugins.drama.styles import STYLES
 from app.services import authorization_service as authz
 from app.services import project_access, project_ai_config, task_service
@@ -257,7 +257,10 @@ async def start_character_sheet(
     resolved_aspect_ratio = body.aspect_ratio or default_ratio
     output_mode = "new_node" if src.ref_type is not None else body.output_mode
     has_explicit_model = "ai_config_id" in body.model_fields_set
-    ai_config_id = body.ai_config_id if has_explicit_model else (src.settings or {}).get("ai_config_id")
+    pinned_ai_config_id = body.ai_config_id if has_explicit_model else (src.settings or {}).get("ai_config_id")
+    ai_config_id = pinned_ai_config_id
+    if ai_config_id is None:
+        ai_config_id = await canvas_models.resolve_canvas_model_id(db, canvas.id, actor_id, "image")
 
     prompt = build_character_sheet_prompt(
         body.sheet_type,
@@ -276,8 +279,8 @@ async def start_character_sheet(
         "grid_rows": rows,
         "sheet_mode": body.sheet_type,
     }
-    if ai_config_id is not None:
-        new_node_settings["ai_config_id"] = ai_config_id
+    if pinned_ai_config_id is not None:
+        new_node_settings["ai_config_id"] = pinned_ai_config_id
 
     apply_node_settings: dict[str, Any] = {
         "grid_cols": cols,
@@ -287,7 +290,7 @@ async def start_character_sheet(
     if body.aspect_ratio is not None:
         apply_node_settings["aspect_ratio"] = body.aspect_ratio
     if has_explicit_model:
-        apply_node_settings["ai_config_id"] = ai_config_id
+        apply_node_settings["ai_config_id"] = body.ai_config_id
 
     edit_spec: dict[str, Any] = {
         "mode": "character_sheet",

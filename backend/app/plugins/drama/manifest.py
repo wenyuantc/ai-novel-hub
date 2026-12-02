@@ -38,6 +38,7 @@ MANIFEST = PluginManifest(
     not_exported={
         "drama_asset_images": "原图、缩略图和生成记录属于原部署媒体存储，单书导入后可重新生成",
         "drama_episode_model_preferences": "每个操作账号选用的模型配置仅适用于当前实例",
+        "drama_canvas_model_preferences": "每个操作账号在画布选用的模型配置仅适用于当前实例",
         "drama_shot_videos": "分镜视频、海报与生成版本依赖原部署的媒体存储",
         "drama_exports": "成片文件及导出历史依赖原部署的媒体存储",
         "drama_canvas_exports": "画布时间线成片文件及导出历史依赖原部署的媒体存储",

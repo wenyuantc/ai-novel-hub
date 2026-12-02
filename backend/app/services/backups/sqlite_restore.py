@@ -22,6 +22,16 @@ def _snapshot_revision(path: Path) -> str:
         versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
         if len(versions) != 1 or not isinstance(revision := versions[0][0], str) or not revision.isdecimal():
             raise ValueError("无法识别快照的迁移版本")
+        canvas_preferences = "drama_canvas_model_preferences"
+        if (canvas_preferences in tables) != (int(revision) >= 93):
+            raise ValueError("快照的短剧画布模型偏好表与迁移版本不一致")
+        canvas_pref_columns = {
+            "canvas_id", "user_id", "text_config_id", "image_config_id", "video_config_id", "audio_config_id",
+        }
+        if canvas_preferences in tables and not canvas_pref_columns <= {
+            row[1] for row in db.execute("PRAGMA table_info(drama_canvas_model_preferences)")
+        }:
+            raise ValueError("快照的短剧画布模型偏好表不完整")
         community_plugins = {
             "community_plugin_sources": {
                 "id", "name", "repo", "branch", "index_path", "token_encrypted", "enabled", "cached_index",

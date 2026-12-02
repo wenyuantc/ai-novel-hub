@@ -16,7 +16,7 @@ from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasEdge, DramaC
 from app.plugins.drama.canvas_schemas import CanvasRefOut, CanvasRunRequest
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import canvas_lighting, canvas_refs
+from app.plugins.drama.services import canvas_lighting, canvas_models, canvas_refs
 from app.plugins.drama.services.canvas_fingerprint import FingerprintUpstream, compute_input_fingerprint
 from app.services import authorization_service as authz
 from app.services import project_access, project_ai_config, task_service
@@ -479,6 +479,10 @@ async def preview_node_inputs(
     max_images: int | None = None
     if access.can_use_ai and node.type in ("image", "video"):
         chosen_id = ai_config_id if ai_config_id is not None else (node.settings or {}).get("ai_config_id")
+        if chosen_id is None:
+            chosen_id = await canvas_models.resolve_canvas_model_id(
+                db, canvas.id, actor_id, model_type_for_node(node.type)
+            )
         try:
             binding = await project_ai_config.resolve_project_model(
                 db,
@@ -540,7 +544,14 @@ async def start_run(
         raise BadRequestError("仅图片节点支持多候选并发生成")
     project_id = series.project_id
     await project_access.require_project(db, actor_id, project_id, "ai.use")
-    ai_config_id = body.ai_config_id if body.ai_config_id is not None else node_settings.get("ai_config_id")
+    if "ai_config_id" in body.model_fields_set:
+        ai_config_id = body.ai_config_id
+    else:
+        ai_config_id = node_settings.get("ai_config_id")
+        if ai_config_id is None:
+            ai_config_id = await canvas_models.resolve_canvas_model_id(
+                db, canvas.id, actor_id, model_type_for_node(node.type)
+            )
     node_type = node.type
     params = {
         "project_id": project_id,

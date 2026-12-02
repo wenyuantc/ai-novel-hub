@@ -18,7 +18,7 @@ from app.models import Task
 from app.plugins.drama.canvas_models import DramaCanvasResult
 from app.plugins.drama.canvas_schemas import CanvasImageEditOut, CanvasImageEditRequest
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import canvas_lighting, canvas_refs, canvas_run, videos
+from app.plugins.drama.services import canvas_lighting, canvas_models, canvas_refs, canvas_run, videos
 from app.services import authorization_service as authz
 from app.services import project_access, project_ai_config, task_service
 from app.services.task_engine.admission import prepare_task_admission
@@ -506,7 +506,10 @@ async def start_image_edit(
         edit_spec["aspect_ratio"] = resolved_aspect_ratio
 
     has_explicit_model = "ai_config_id" in body.model_fields_set
-    ai_config_id = body.ai_config_id if has_explicit_model else (src.settings or {}).get("ai_config_id")
+    pinned_ai_config_id = body.ai_config_id if has_explicit_model else (src.settings or {}).get("ai_config_id")
+    ai_config_id = pinned_ai_config_id
+    if ai_config_id is None:
+        ai_config_id = await canvas_models.resolve_canvas_model_id(db, canvas.id, actor_id, "image")
     mode_label = _MODE_LABELS.get(body.mode, "图像精修")
     if body.mode == "lighting" and not body.prompt.strip() and lighting_dict is not None:
         node_summary = canvas_lighting.describe_lighting(lighting_dict)
@@ -517,8 +520,8 @@ async def start_image_edit(
     new_node_settings: dict[str, Any] = {}
     if resolved_aspect_ratio is not None:
         new_node_settings["aspect_ratio"] = resolved_aspect_ratio
-    if ai_config_id is not None:
-        new_node_settings["ai_config_id"] = ai_config_id
+    if pinned_ai_config_id is not None:
+        new_node_settings["ai_config_id"] = pinned_ai_config_id
     if lighting_dict is not None:
         new_node_settings["lighting"] = lighting_dict
     edit_spec["new_node_settings"] = new_node_settings
@@ -526,7 +529,7 @@ async def start_image_edit(
     if lighting_dict is not None:
         apply_node_settings["lighting"] = lighting_dict
     if has_explicit_model:
-        apply_node_settings["ai_config_id"] = ai_config_id
+        apply_node_settings["ai_config_id"] = body.ai_config_id
     if apply_node_settings:
         edit_spec["apply_node_settings"] = apply_node_settings
 

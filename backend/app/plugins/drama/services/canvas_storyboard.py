@@ -354,11 +354,13 @@ async def generate_grid_node(
     task_id: int | None = None
     task_key: str | None = None
     if body.auto_run:
-        run_req = CanvasRunRequest(
-            ai_config_id=body.ai_config_id,
-            expected_config_instance_key=body.expected_config_instance_key,
-            count=1,
-        )
+        run_kwargs: dict[str, Any] = {
+            "expected_config_instance_key": body.expected_config_instance_key,
+            "count": 1,
+        }
+        if "ai_config_id" in body.model_fields_set:
+            run_kwargs["ai_config_id"] = body.ai_config_id
+        run_req = CanvasRunRequest(**run_kwargs)
         task_out = await canvas_run.start_run(db, engine, actor, canvas_id, grid_node_id, run_req)
         task_id = task_out.id
         task_key = task_out.task_key

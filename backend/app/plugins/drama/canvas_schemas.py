@@ -9,7 +9,7 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.plugins.drama.episode_schemas import PositiveId, Revision, Title
+from app.plugins.drama.episode_schemas import ConfigId, PositiveId, Revision, Title
 from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 from app.schemas.task import TaskOut
 
@@ -1147,3 +1147,28 @@ class CanvasVideoEraseCapabilitiesOut(StrictModel):
     ffmpeg_delogo: bool
     deployment_external_api: bool
     supports_openai_compat_config: bool = True
+
+
+CanvasModelKind = Literal["text", "image", "video", "audio"]
+
+
+class CanvasModels(StrictModel):
+    text: ConfigId | None = None
+    image: ConfigId | None = None
+    video: ConfigId | None = None
+    audio: ConfigId | None = None
+
+
+class CanvasModelsPatch(CanvasModels):
+    expected_instances: dict[CanvasModelKind, str] = Field(default_factory=dict)
+
+    @field_validator("expected_instances")
+    @classmethod
+    def identities(cls, value: dict[CanvasModelKind, str]) -> dict[CanvasModelKind, str]:
+        if any(str(UUID(key)) != key for key in value.values()):
+            raise ValueError("模型配置身份无效")
+        return value
+
+
+class CanvasModelsOut(CanvasModels):
+    instances: dict[CanvasModelKind, str | None] = Field(default_factory=dict)

@@ -240,6 +240,7 @@ from app.plugins.drama.canvas_models import DramaCanvasComment as DramaCanvasCom
 from app.plugins.drama.canvas_models import DramaCanvasEdge as DramaCanvasEdge  # noqa: E402
 from app.plugins.drama.canvas_models import DramaCanvasExport as DramaCanvasExport  # noqa: E402
 from app.plugins.drama.canvas_models import DramaCanvasGroup as DramaCanvasGroup  # noqa: E402
+from app.plugins.drama.canvas_models import DramaCanvasModelPreference as DramaCanvasModelPreference  # noqa: E402
 from app.plugins.drama.canvas_models import DramaCanvasNode as DramaCanvasNode  # noqa: E402
 from app.plugins.drama.canvas_models import DramaCanvasResult as DramaCanvasResult  # noqa: E402
 from app.plugins.drama.canvas_models import DramaCanvasWorkflow as DramaCanvasWorkflow  # noqa: E402
