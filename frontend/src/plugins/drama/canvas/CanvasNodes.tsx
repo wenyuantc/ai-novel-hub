@@ -1,6 +1,7 @@
 import {
   AppstoreOutlined,
   BgColorsOutlined,
+  BulbOutlined,
   CameraOutlined,
   ClearOutlined,
   CheckOutlined,
@@ -10,6 +11,7 @@ import {
   EyeOutlined,
   HighlightOutlined,
   HistoryOutlined,
+  IdcardOutlined,
   PictureOutlined,
   PlayCircleOutlined,
   PlusOutlined,
@@ -28,7 +30,8 @@ import { memo, useContext, useState } from 'react'
 import MediaImage from '../../../components/media/MediaImage'
 import MediaVideo from '../../../components/media/MediaVideo'
 import { usePalette } from '../../../theme/usePalette'
-import { canAcceptIncoming, nodeTypeLabel, outputKind, refTypeLabel } from './model'
+import { describeLightingRig } from './lighting'
+import { canAcceptIncoming, nodeTypeLabel, outputKind, refTypeLabel, resolveCurrentSheetMeta } from './model'
 import {
   CanvasNodeActionContext,
   type BusinessFlowNode,
@@ -464,6 +467,7 @@ export const TextCanvasNode = memo(function TextCanvasNode({ data, selected }: N
 
 export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }: NodeProps<BusinessFlowNode>) {
   const actions = useContext(CanvasNodeActionContext)
+  const palette = usePalette()
   const { node, taskState, submitting, incomingTextCount, incomingImageCount } = data
   const connState = useConnectionTargetState(node.id, actions)
   const [inlinePromptOpen, setInlinePromptOpen] = useState(false)
@@ -482,6 +486,11 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
   const batchCandidates = !isRef
     ? (node.batch_results ?? []).filter((r) => r.status === 'ready' && Boolean(r.media_object_id))
     : []
+  const sheetMeta = resolveCurrentSheetMeta(node)
+  const canOpenCharacterSheet =
+    actions.capabilities.canGenerate &&
+    !isRunning &&
+    ((node.ref_type === 'look' && !refDeleted) || node.ref_type == null)
 
   return (
     <div
@@ -562,6 +571,36 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
                       <span>机位</span>
                     </button>
                   </Tooltip>
+                  <Tooltip title="电影灯光控制器（三点布光 / 预设 / Relight 重打光）">
+                    <button
+                      type="button"
+                      className="drama-canvas-image-mini-btn"
+                      aria-label="电影灯光控制器"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        actions.onOpenLightingModal(node.id)
+                      }}
+                    >
+                      <BulbOutlined />
+                      <span>布光</span>
+                    </button>
+                  </Tooltip>
+                  {canOpenCharacterSheet && (
+                    <Tooltip title="一键角色三视图（3×1）或 2×2 多表情设定表">
+                      <button
+                        type="button"
+                        className="drama-canvas-image-mini-btn"
+                        aria-label="一键角色三视图"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          actions.onOpenCharacterSheet(node.id)
+                        }}
+                      >
+                        <IdcardOutlined />
+                        <span>三视图</span>
+                      </button>
+                    </Tooltip>
+                  )}
                 </div>
               )}
             </>
@@ -606,6 +645,26 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
             })}
           </div>
         )}
+        {!isRef && node.settings.lighting && (
+          <button
+            type="button"
+            className="drama-canvas-lighting-badge nodrag nopan"
+            style={{
+              background: palette.canvasLighting.badgeBg,
+              color: palette.canvasLighting.badgeText,
+              borderColor: palette.canvasLighting.badgeBorder,
+            }}
+            disabled={!actions.capabilities.canEdit || isRunning}
+            title={describeLightingRig(node.settings.lighting)}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (actions.capabilities.canEdit && !isRunning) actions.onOpenLightingModal(node.id)
+            }}
+          >
+            <BulbOutlined />
+            <span>{describeLightingRig(node.settings.lighting)}</span>
+          </button>
+        )}
         {!isRef && inlinePromptOpen && (
           <textarea
             className="drama-canvas-textarea drama-canvas-inline-prompt nodrag nowheel"
@@ -622,6 +681,21 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
         {isRef && !refDeleted && node.reference?.subtitle && (
           <div className="drama-canvas-node-caption">{node.reference.subtitle}</div>
         )}
+        {isRef && !refDeleted && node.ref_type === 'look' && !mediaId && canOpenCharacterSheet && (
+          <div style={{ marginTop: 4 }}>
+            <Button
+              size="small"
+              icon={<IdcardOutlined />}
+              className="nodrag nopan"
+              onClick={(event) => {
+                event.stopPropagation()
+                actions.onOpenCharacterSheet(node.id)
+              }}
+            >
+              三视图/表情表
+            </Button>
+          </div>
+        )}
         {showError && <div className="drama-canvas-node-error">{latest.error_message}</div>}
         <NodeStatusFooter
           node={node}
@@ -632,7 +706,30 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
           extra={
             actions.capabilities.canEdit ? (
               <>
-                {mediaId && !isRunning && (
+                {sheetMeta && !isRunning && (
+                  <Tooltip
+                    title={
+                      sheetMeta.sheetType === 'turnaround_3view'
+                        ? '无边框精确拆分为 正面 / 侧面 / 背面 3 张独立参考图'
+                        : '无边框精确拆分为 4 张独立表情参考图'
+                    }
+                  >
+                    <Button
+                      size="small"
+                      type="link"
+                      icon={<AppstoreOutlined />}
+                      aria-label="拆分设定表参考图"
+                      style={{ paddingInline: 4 }}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        actions.onSplitSheet(node.id, sheetMeta)
+                      }}
+                    >
+                      拆{sheetMeta.cols * sheetMeta.rows}图
+                    </Button>
+                  </Tooltip>
+                )}
+                {!sheetMeta && mediaId && !isRunning && (
                   <Dropdown
                     trigger={['click']}
                     menu={{
@@ -663,6 +760,21 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
                       </Button>
                     </Tooltip>
                   </Dropdown>
+                )}
+                {!mediaId && !isRunning && (
+                  <Tooltip title="预先配置节点电影布光参数（生图时自动注入）">
+                    <Button
+                      size="small"
+                      type={node.settings.lighting ? 'link' : 'text'}
+                      icon={<BulbOutlined />}
+                      aria-label="配置节点电影布光"
+                      style={{ paddingInline: 4 }}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        actions.onOpenLightingModal(node.id)
+                      }}
+                    />
+                  </Tooltip>
                 )}
                 <div className="drama-canvas-candidate-pills" role="group" aria-label="生图候选张数">
                   {CANDIDATE_COUNTS.map((cnt) => (

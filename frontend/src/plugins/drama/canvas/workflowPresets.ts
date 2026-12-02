@@ -1,5 +1,6 @@
 /** 内置短剧画布工作流预设（开箱即用，与用户个人模板统一插入语义）。 */
 
+import { createDefaultLightingSettings } from './lighting'
 import type { CanvasWorkflowPreset } from './types'
 
 export const BUILTIN_WORKFLOW_PRESETS: readonly CanvasWorkflowPreset[] = [
@@ -170,6 +171,71 @@ export const BUILTIN_WORKFLOW_PRESETS: readonly CanvasWorkflowPreset[] = [
         { source_key: 'n2', target_key: 'n3' },
         { source_key: 'n2', target_key: 'n4' },
         { source_key: 'n3', target_key: 'n4' },
+      ],
+    },
+  },
+  {
+    id: 'preset-character-lighting',
+    name: '角色定妆与电影布光流',
+    description: '角色外貌设定 → 3×1 三视图设定表 → 伦勃朗电影布光定妆照，适合先定型再打光出图。',
+    graph: {
+      groups: [
+        {
+          key: 'g1',
+          title: '角色定妆与布光棚',
+          color: 'amber',
+          x: 0,
+          y: 0,
+          width: 1100,
+          height: 360,
+        },
+      ],
+      nodes: [
+        {
+          key: 'n1',
+          type: 'text',
+          x: 28,
+          y: 62,
+          width: 280,
+          height: null,
+          text: '年轻侠客，高马尾束发，玄青色织锦长袍配银纹护腕，神情冷静坚毅，全身立绘棚拍基准。',
+          settings: {},
+          group_key: 'g1',
+        },
+        {
+          key: 'n2',
+          type: 'image',
+          x: 396,
+          y: 62,
+          width: 280,
+          height: null,
+          text: '【角色三视图】正/侧/背全身设定表（无边框 3×1 等分，出图后可一键拆分为 3 张参考图）',
+          settings: {
+            aspect_ratio: '16:9',
+            grid_cols: 3,
+            grid_rows: 1,
+            sheet_mode: 'turnaround_3view',
+          },
+          group_key: 'g1',
+        },
+        {
+          key: 'n3',
+          type: 'image',
+          x: 764,
+          y: 62,
+          width: 280,
+          height: null,
+          text: '电影级半身定妆照，严格沿用角色三视图人物面容与服饰，按伦勃朗三点布光渲染。',
+          settings: {
+            aspect_ratio: '16:9',
+            lighting: createDefaultLightingSettings('rembrandt'),
+          },
+          group_key: 'g1',
+        },
+      ],
+      edges: [
+        { source_key: 'n1', target_key: 'n2' },
+        { source_key: 'n2', target_key: 'n3', role: 'reference' },
       ],
     },
   },

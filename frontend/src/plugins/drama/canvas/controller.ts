@@ -13,6 +13,7 @@ import { CanvasUndoRedoHistory, filterExecutableHistoryOps } from './history'
 import {
   applyOpsLocally,
   buildForceOverwriteOps,
+  cloneCanvasOp,
   coalesceOpList,
   coalesceOps,
   replayOpsOnServer,
@@ -154,7 +155,7 @@ export class CanvasSyncController {
       mergeKey,
     }: { recordUndo?: boolean; immediate?: boolean; label?: string; mergeKey?: string } = {},
   ): void {
-    const list = Array.isArray(ops) ? ops : [ops]
+    const list = (Array.isArray(ops) ? ops : [ops]).map(cloneCanvasOp)
     if (list.length === 0) return
     if (this.conflict !== null) {
       // 处于冲突态时仍然允许继续编辑本地副本，不丢内容，但暂停自动提交直至用户确认冲突处理方式
@@ -393,6 +394,53 @@ export class CanvasSyncController {
     if (this.disposed || fresh.revision < this.serverCanvas.revision) return
     this.serverCanvas = fresh
     this.recomputeLocal()
+    this.emit()
+  }
+
+  /**
+   * 带请求基线的三方快照合并（用于 edit-image / character-sheet 等会变更服务端 revision 的外带接口）：
+   * - 无未提交/在途本地编辑时直接接受 fresh；
+   * - 有未提交/在途编辑时，以 baseBeforeRequest 为共同祖先执行 replayOpsOnServer，
+   *   检测到参数或结构冲突立即转入 CanvasConflictState，绝不静默覆盖布光/画幅参数。
+   */
+  reconcileServerCanvas(fresh: CanvasDetail, baseBeforeRequest: CanvasDetail): void {
+    if (this.disposed || fresh.revision < this.serverCanvas.revision) return
+    if (this.conflict !== null) {
+      const replay = replayOpsOnServer(fresh, this.conflict.pendingOps, baseBeforeRequest, this.sources, this.limits)
+      this.conflict = { ...this.conflict, serverCanvas: fresh, replay }
+      this.emit()
+      return
+    }
+    const combined = coalesceOpList(this.inFlightOps, this.pendingOps)
+    if (combined.length === 0) {
+      this.serverCanvas = fresh
+      this.localCanvas = fresh
+      this.emit()
+      return
+    }
+    const replay = replayOpsOnServer(fresh, combined, baseBeforeRequest, this.sources, this.limits)
+    if (replay.canAutoReplay) {
+      this.serverCanvas = fresh
+      if (this.inFlightOps.length === 0) {
+        this.pendingOps = replay.validOps
+      }
+      this.recomputeLocal()
+      this.emit()
+      return
+    }
+    this.clearTimer()
+    const preservedLocal = applyOpsLocally(baseBeforeRequest, combined, this.sources)
+    this.inFlightOps = []
+    this.pendingOps = combined
+    this.localCanvas = preservedLocal
+    this.conflict = {
+      serverCanvas: fresh,
+      localCanvas: preservedLocal,
+      pendingOps: combined,
+      replay,
+    }
+    this.saveStatus = 'conflict'
+    this.error = '画布在请求期间发生了参数或结构改动，部分本地未保存编辑无法自动合并，请选择处理方式。'
     this.emit()
   }
 

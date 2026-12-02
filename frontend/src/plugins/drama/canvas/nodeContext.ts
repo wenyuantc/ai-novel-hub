@@ -10,6 +10,7 @@ import type {
   EdgeRole,
   GroupColor,
   NodeType,
+  ResolvedSheetMeta,
   ScriptShotItem,
 } from './types'
 
@@ -62,10 +63,13 @@ export interface CanvasNodeActions {
   onUpdateScriptShots: (nodeId: string, shots: ScriptShotItem[]) => Promise<void>
   onGenerateGrid: (nodeId: string, cols: 2 | 3, rows: 2 | 3) => void
   onSplitGrid: (nodeId: string, cols: 2 | 3, rows: 2 | 3) => void
+  onSplitSheet: (nodeId: string, meta: ResolvedSheetMeta) => void
   onExpandShots: (nodeId: string, includeAudio: boolean) => void
   onOpenEpisodeWriteback: (nodeId: string) => void
   onOpenImageStudio: (nodeId: string, mediaObjectId: string) => void
   onOpenDirectorRig: (nodeId: string) => void
+  onOpenLightingModal: (nodeId: string) => void
+  onOpenCharacterSheet: (nodeId: string) => void
   onOpenVideoErase: (nodeId: string) => void
   onRunNode: (nodeId: string) => void
   onCancelNode: (nodeId: string) => void
@@ -115,10 +119,13 @@ export const CanvasNodeActionContext = createContext<CanvasNodeActions>({
   onUpdateScriptShots: async () => {},
   onGenerateGrid: noop,
   onSplitGrid: noop,
+  onSplitSheet: noop,
   onExpandShots: noop,
   onOpenEpisodeWriteback: noop,
   onOpenImageStudio: noop,
   onOpenDirectorRig: noop,
+  onOpenLightingModal: noop,
+  onOpenCharacterSheet: noop,
   onOpenVideoErase: noop,
   onRunNode: noop,
   onCancelNode: noop,

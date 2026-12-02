@@ -3,6 +3,7 @@ import {
   AppstoreAddOutlined,
   AppstoreOutlined,
   BorderOuterOutlined,
+  BulbOutlined,
   CameraOutlined,
   CommentOutlined,
   CopyOutlined,
@@ -14,6 +15,7 @@ import {
   FolderAddOutlined,
   GroupOutlined,
   HighlightOutlined,
+  IdcardOutlined,
   InfoCircleOutlined,
   OrderedListOutlined,
   PartitionOutlined,
@@ -36,9 +38,9 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePalette } from '../../../theme/usePalette'
 import { allowedTypesForPort } from './layout'
-import { nodeTypeLabel, outputKind } from './model'
+import { nodeTypeLabel, outputKind, resolveCurrentSheetMeta } from './model'
 import type { CanvasCapabilities } from './taskState'
-import type { CanvasEdge, CanvasGroup, CanvasNode, EdgeRole, GroupColor, NodeType } from './types'
+import type { CanvasEdge, CanvasGroup, CanvasNode, EdgeRole, GroupColor, NodeType, ResolvedSheetMeta } from './types'
 
 export type CanvasMenuState =
   | { kind: 'pane'; clientX: number; clientY: number; flowX: number; flowY: number }
@@ -108,8 +110,11 @@ export interface CanvasContextMenuProps {
   onChangeEdgeRole: (sourceId: string, targetId: string, role: EdgeRole) => void
   onExtractFrame: (nodeId: string, position: 'first' | 'last', spawnNextVideo: boolean) => void
   onSplitGrid: (nodeId: string, cols: 2 | 3, rows: 2 | 3) => void
+  onSplitSheet?: (nodeId: string, meta: ResolvedSheetMeta) => void
   onOpenImageStudio: (nodeId: string, mediaObjectId: string) => void
   onOpenDirectorRig: (nodeId: string) => void
+  onOpenLightingModal?: (nodeId: string) => void
+  onOpenCharacterSheet?: (nodeId: string) => void
   onOpenPromote: (nodeId: string) => void
   onOpenEpisodeWriteback: (nodeId: string) => void
   onDisconnectNodeEdges: (nodeId: string, direction: 'in' | 'out' | 'all') => void
@@ -438,6 +443,12 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
         ? node.reference?.deleted ? null : node.reference?.media_object_id ?? null
         : node.current_result?.media_object_id ?? null
       : null
+    const sheetMeta = resolveCurrentSheetMeta(node)
+    const canCharacterSheet =
+      capabilities.canGenerate &&
+      !isRunning &&
+      node.type === 'image' &&
+      ((node.ref_type === 'look' && !node.reference?.deleted) || !isRef)
 
     return (
       <div
@@ -549,7 +560,59 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
                 <span>3D 导演机位台重拍</span>
               </span>
             </button>
+            {props.onOpenLightingModal && (
+              <button
+                type="button"
+                className="drama-canvas-menu-item"
+                onClick={() => run(() => props.onOpenLightingModal?.(node.id))}
+              >
+                <span className="drama-canvas-menu-item-main">
+                  <BulbOutlined />
+                  <span>电影灯光控制器（Relight）</span>
+                </span>
+              </button>
+            )}
           </>
+        )}
+        {!isMulti && !isRef && capabilities.canEdit && node.type === 'image' && !isRunning && !previewImgId && props.onOpenLightingModal && (
+          <button
+            type="button"
+            className="drama-canvas-menu-item"
+            onClick={() => run(() => props.onOpenLightingModal?.(node.id))}
+          >
+            <span className="drama-canvas-menu-item-main">
+              <BulbOutlined />
+              <span>配置节点电影布光参数</span>
+            </span>
+          </button>
+        )}
+        {!isMulti && canCharacterSheet && props.onOpenCharacterSheet && (
+          <button
+            type="button"
+            className="drama-canvas-menu-item"
+            onClick={() => run(() => props.onOpenCharacterSheet?.(node.id))}
+          >
+            <span className="drama-canvas-menu-item-main">
+              <IdcardOutlined />
+              <span>一键角色三视图 / 表情设定表</span>
+            </span>
+          </button>
+        )}
+        {!isMulti && !isRef && capabilities.canEdit && !isRunning && sheetMeta && props.onSplitSheet && (
+          <button
+            type="button"
+            className="drama-canvas-menu-item"
+            onClick={() => run(() => props.onSplitSheet?.(node.id, sheetMeta))}
+          >
+            <span className="drama-canvas-menu-item-main">
+              <AppstoreOutlined />
+              <span>
+                {sheetMeta.sheetType === 'turnaround_3view'
+                  ? '一键拆分为 3 张独立参考图'
+                  : '一键拆分为 4 张表情参考图'}
+              </span>
+            </span>
+          </button>
         )}
         {!isMulti && !isRef && capabilities.canEdit && node.type === 'image' && !isRunning && previewImgId && (
           <>

@@ -3,6 +3,8 @@ import type { Task } from '../../../api/types'
 import { dramaWrite } from '../write'
 import type {
   CandidateCount,
+  CanvasCharacterSheetOut,
+  CanvasCharacterSheetRequest,
   CanvasCommentCreateRequest,
   CanvasCommentList,
   CanvasCommentListQuery,
@@ -271,7 +273,10 @@ export const canvasApi = {
     nodeId: string,
     body?: {
       cols?: 2 | 3
-      rows?: 2 | 3
+      rows?: 1 | 2 | 3
+      result_id?: number | null
+      panel_labels?: string[]
+      auto_trim_border?: boolean
       trim_margin_ratio?: number
       spawn_videos?: boolean
       script_node_id?: string | null
@@ -304,6 +309,18 @@ export const canvasApi = {
     isCurrent?: () => boolean,
   ) =>
     dramaWrite<CanvasImageEditOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/edit-image`, {
+      method: 'POST',
+      body,
+      isCurrent,
+    }),
+
+  generateCharacterSheet: (
+    canvasId: number,
+    nodeId: string,
+    body: CanvasCharacterSheetRequest,
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasCharacterSheetOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/character-sheet`, {
       method: 'POST',
       body,
       isCurrent,

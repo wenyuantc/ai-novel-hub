@@ -1125,8 +1125,11 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           onChangeEdgeRole={onChangeEdgeRole}
           onExtractFrame={actions.onExtractFrame}
           onSplitGrid={actions.onSplitGrid}
+          onSplitSheet={actions.onSplitSheet}
           onOpenImageStudio={actions.onOpenImageStudio}
           onOpenDirectorRig={actions.onOpenDirectorRig}
+          onOpenLightingModal={actions.onOpenLightingModal}
+          onOpenCharacterSheet={actions.onOpenCharacterSheet}
           onOpenPromote={actions.onOpenPromote}
           onOpenEpisodeWriteback={actions.onOpenEpisodeWriteback}
           onDisconnectNodeEdges={props.onDisconnectNodeEdges}

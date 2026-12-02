@@ -2842,3 +2842,248 @@ textarea.drama-canvas-note-source,
     height: 32px;
   }
 }
+
+
+/* ==================== 专业摄影控制面板（电影布光台 / 角色三视图设定表） ==================== */
+.drama-canvas-lighting-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.drama-canvas-lighting-presets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.drama-canvas-lighting-grid {
+  display: grid;
+  grid-template-columns: 256px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.drama-canvas-lighting-panel.is-compact .drama-canvas-lighting-grid {
+  grid-template-columns: 224px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.drama-canvas-lighting-stage-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.drama-canvas-lighting-svg {
+  width: 232px;
+  height: 232px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.drama-canvas-lighting-panel.is-compact .drama-canvas-lighting-svg {
+  width: 204px;
+  height: 204px;
+}
+
+.drama-canvas-lighting-svg:active {
+  cursor: grabbing;
+}
+
+.drama-canvas-lighting-handle {
+  cursor: grab;
+}
+
+.drama-canvas-lighting-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.drama-canvas-lighting-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: var(--color-panel);
+  color: var(--color-surface-foreground);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.drama-canvas-lighting-role-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drama-canvas-lighting-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--color-surface-foreground);
+}
+
+.drama-canvas-lighting-slider-row .ant-slider {
+  margin: 4px 4px 2px;
+}
+
+.drama-canvas-lighting-kelvin-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drama-canvas-lighting-kelvin-bar {
+  height: 5px;
+  border-radius: 999px;
+  margin-top: 2px;
+  border: 1px solid var(--color-border);
+}
+
+.drama-canvas-lighting-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+
+.drama-canvas-lighting-inline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.drama-canvas-lighting-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-border);
+}
+
+.drama-canvas-lighting-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.drama-canvas-rig-lighting-toggle {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.drama-canvas-lighting-badge {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  margin-top: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: opacity 0.15s ease;
+}
+
+.drama-canvas-lighting-badge:disabled {
+  cursor: default;
+  opacity: 0.78;
+}
+
+.drama-canvas-lighting-badge span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drama-canvas-sheet-expr-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.drama-canvas-sheet-expr-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.drama-canvas-sheet-expr-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.drama-canvas-model-picker {
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.drama-canvas-model-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drama-canvas-model-picker-select {
+  flex: 1 1 260px;
+  min-width: 180px;
+}
+
+.drama-canvas-model-picker-actions {
+  flex: 0 0 auto;
+}
+
+.drama-canvas-inspector-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+@media (max-width: 720px) {
+  .drama-canvas-lighting-grid,
+  .drama-canvas-lighting-panel.is-compact .drama-canvas-lighting-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .drama-canvas-sheet-expr-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -327,6 +327,33 @@ export function useCanvasTasks({
     [followTask],
   )
 
+  /**
+   * 显式登记由 edit-image / character-sheet 等接口返回的已入队任务：
+   * - 若短任务在响应返回前已达终态，直接刷新画布（并暴露错误）绝不卡在 pending；
+   * - 若仍处于排队/运行中，立即进入全局任务追踪并建立 SSE 订阅。
+   */
+  const trackSubmittedTask = useCallback(
+    (task: Task | null | undefined, nodeId: string, aliases: readonly string[] = []) => {
+      if (!task || !hasTaskIdentity(task) || !canEditRef.current()) return
+      useTasksStore.getState().track(task)
+      if (
+        task.status === 'succeeded' ||
+        task.status === 'failed' ||
+        task.status === 'cancelled' ||
+        task.status === 'interrupted'
+      ) {
+        if ((task.status === 'failed' || task.status === 'interrupted') && task.error) {
+          setTaskError(task.error)
+        }
+        refreshRef.current()
+        return
+      }
+      if (!canFollowCanvasTask(task, { canEdit: canEditRef.current(), canUseAI: canUseAIRef.current() })) return
+      void followTask(task, nodeId, aliases)
+    },
+    [followTask],
+  )
+
   const cancelTask = useCallback(async (task: Task) => {
     try {
       await taskApi.cancel(task)
@@ -346,6 +373,7 @@ export function useCanvasTasks({
     clearError,
     syncActiveTasks,
     startNodeRun,
+    trackSubmittedTask,
     cancelTask,
   }
 }

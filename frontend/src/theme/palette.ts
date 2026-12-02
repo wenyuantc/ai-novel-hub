@@ -117,6 +117,24 @@ export interface CanvasMiniMapPalette {
   }
 }
 
+export interface CanvasLightingPalette {
+  stageBg: string
+  stageBorder: string
+  ringStroke: string
+  axisStroke: string
+  subjectFill: string
+  subjectStroke: string
+  keyColor: string
+  fillColor: string
+  rimColor: string
+  disabledColor: string
+  gelColors: Record<'none' | 'warm_amber' | 'cool_blue' | 'cyan' | 'magenta' | 'red' | 'emerald', string>
+  kelvinGradient: string
+  badgeBg: string
+  badgeText: string
+  badgeBorder: string
+}
+
 export interface ChartPalette {
   primary: string
   success: string
@@ -143,6 +161,8 @@ export interface ChartPalette {
   canvasGroups: Record<CanvasGroupColorKey, CanvasGroupTone>
   canvasNotes: Record<CanvasNoteColorKey, CanvasNoteTone>
   canvasComments: CanvasCommentPalette
+  /** 专业摄影电影布光舞台配色 */
+  canvasLighting: CanvasLightingPalette
 }
 
 const LIGHT: ChartPalette = {
@@ -195,6 +215,31 @@ const LIGHT: ChartPalette = {
     amber: { border: '#c98b2c', bg: 'rgba(250, 173, 20, 0.08)', headerBg: 'rgba(250, 173, 20, 0.18)', dot: '#b37417' },
     purple: { border: '#8757c7', bg: 'rgba(114, 46, 209, 0.06)', headerBg: 'rgba(114, 46, 209, 0.14)', dot: '#722ed1' },
     rose: { border: '#c95c63', bg: 'rgba(207, 19, 34, 0.06)', headerBg: 'rgba(207, 19, 34, 0.14)', dot: '#ac493e' },
+  },
+  canvasLighting: {
+    stageBg: '#f4f3ec',
+    stageBorder: '#cfd5c9',
+    ringStroke: '#d5dbd0',
+    axisStroke: '#c6cec2',
+    subjectFill: '#fffefb',
+    subjectStroke: '#283b33',
+    keyColor: '#d97724',
+    fillColor: '#3f76b5',
+    rimColor: '#0e9aa7',
+    disabledColor: '#9aa39b',
+    gelColors: {
+      none: '#8c968e',
+      warm_amber: '#e07b24',
+      cool_blue: '#2d74c4',
+      cyan: '#0ea5b7',
+      magenta: '#c43b8c',
+      red: '#cf2f36',
+      emerald: '#238a5e',
+    },
+    kelvinGradient: 'linear-gradient(90deg, #ff9638 0%, #ffd089 35%, #f4f6f8 58%, #9cc7ff 82%, #5ea0f5 100%)',
+    badgeBg: 'rgba(217, 119, 36, 0.12)',
+    badgeText: '#8c4c14',
+    badgeBorder: 'rgba(217, 119, 36, 0.34)',
   },
 }
 
@@ -249,6 +294,31 @@ const DARK: ChartPalette = {
     purple: { border: '#9c73d6', bg: 'rgba(133, 78, 202, 0.12)', headerBg: 'rgba(133, 78, 202, 0.24)', dot: '#b996eb' },
     rose: { border: '#d9777d', bg: 'rgba(232, 71, 73, 0.10)', headerBg: 'rgba(232, 71, 73, 0.22)', dot: '#ed9da2' },
   },
+  canvasLighting: {
+    stageBg: '#1c231f',
+    stageBorder: '#3b473d',
+    ringStroke: '#38443b',
+    axisStroke: '#465449',
+    subjectFill: '#29322c',
+    subjectStroke: '#e5eadf',
+    keyColor: '#f3a447',
+    fillColor: '#69a7f2',
+    rimColor: '#36cfc9',
+    disabledColor: '#6f7c71',
+    gelColors: {
+      none: '#8f9c91',
+      warm_amber: '#f59f45',
+      cool_blue: '#62a4f5',
+      cyan: '#3ad4df',
+      magenta: '#ec6eb8',
+      red: '#f26b6e',
+      emerald: '#4cc78d',
+    },
+    kelvinGradient: 'linear-gradient(90deg, #ff9638 0%, #ffd089 35%, #eef2f5 58%, #8fc0ff 82%, #5ea0f5 100%)',
+    badgeBg: 'rgba(243, 164, 71, 0.16)',
+    badgeText: '#f5be78',
+    badgeBorder: 'rgba(243, 164, 71, 0.4)',
+  },
 }
 
 export function chartPalette(resolved: ResolvedTheme): ChartPalette {
@@ -302,3 +372,38 @@ export const SUBTITLE_COLOR_PRESETS = [
 
 /** 二值擦除蒙版：白色擦除，黑色保留。 */
 export const VIDEO_ERASE_MASK_COLORS = { erase: '#FFFFFF', keep: '#000000' } as const
+
+const KELVIN_STOPS_LIGHT: ReadonlyArray<{ k: number; rgb: [number, number, number] }> = [
+  { k: 2700, rgb: [230, 126, 34] },
+  { k: 4000, rgb: [219, 164, 68] },
+  { k: 5600, rgb: [110, 132, 128] },
+  { k: 6800, rgb: [64, 130, 209] },
+  { k: 8000, rgb: [42, 106, 204] },
+]
+
+const KELVIN_STOPS_DARK: ReadonlyArray<{ k: number; rgb: [number, number, number] }> = [
+  { k: 2700, rgb: [255, 150, 56] },
+  { k: 4000, rgb: [255, 206, 122] },
+  { k: 5600, rgb: [230, 238, 240] },
+  { k: 6800, rgb: [130, 186, 255] },
+  { k: 8000, rgb: [92, 158, 255] },
+]
+
+/** 将 2700K–8000K 色温映射为符合明暗主题对比度的可视化颜色（全站唯一色温映射源）。 */
+export function kelvinToColor(kelvin: number, resolved: ResolvedTheme): string {
+  const clamped = Math.max(2700, Math.min(8000, Number.isFinite(kelvin) ? kelvin : 5600))
+  const stops = resolved === 'dark' ? KELVIN_STOPS_DARK : KELVIN_STOPS_LIGHT
+  for (let i = 0; i < stops.length - 1; i += 1) {
+    const a = stops[i]
+    const b = stops[i + 1]
+    if (clamped >= a.k && clamped <= b.k) {
+      const t = (clamped - a.k) / Math.max(1, b.k - a.k)
+      const r = Math.round(a.rgb[0] + (b.rgb[0] - a.rgb[0]) * t)
+      const g = Math.round(a.rgb[1] + (b.rgb[1] - a.rgb[1]) * t)
+      const bl = Math.round(a.rgb[2] + (b.rgb[2] - a.rgb[2]) * t)
+      return `rgb(${r}, ${g}, ${bl})`
+    }
+  }
+  const last = stops[stops.length - 1].rgb
+  return `rgb(${last[0]}, ${last[1]}, ${last[2]})`
+}

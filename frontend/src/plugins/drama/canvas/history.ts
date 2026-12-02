@@ -1,6 +1,15 @@
 /** 画布会话级撤销/重做历史栈（跨越 450ms 自动防抖提交，通过逆向 CanvasOp 实现完整可逆编辑）。 */
 
-import { applyOpLocally, cloneTimeline, coalesceOpList, edgeKey, validateConnection, validateEdgeRole } from './model'
+import {
+  applyOpLocally,
+  cloneCanvasOp,
+  cloneNodeSettings,
+  cloneTimeline,
+  coalesceOpList,
+  edgeKey,
+  validateConnection,
+  validateEdgeRole,
+} from './model'
 import type { CanvasDetail, CanvasOp, CanvasSources } from './types'
 
 export interface HistoryEntry {
@@ -105,7 +114,7 @@ export function buildInverseOps(
           dirty = true
         }
         if (op.settings !== undefined && prev.ref_type == null) {
-          patch.settings = { ...prev.settings }
+          patch.settings = cloneNodeSettings(prev.settings)
           dirty = true
         }
         if (dirty) undoUpdates.push(patch)
@@ -125,7 +134,7 @@ export function buildInverseOps(
           ...(prev.group_id != null ? { group_id: prev.group_id } : {}),
           ...(prev.ref_type != null && prev.ref_id != null
             ? { ref_type: prev.ref_type, ref_id: prev.ref_id }
-            : { text: prev.text, settings: { ...prev.settings } }),
+            : { text: prev.text, settings: cloneNodeSettings(prev.settings) }),
         })
         for (const edge of before.edges) {
           if (edge.source_id === prev.id || edge.target_id === prev.id) {
@@ -348,7 +357,7 @@ export class CanvasUndoRedoHistory {
   ): void {
     const meaningful = forwardOps
       .filter((op) => op.op !== 'set_viewport')
-      .map((op) => op.op === 'set_timeline' ? { ...op, timeline: cloneTimeline(op.timeline) } : op)
+      .map(cloneCanvasOp)
     if (meaningful.length === 0) return
     const undoOps = buildInverseOps(beforeCanvas, meaningful, options.sources ?? null)
     if (undoOps.length === 0) return
@@ -370,7 +379,7 @@ export class CanvasUndoRedoHistory {
     this.undoStack.push({
       label,
       undoOps,
-      redoOps: meaningful.map((op) => ({ ...op })),
+      redoOps: meaningful.map(cloneCanvasOp),
       timestamp: now,
       mergeKey: options.mergeKey,
     })

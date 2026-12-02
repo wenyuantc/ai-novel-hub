@@ -1,9 +1,11 @@
 /** 画布空间排布与子图/工作流纯逻辑（零外部图库依赖，可直接单测）。 */
 
+import { cloneLightingSettings } from './lighting'
 import {
   MAX_GROUPS_PER_CANVAS,
   MAX_NODES_PER_CANVAS,
   canAcceptIncoming,
+  cloneNodeSettings,
   createNodeId,
   outputKind,
   type CanvasLimits,
@@ -527,7 +529,7 @@ export function buildSubgraphClipboard(
       ref_type: n.ref_type,
       ref_id: n.ref_id,
       text: n.text,
-      settings: { ...n.settings },
+      settings: cloneNodeSettings(n.settings),
       group_key: n.group_id ? (groupKeyMap.get(n.group_id) ?? null) : null,
     }
   })
@@ -600,7 +602,7 @@ export function buildPasteClipboardOps(
       ...(mappedGroup != null ? { group_id: mappedGroup } : {}),
       ...(n.ref_type != null && n.ref_id != null
         ? { ref_type: n.ref_type, ref_id: n.ref_id }
-        : { text: n.text, settings: { ...n.settings } }),
+        : { text: n.text, settings: cloneNodeSettings(n.settings) }),
     })
   }
 
@@ -683,6 +685,12 @@ export function extractWorkflowGraph(
       if (normalizedType !== 'text' && normalizedType !== 'note' && n.settings.aspect_ratio) {
         cleanedSettings.aspect_ratio = n.settings.aspect_ratio
       }
+      if (normalizedType === 'image') {
+        if (n.settings.grid_cols !== undefined) cleanedSettings.grid_cols = n.settings.grid_cols
+        if (n.settings.grid_rows !== undefined) cleanedSettings.grid_rows = n.settings.grid_rows
+        if (n.settings.sheet_mode !== undefined) cleanedSettings.sheet_mode = n.settings.sheet_mode
+        if (n.settings.lighting) cleanedSettings.lighting = cloneLightingSettings(n.settings.lighting)
+      }
       if (normalizedType === 'video') {
         if (n.settings.duration_seconds !== undefined) {
           cleanedSettings.duration_seconds = n.settings.duration_seconds
@@ -745,7 +753,7 @@ export function buildWorkflowInsertOps(
       ref_type: null,
       ref_id: null,
       text: n.text,
-      settings: { ...n.settings },
+      settings: cloneNodeSettings(n.settings),
       group_key: n.group_key,
     })),
     edges: graph.edges.map((e) => ({ ...e })),

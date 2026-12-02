@@ -1,11 +1,16 @@
 import {
+  AppstoreOutlined,
+  BulbOutlined,
   CheckCircleOutlined,
   ClearOutlined,
   CloseOutlined,
   CommentOutlined,
   CopyOutlined,
   DeleteOutlined,
+  IdcardOutlined,
+  ReloadOutlined,
   SendOutlined,
+  SettingOutlined,
   StopOutlined,
   ThunderboltOutlined,
   UploadOutlined,
@@ -13,6 +18,7 @@ import {
 } from '@ant-design/icons'
 import {
   Alert,
+  App,
   Button,
   Divider,
   Empty,
@@ -25,18 +31,23 @@ import {
   Space,
   Spin,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd'
 import { useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { PROVIDER_LABELS } from '../../../api/aiConfigs'
 import { errorMessage } from '../../../api/client'
 import type { AIConfig } from '../../../api/types'
 import MediaImage from '../../../components/media/MediaImage'
 import MediaVideo from '../../../components/media/MediaVideo'
+import { useAIConfigStore } from '../../../stores/aiConfigs'
 import { formatTime } from '../../../utils/time'
 import { canvasApi } from './api'
 import { useDramaSettings } from '../settings'
 import { CanvasNoteEditor } from './CanvasNoteNode'
-import { nodeDisplayTitle, nodeTypeLabel, refTypeLabel } from './model'
+import { describeLightingRig } from './lighting'
+import { nodeDisplayTitle, nodeTypeLabel, refTypeLabel, resolveCurrentSheetMeta } from './model'
 import {
   findPromoteTarget,
   promoteTargetsForNode,
@@ -50,6 +61,7 @@ import type {
   CanvasResult,
   CanvasSources,
   ImageAspectRatio,
+  ResolvedSheetMeta,
   ResultSource,
   ResultStatus,
   VideoAspectRatio,
@@ -176,6 +188,9 @@ export default function NodeDetailsPanel({
   onDeleteNode,
   onOpenPromote,
   onOpenVideoErase,
+  onOpenLightingModal,
+  onOpenCharacterSheet,
+  onSplitSheet,
   canComment = false,
   onOpenComments,
   onOpenVideoReview,
@@ -203,14 +218,21 @@ export default function NodeDetailsPanel({
   onDeleteNode: (nodeId: string) => void
   onOpenPromote: (nodeId: string, resultId: number | null) => void
   onOpenVideoErase: (nodeId: string) => void
+  onOpenLightingModal?: (nodeId: string) => void
+  onOpenCharacterSheet?: (nodeId: string) => void
+  onSplitSheet?: (nodeId: string, meta: ResolvedSheetMeta) => void
   canComment?: boolean
   onOpenComments?: (nodeId: string) => void
   onOpenVideoReview?: (nodeId: string) => void
 }) {
+  const { message } = App.useApp()
+  const configsLoading = useAIConfigStore((s) => s.loading)
+  const loadConfigs = useAIConfigStore((s) => s.load)
   const settings = useDramaSettings()
   const resultsFull = node.result_count >= settings.max_results_per_node
   const isRef = node.ref_type != null
   const isNote = node.type === 'note'
+  const sheetMeta = resolveCurrentSheetMeta(node)
   const isRunning =
     Boolean(taskState) ||
     node.latest_result?.status === 'pending' ||
@@ -225,10 +247,14 @@ export default function NodeDetailsPanel({
   const [inputs, setInputs] = useState<CanvasInputsPreview | null>(null)
   const [playingResultId, setPlayingResultId] = useState<number | null>(null)
 
+  const targetModelType = node.type === 'script' ? 'text' : node.type
   const matchingConfigs = useMemo(
-    () => aiConfigs.filter((cfg) => cfg.model_type === node.type),
-    [aiConfigs, node.type],
+    () => aiConfigs.filter((cfg) => cfg.model_type === targetModelType),
+    [aiConfigs, targetModelType],
   )
+  const isMissingSavedModel =
+    node.settings.ai_config_id != null &&
+    !matchingConfigs.some((cfg) => cfg.id === node.settings.ai_config_id)
 
   useEffect(() => {
     if (isNote || isRef || !persisted) return
@@ -385,6 +411,16 @@ export default function NodeDetailsPanel({
           )}
           {capabilities.canEdit && (
             <>
+            {node.ref_type === 'look' && !node.reference?.deleted && capabilities.canGenerate && onOpenCharacterSheet && (
+              <Button icon={<IdcardOutlined />} disabled={isRunning || submitting} onClick={() => onOpenCharacterSheet(node.id)}>
+                一键角色三视图 / 表情设定表
+              </Button>
+            )}
+            {node.type === 'image' && !node.reference?.deleted && node.reference?.media_object_id && capabilities.canGenerate && onOpenLightingModal && (
+              <Button icon={<BulbOutlined />} disabled={isRunning || submitting} onClick={() => onOpenLightingModal(node.id)}>
+                电影布光重打光（派生新节点）
+              </Button>
+            )}
             {node.type === 'video' && !node.reference?.deleted && node.reference?.media_object_id && (
               <Button icon={<ClearOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoErase(node.id)}>
                 去字幕/水印（派生新视频）
@@ -423,21 +459,63 @@ export default function NodeDetailsPanel({
           {capabilities.canEdit && (
             <Space direction="vertical" style={{ width: '100%' }} size={8}>
               <div>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  生成模型（{nodeTypeLabel(node.type)}）
-                </Typography.Text>
+                <div className="drama-canvas-inspector-model-head">
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    生成模型（{nodeTypeLabel(node.type)}）
+                  </Typography.Text>
+                  <Space size={2}>
+                    <Tooltip title="刷新最新模型配置">
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<ReloadOutlined />}
+                        loading={configsLoading}
+                        aria-label="刷新模型配置"
+                        onClick={() =>
+                          void loadConfigs(true)
+                            .then(() => message.success('已刷新最新模型配置'))
+                            .catch((err) => message.error(errorMessage(err)))
+                        }
+                      />
+                    </Tooltip>
+                    <Tooltip title="在新标签页管理或修改模型配置">
+                      <Link to="/settings/ai" target="_blank" rel="noopener noreferrer">
+                        <Button size="small" type="link" icon={<SettingOutlined />} style={{ paddingInline: 4 }}>
+                          修改模型
+                        </Button>
+                      </Link>
+                    </Tooltip>
+                  </Space>
+                </div>
                 <Select
                   style={{ width: '100%', marginTop: 4 }}
                   size="small"
                   allowClear
+                  showSearch
+                  optionFilterProp="searchText"
+                  loading={configsLoading}
                   placeholder="跟随作品/账号默认模型"
-                  value={node.settings.ai_config_id ?? undefined}
+                  value={isMissingSavedModel ? undefined : (node.settings.ai_config_id ?? undefined)}
                   options={matchingConfigs.map((cfg) => ({
                     value: cfg.id,
-                    label: `${cfg.name}（${cfg.model}）${cfg.is_default ? ' · 默认' : ''}`,
+                    searchText: `${cfg.name} ${cfg.model} ${PROVIDER_LABELS[cfg.provider] ?? cfg.provider}`,
+                    label: `${cfg.name}（${PROVIDER_LABELS[cfg.provider] ?? cfg.provider} · ${cfg.model}）${cfg.is_default ? ' · 默认' : ''}`,
                   }))}
                   onChange={(value) => updateSetting('ai_config_id', value)}
                 />
+                {isMissingSavedModel && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginTop: 6 }}
+                    message="原绑定模型已删除，请重新选择或改用默认模型"
+                    action={
+                      <Button size="small" onClick={() => updateSetting('ai_config_id', undefined)}>
+                        改用默认
+                      </Button>
+                    }
+                  />
+                )}
               </div>
 
               {(node.type === 'image' || node.type === 'video') && (
@@ -457,6 +535,41 @@ export default function NodeDetailsPanel({
                     }))}
                     onChange={(value) => updateSetting('aspect_ratio', value)}
                   />
+                </div>
+              )}
+
+              {node.type === 'image' && (
+                <div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    电影布光控制
+                  </Typography.Text>
+                  <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <Typography.Text type={node.settings.lighting ? undefined : 'secondary'} style={{ fontSize: 12 }}>
+                      {node.settings.lighting ? describeLightingRig(node.settings.lighting) : '未配置（可在生图前预设或对成图重打光）'}
+                    </Typography.Text>
+                    <Space size={6} wrap>
+                      {onOpenLightingModal && (
+                        <Button
+                          size="small"
+                          icon={<BulbOutlined />}
+                          disabled={isRunning || submitting}
+                          onClick={() => onOpenLightingModal(node.id)}
+                        >
+                          {node.settings.lighting ? '编辑布光 / 重打光' : '打开电影布光台'}
+                        </Button>
+                      )}
+                      {node.settings.lighting && (
+                        <Button
+                          size="small"
+                          danger
+                          disabled={isRunning || submitting}
+                          onClick={() => updateSetting('lighting', undefined)}
+                        >
+                          清除布光
+                        </Button>
+                      )}
+                    </Space>
+                  </div>
                 </div>
               )}
 
@@ -526,6 +639,26 @@ export default function NodeDetailsPanel({
                   onClick={() => onTriggerUpload(node.id)}
                 >
                   上传
+                </Button>
+              )}
+              {node.type === 'image' && capabilities.canGenerate && onOpenCharacterSheet && (
+                <Button
+                  icon={<IdcardOutlined />}
+                  disabled={isRunning || submitting}
+                  onClick={() => onOpenCharacterSheet(node.id)}
+                >
+                  三视图/表情表
+                </Button>
+              )}
+              {sheetMeta && onSplitSheet && (
+                <Button
+                  type="primary"
+                  ghost
+                  icon={<AppstoreOutlined />}
+                  disabled={isRunning || submitting}
+                  onClick={() => onSplitSheet(node.id, sheetMeta)}
+                >
+                  拆分为 {sheetMeta.cols * sheetMeta.rows} 张参考图
                 </Button>
               )}
               {node.type === 'video' && node.current_result?.status === 'ready' && node.current_result.media_object_id && (

@@ -70,6 +70,8 @@ import {
   type SubgraphClipboard,
 } from './layout'
 import {
+  cloneCanvas,
+  cloneNodeSettings,
   createNodeId,
   buildNoteSettings,
   nodeDisplayTitle,
@@ -79,14 +81,19 @@ import {
   validateEdgeRole,
 } from './model'
 import type { CanvasNodeActions } from './nodeContext'
+import CanvasCharacterSheetModal from './CanvasCharacterSheetModal'
 import CanvasDirectorRigModal from './CanvasDirectorRigModal'
 import CanvasImageStudioModal from './CanvasImageStudioModal'
+import CanvasLightingModal from './CanvasLightingModal'
 import CanvasWritebackModal from './CanvasWritebackModal'
+import { resolveImageRequestModel } from './lighting'
 import NodeDetailsPanel from './NodeDetails'
 import { canvasCapabilities } from './taskState'
 import type {
+  CanvasCharacterSheetRequest,
   CanvasDetail,
   CanvasImageEditRequest,
+  CanvasLightingSettings,
   CanvasNodeSettings,
   CanvasOp,
   CanvasViewport,
@@ -95,6 +102,7 @@ import type {
   EdgeRole,
   GroupColor,
   NodeType,
+  ResolvedSheetMeta,
   ScriptShotItem,
 } from './types'
 import { useCanvasTasks } from './useCanvasTasks'
@@ -205,6 +213,8 @@ function CanvasWorkspace({
   const reviewSeekNonce = useRef(0)
   const [imageStudioTarget, setImageStudioTarget] = useState<{ nodeId: string; mediaObjectId: string } | null>(null)
   const [directorRigNodeId, setDirectorRigNodeId] = useState<string | null>(null)
+  const [lightingModalNodeId, setLightingModalNodeId] = useState<string | null>(null)
+  const [characterSheetNodeId, setCharacterSheetNodeId] = useState<string | null>(null)
   const [videoEraseNodeId, setVideoEraseNodeId] = useState<string | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [saveWfDraft, setSaveWfDraft] = useState<{
@@ -285,7 +295,7 @@ function CanvasWorkspace({
     onRefresh: refreshFromServer,
   })
 
-  const { syncActiveTasks, startNodeRun, cancelTask, byNode } = tasks
+  const { syncActiveTasks, startNodeRun, trackSubmittedTask, cancelTask, byNode } = tasks
   const byNodeRef = useRef(byNode)
   useEffect(() => {
     byNodeRef.current = byNode
@@ -1389,12 +1399,50 @@ function CanvasWorkspace({
       if (!canEditNow()) return
       const ready = await ensureSavedBeforeNodeAction()
       if (!ready) return
+      const baseCanvas = cloneCanvas(controller.getSnapshot().serverCanvas)
       try {
         const out = await canvasApi.splitGrid(cid, nodeId, { cols, rows, spawn_videos: true }, canEditNow)
-        controller.acceptServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] })
+        controller.reconcileServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] }, baseCanvas)
         const firstId = out.image_node_ids[0]
         if (firstId) setTimeout(() => graphHandleRef.current?.focusNode(firstId), 80)
         message.success(`已将宫格图切分为 ${out.image_node_ids.length} 组独立镜头流`)
+      } catch (e) {
+        message.error(errorMessage(e))
+      }
+    },
+    [canEditNow, ensureSavedBeforeNodeAction, cid, controller, message],
+  )
+
+  const handleSplitSheet = useCallback(
+    async (nodeId: string, meta: ResolvedSheetMeta) => {
+      if (!canEditNow()) return
+      const ready = await ensureSavedBeforeNodeAction()
+      if (!ready) return
+      const baseCanvas = cloneCanvas(controller.getSnapshot().serverCanvas)
+      try {
+        const out = await canvasApi.splitGrid(
+          cid,
+          nodeId,
+          {
+            cols: meta.cols,
+            rows: meta.rows,
+            result_id: meta.resultId,
+            panel_labels: meta.panelLabels,
+            auto_trim_border: false,
+            trim_margin_ratio: 0,
+            spawn_videos: false,
+            group_title: meta.sheetType === 'turnaround_3view' ? '角色三视图参考拆分' : '角色多表情参考拆分',
+          },
+          canEditNow,
+        )
+        controller.reconcileServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] }, baseCanvas)
+        const firstId = out.image_node_ids[0]
+        if (firstId) setTimeout(() => graphHandleRef.current?.focusNode(firstId), 80)
+        if (out.warnings && out.warnings.length > 0) {
+          message.warning(`已拆分为 ${out.image_node_ids.length} 张参考图；${out.warnings.join('；')}`)
+        } else {
+          message.success(`已无边框精确拆分为 ${out.image_node_ids.length} 张独立角色参考图`)
+        }
       } catch (e) {
         message.error(errorMessage(e))
       }
@@ -1591,6 +1639,8 @@ function CanvasWorkspace({
         Boolean(videoReviewTarget) ||
         Boolean(imageStudioTarget) ||
         Boolean(directorRigNodeId) ||
+        Boolean(lightingModalNodeId) ||
+        Boolean(characterSheetNodeId) ||
         Boolean(videoEraseNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === videoEraseNodeId))
       ) {
         return
@@ -1717,6 +1767,8 @@ function CanvasWorkspace({
     commentPlacementMode,
     imageStudioTarget,
     directorRigNodeId,
+    lightingModalNodeId,
+    characterSheetNodeId,
     videoEraseNodeId,
     selectedNodeIds,
     clipboard,
@@ -1745,34 +1797,97 @@ function CanvasWorkspace({
       if (!canEditNow() || !canUseAINow()) return
       const ready = await ensureSavedBeforeNodeAction()
       if (!ready) return
+      const baseCanvas = cloneCanvas(controller.getSnapshot().serverCanvas)
       const curNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === sourceNodeId)
-      const chosenId = curNode?.settings.ai_config_id ?? null
-      const seenImg = aiConfigs.find(
-        (cfg) =>
-          (chosenId != null && cfg.id === chosenId) ||
-          (chosenId == null && cfg.model_type === 'image' && cfg.is_default),
-      )
-      const out = await canvasApi.editImage(
-        cid,
-        sourceNodeId,
-        {
-          ...req,
-          ai_config_id: seenImg?.id ?? undefined,
-          expected_config_instance_key: seenImg?.instance_key ?? undefined,
-        },
-        canEditNow,
-      )
+      const modelPayload = resolveImageRequestModel(req, curNode?.settings.ai_config_id, aiConfigs)
+      const payload: CanvasImageEditRequest = {
+        ...req,
+        ...(modelPayload.hasExplicitModel
+          ? { ai_config_id: modelPayload.ai_config_id ?? null }
+          : modelPayload.ai_config_id != null
+            ? { ai_config_id: modelPayload.ai_config_id }
+            : {}),
+        expected_config_instance_key: modelPayload.expected_config_instance_key,
+      }
+      const out = await canvasApi.editImage(cid, sourceNodeId, payload, canEditNow)
       if (out.canvas) {
-        controller.acceptServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] })
+        controller.reconcileServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] }, baseCanvas)
+      } else {
+        refreshFromServer()
+      }
+      if (out.task) {
+        trackSubmittedTask(out.task, out.node_id)
       } else {
         refreshFromServer()
       }
       if (out.node_id !== sourceNodeId) {
         setTimeout(() => graphHandleRef.current?.focusNode(out.node_id), 80)
       }
-      message.success('图像精修任务已发起，完成后将自动刷新结果')
+      message.success(req.mode === 'lighting' ? '电影重打光任务已发起，完成后将自动刷新结果' : '图像精修任务已发起，完成后将自动刷新结果')
     },
-    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, controller, aiConfigs, cid, refreshFromServer, message],
+    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, controller, aiConfigs, cid, refreshFromServer, trackSubmittedTask, message],
+  )
+
+  const handleSubmitCharacterSheet = useCallback(
+    async (sourceNodeId: string, req: CanvasCharacterSheetRequest) => {
+      if (!canEditNow() || !canUseAINow()) return
+      const ready = await ensureSavedBeforeNodeAction()
+      if (!ready) return
+      const baseCanvas = cloneCanvas(controller.getSnapshot().serverCanvas)
+      const curNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === sourceNodeId)
+      const modelPayload = resolveImageRequestModel(req, curNode?.settings.ai_config_id, aiConfigs)
+      const payload: CanvasCharacterSheetRequest = {
+        ...req,
+        ...(modelPayload.hasExplicitModel
+          ? { ai_config_id: modelPayload.ai_config_id ?? null }
+          : modelPayload.ai_config_id != null
+            ? { ai_config_id: modelPayload.ai_config_id }
+            : {}),
+        expected_config_instance_key: modelPayload.expected_config_instance_key,
+      }
+      const out = await canvasApi.generateCharacterSheet(cid, sourceNodeId, payload, canEditNow)
+      controller.reconcileServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] }, baseCanvas)
+      trackSubmittedTask(out.task, out.node_id)
+      if (out.node_id !== sourceNodeId) {
+        setTimeout(() => graphHandleRef.current?.focusNode(out.node_id), 80)
+      }
+      message.success(
+        req.sheet_type === 'turnaround_3view'
+          ? '角色三视图（3×1）任务已发起，出图后可一键拆分为 3 张参考图'
+          : '2×2 多表情设定表任务已发起，出图后可一键拆分为 4 张表情参考图',
+      )
+    },
+    [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, controller, aiConfigs, cid, trackSubmittedTask, message],
+  )
+
+  const handleSaveNodeLighting = useCallback(
+    (nodeId: string, nextLighting: CanvasLightingSettings | null, nextAiConfigId?: number | null) => {
+      if (!canEditNow()) return
+      const curNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nodeId)
+      if (!curNode || curNode.ref_type != null || curNode.type !== 'image') return
+      const nextSettings = cloneNodeSettings(curNode.settings)
+      if (nextLighting) {
+        nextSettings.lighting = nextLighting
+      } else {
+        delete nextSettings.lighting
+      }
+      if (nextAiConfigId !== undefined) {
+        if (nextAiConfigId === null) {
+          delete nextSettings.ai_config_id
+        } else {
+          nextSettings.ai_config_id = nextAiConfigId
+        }
+      }
+      handleSettingsChange(nodeId, nextSettings)
+      message.success(
+        nextLighting
+          ? nextAiConfigId !== undefined
+            ? '电影布光参数与所选图片模型已保存到节点'
+            : '电影布光参数已保存到节点，生图时将自动注入'
+          : '已清除节点电影布光参数',
+      )
+    },
+    [canEditNow, controller, handleSettingsChange, message],
   )
 
   const handleOpenVideoErase = useCallback((nodeId: string) => {
@@ -1831,10 +1946,13 @@ function CanvasWorkspace({
       onUpdateScriptShots: handleUpdateScriptShots,
       onGenerateGrid: (nid, cols, rows) => void handleGenerateGrid(nid, cols, rows),
       onSplitGrid: (nid, cols, rows) => void handleSplitGrid(nid, cols, rows),
+      onSplitSheet: (nid, meta) => void handleSplitSheet(nid, meta),
       onExpandShots: (nid, includeAudio) => void handleExpandShots(nid, includeAudio),
       onOpenEpisodeWriteback: (nid) => setPromoteTarget({ nodeId: nid, resultId: null, mode: 'episode_shots' }),
       onOpenImageStudio: (nid, mediaObjectId) => setImageStudioTarget({ nodeId: nid, mediaObjectId }),
       onOpenDirectorRig: (nid) => setDirectorRigNodeId(nid),
+      onOpenLightingModal: (nid) => setLightingModalNodeId(nid),
+      onOpenCharacterSheet: (nid) => setCharacterSheetNodeId(nid),
       onOpenVideoErase: handleOpenVideoErase,
       onRunNode: (nid) => void handleRunNode(nid),
       onCancelNode: handleCancelNode,
@@ -1875,6 +1993,7 @@ function CanvasWorkspace({
       handleUpdateScriptShots,
       handleGenerateGrid,
       handleSplitGrid,
+      handleSplitSheet,
       handleExpandShots,
       handleOpenVideoErase,
       handleRunNode,
@@ -1902,6 +2021,13 @@ function CanvasWorkspace({
   const directorRigNode = directorRigNodeId
     ? canvas.nodes.find((n) => n.id === directorRigNodeId) ?? null
     : null
+  const lightingModalNode = lightingModalNodeId
+    ? canvas.nodes.find((n) => n.id === lightingModalNodeId) ?? null
+    : null
+  const characterSheetNode = characterSheetNodeId
+    ? canvas.nodes.find((n) => n.id === characterSheetNodeId) ?? null
+    : null
+  const imageConfigs = useMemo(() => aiConfigs.filter((cfg) => cfg.model_type === 'image'), [aiConfigs])
   const videoEraseNode = videoEraseNodeId ? canvas.nodes.find((node) => node.id === videoEraseNodeId) ?? null : null
   const conflict = snapshot.conflict
   const showInspector = inspectorOpen && Boolean(selectedNode)
@@ -2197,6 +2323,7 @@ function CanvasWorkspace({
           focusedCommentId={selectedCommentId}
           shortcutsBlocked={commentsOpen || Boolean(videoReviewTarget) || Boolean(previewTarget)
             || renameOpen || shortcutsOpen || Boolean(imageStudioTarget) || Boolean(directorRigNodeId)
+            || Boolean(lightingModalNodeId) || Boolean(characterSheetNodeId)
             || Boolean(videoEraseNodeId) || Boolean(promoteTarget) || Boolean(saveWfDraft)}
           canvas={canvas}
           selectedNodeId={selectedNodeId}
@@ -2276,6 +2403,9 @@ function CanvasWorkspace({
               onDeleteNode={handleDeleteSingleNode}
               onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
               onOpenVideoErase={handleOpenVideoErase}
+              onOpenLightingModal={(nid) => setLightingModalNodeId(nid)}
+              onOpenCharacterSheet={(nid) => setCharacterSheetNodeId(nid)}
+              onSplitSheet={(nid, meta) => void handleSplitSheet(nid, meta)}
               canComment={review.canComment}
               onOpenComments={handleOpenComments}
               onOpenVideoReview={handleOpenVideoReview}
@@ -2371,6 +2501,9 @@ function CanvasWorkspace({
             onDeleteNode={handleDeleteSingleNode}
             onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
             onOpenVideoErase={handleOpenVideoErase}
+            onOpenLightingModal={(nid) => setLightingModalNodeId(nid)}
+            onOpenCharacterSheet={(nid) => setCharacterSheetNodeId(nid)}
+            onSplitSheet={(nid, meta) => void handleSplitSheet(nid, meta)}
               canComment={review.canComment}
               onOpenComments={handleOpenComments}
               onOpenVideoReview={handleOpenVideoReview}
@@ -2445,6 +2578,7 @@ function CanvasWorkspace({
           open
           node={imageStudioNode}
           mediaObjectId={imageStudioTarget.mediaObjectId}
+          imageConfigs={imageConfigs}
           onClose={() => setImageStudioTarget(null)}
           onSubmit={(req) => handleSubmitImageEdit(imageStudioNode.id, req)}
         />
@@ -2456,8 +2590,43 @@ function CanvasWorkspace({
           key={directorRigNode.id}
           open
           node={directorRigNode}
+          imageConfigs={imageConfigs}
           onClose={() => setDirectorRigNodeId(null)}
           onSubmit={(req) => handleSubmitImageEdit(directorRigNode.id, req)}
+        />
+      )}
+
+      {/* 电影灯光控制器弹窗（专业摄影控制面板） */}
+      {lightingModalNode && capabilities.canEdit && (
+        <CanvasLightingModal
+          key={lightingModalNode.id}
+          open
+          node={lightingModalNode}
+          hasImage={Boolean(
+            lightingModalNode.ref_type != null
+              ? !lightingModalNode.reference?.deleted && lightingModalNode.reference?.media_object_id
+              : lightingModalNode.current_result?.status === 'ready' && lightingModalNode.current_result.media_object_id,
+          )}
+          canEdit={capabilities.canEdit}
+          canGenerate={capabilities.canGenerate}
+          imageConfigs={imageConfigs}
+          onClose={() => setLightingModalNodeId(null)}
+          onSubmitRelight={(req) => handleSubmitImageEdit(lightingModalNode.id, req)}
+          onSaveNodeLighting={(nextLighting, nextAiConfigId) =>
+            handleSaveNodeLighting(lightingModalNode.id, nextLighting, nextAiConfigId)
+          }
+        />
+      )}
+
+      {/* 一键角色三视图与 2×2 多表情设定表弹窗 */}
+      {characterSheetNode && capabilities.canGenerate && (
+        <CanvasCharacterSheetModal
+          key={characterSheetNode.id}
+          open
+          node={characterSheetNode}
+          imageConfigs={imageConfigs}
+          onClose={() => setCharacterSheetNodeId(null)}
+          onSubmit={(req) => handleSubmitCharacterSheet(characterSheetNode.id, req)}
         />
       )}
 

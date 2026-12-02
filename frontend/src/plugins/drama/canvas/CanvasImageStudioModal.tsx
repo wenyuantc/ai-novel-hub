@@ -1,4 +1,5 @@
 import {
+  BulbOutlined,
   ClearOutlined,
   ExpandOutlined,
   HighlightOutlined,
@@ -10,8 +11,18 @@ import {
 import { Alert, Button, Input, Modal, Radio, Slider, Space, Tabs, Typography } from 'antd'
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { buildUrl, errorMessage } from '../../../api/client'
+import type { AIConfig } from '../../../api/types'
 import { usePalette } from '../../../theme/usePalette'
-import type { CanvasImageEditRequest, CanvasNode, ImageEditMode } from './types'
+import CanvasImageModelPicker from './CanvasImageModelPicker'
+import CanvasLightingControls from './CanvasLightingControls'
+import {
+  checkImageModelCapability,
+  cloneLightingSettings,
+  createDefaultLightingSettings,
+  hasActiveLight,
+  resolveSelectedImageModel,
+} from './lighting'
+import type { CanvasImageEditRequest, CanvasLightingSettings, CanvasNode, ImageAspectRatio, ImageEditMode } from './types'
 
 type StudioTab = Exclude<ImageEditMode, 'camera_angle'>
 
@@ -25,6 +36,7 @@ export interface CanvasImageStudioModalProps {
   open: boolean
   node: CanvasNode
   mediaObjectId: string
+  imageConfigs: readonly AIConfig[]
   initialMode?: StudioTab
   onClose: () => void
   onSubmit: (req: CanvasImageEditRequest) => Promise<void>
@@ -34,6 +46,7 @@ export default function CanvasImageStudioModal({
   open,
   node,
   mediaObjectId,
+  imageConfigs,
   initialMode = 'inpaint',
   onClose,
   onSubmit,
@@ -41,6 +54,7 @@ export default function CanvasImageStudioModal({
   const palette = usePalette()
   const isRef = node.ref_type != null
   const [tab, setTab] = useState<StudioTab>(initialMode)
+  const [selectedConfigId, setSelectedConfigId] = useState<number | null>(node.settings.ai_config_id ?? null)
   const [prompt, setPrompt] = useState('')
   const [outputMode, setOutputMode] = useState<'new_version' | 'new_node'>(isRef ? 'new_node' : 'new_version')
   const [brushSize, setBrushSize] = useState(28)
@@ -54,6 +68,13 @@ export default function CanvasImageStudioModal({
   const [padRight, setPadRight] = useState(0.2)
   const [padTop, setPadTop] = useState(0.0)
   const [padBottom, setPadBottom] = useState(0.0)
+
+  // 电影布光参数（第 5 标签页 lighting）
+  const [lighting, setLighting] = useState<CanvasLightingSettings>(() =>
+    node.settings.lighting
+      ? cloneLightingSettings(node.settings.lighting)
+      : createDefaultLightingSettings('rembrandt'),
+  )
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
@@ -167,12 +188,23 @@ export default function CanvasImageStudioModal({
     return out.toDataURL('image/png')
   }
 
+  const activeImageModel = resolveSelectedImageModel(selectedConfigId, imageConfigs)
+  const studioCapability = checkImageModelCapability(activeImageModel, {
+    hasReferences: true,
+    hasMask: tab === 'inpaint' || tab === 'outpaint',
+    aspectRatio:
+      tab === 'lighting'
+        ? ((node.settings.aspect_ratio as ImageAspectRatio | undefined) ?? null)
+        : null,
+  })
+
   const handleConfirm = async () => {
     setError('')
     const req: CanvasImageEditRequest = {
       mode: tab,
       prompt: prompt.trim(),
       output_mode: isRef ? 'new_node' : outputMode,
+      ai_config_id: selectedConfigId,
     }
     if (tab === 'inpaint') {
       if (!req.prompt) {
@@ -194,6 +226,12 @@ export default function CanvasImageStudioModal({
       req.pad_right = padRight
       req.pad_top = padTop
       req.pad_bottom = padBottom
+    } else if (tab === 'lighting') {
+      if (!hasActiveLight(lighting)) {
+        setError('电影布光至少需要启用一盏光强大于 0% 的光源')
+        return
+      }
+      req.lighting = cloneLightingSettings(lighting)
     }
 
     setSubmitting(true)
@@ -211,15 +249,32 @@ export default function CanvasImageStudioModal({
     <Modal
       open={open}
       title="图像精修工坊"
-      width={740}
-      okText="发起精修任务"
+      width={760}
+      okText={tab === 'lighting' ? '发起电影重打光' : '发起精修任务'}
       cancelText="取消"
       confirmLoading={submitting}
-      onCancel={onClose}
+      closable={!submitting}
+      maskClosable={!submitting}
+      keyboard={!submitting}
+      cancelButtonProps={{ disabled: submitting }}
+      onCancel={() => {
+        if (!submitting) onClose()
+      }}
       onOk={() => void handleConfirm()}
     >
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         {error && <Alert type="error" showIcon message={error} />}
+
+        <CanvasImageModelPicker
+          value={selectedConfigId}
+          onChange={setSelectedConfigId}
+          imageConfigs={imageConfigs}
+          disabled={submitting}
+        />
+
+        {tab !== 'upscale' && !studioCapability.ok && (
+          <Alert type="warning" showIcon message={studioCapability.reason} />
+        )}
 
         <Tabs
           activeKey={tab}
@@ -450,6 +505,25 @@ export default function CanvasImageStudioModal({
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}
                     placeholder="可选：指明要保留的主体（如：保留白衣剑客与佩剑，去除全部雪山背景）…"
+                  />
+                </Space>
+              ),
+            },
+            {
+              key: 'lighting',
+              label: (
+                <span>
+                  <BulbOutlined /> 电影布光 Relight
+                </span>
+              ),
+              children: (
+                <Space direction="vertical" size={10} style={{ width: '100%' }}>
+                  <CanvasLightingControls value={lighting} onChange={setLighting} disabled={submitting} compact />
+                  <Input
+                    disabled={submitting}
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    placeholder="可选：补充重打光氛围要求（如：雨夜湿润发丝高光、体积丁达尔光束）…"
                   />
                 </Space>
               ),

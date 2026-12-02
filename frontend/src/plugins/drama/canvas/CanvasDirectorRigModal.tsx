@@ -1,10 +1,20 @@
-import { CameraOutlined } from '@ant-design/icons'
+import { BulbOutlined, CameraOutlined } from '@ant-design/icons'
 import { Alert, Button, Input, Modal, Radio, Slider, Space, Switch, Typography } from 'antd'
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { errorMessage } from '../../../api/client'
+import type { AIConfig } from '../../../api/types'
 import { usePalette } from '../../../theme/usePalette'
+import CanvasImageModelPicker from './CanvasImageModelPicker'
+import CanvasLightingControls from './CanvasLightingControls'
+import {
+  checkImageModelCapability,
+  cloneLightingSettings,
+  createDefaultLightingSettings,
+  hasActiveLight,
+  resolveSelectedImageModel,
+} from './lighting'
 import { describeCameraRig } from './model'
-import type { CanvasImageEditRequest, CanvasNode, FocalLengthKey, ShotSizeKey } from './types'
+import type { CanvasImageEditRequest, CanvasLightingSettings, CanvasNode, FocalLengthKey, ShotSizeKey } from './types'
 
 const SHOT_SIZE_OPTIONS: ReadonlyArray<{ value: ShotSizeKey; label: string }> = [
   { value: 'extreme_wide', label: '大远景' },
@@ -39,6 +49,7 @@ const PRESETS: ReadonlyArray<{
 export interface CanvasDirectorRigModalProps {
   open: boolean
   node: CanvasNode
+  imageConfigs: readonly AIConfig[]
   onClose: () => void
   onSubmit: (req: CanvasImageEditRequest) => Promise<void>
 }
@@ -46,16 +57,24 @@ export interface CanvasDirectorRigModalProps {
 export default function CanvasDirectorRigModal({
   open,
   node,
+  imageConfigs,
   onClose,
   onSubmit,
 }: CanvasDirectorRigModalProps) {
   const palette = usePalette()
   const isRef = node.ref_type != null
+  const [selectedConfigId, setSelectedConfigId] = useState<number | null>(node.settings.ai_config_id ?? null)
   const [yaw, setYaw] = useState(-35)
   const [pitch, setPitch] = useState(8)
   const [shotSize, setShotSize] = useState<ShotSizeKey>('medium')
   const [focal, setFocal] = useState<FocalLengthKey>('50mm')
   const [keepSubject, setKeepSubject] = useState(true)
+  const [enableLighting, setEnableLighting] = useState(false)
+  const [lighting, setLighting] = useState<CanvasLightingSettings>(() =>
+    node.settings.lighting
+      ? cloneLightingSettings(node.settings.lighting)
+      : createDefaultLightingSettings('rembrandt'),
+  )
   const [extraPrompt, setExtraPrompt] = useState('')
   const [outputMode, setOutputMode] = useState<'new_version' | 'new_node'>('new_node')
   const [submitting, setSubmitting] = useState(false)
@@ -91,8 +110,18 @@ export default function CanvasDirectorRigModal({
     setPitch(Math.max(-45, Math.min(60, nextPitch)))
   }
 
+  const activeImageModel = resolveSelectedImageModel(selectedConfigId, imageConfigs)
+  const rigCapability = checkImageModelCapability(activeImageModel, {
+    hasReferences: true,
+    hasMask: false,
+  })
+
   const handleConfirm = async () => {
     setError('')
+    if (enableLighting && !hasActiveLight(lighting)) {
+      setError('已开启叠加电影布光，至少需要启用一盏光强大于 0% 的光源')
+      return
+    }
     setSubmitting(true)
     try {
       await onSubmit({
@@ -104,6 +133,8 @@ export default function CanvasDirectorRigModal({
         keep_subject: keepSubject,
         prompt: extraPrompt.trim(),
         output_mode: isRef ? 'new_node' : outputMode,
+        ai_config_id: selectedConfigId,
+        ...(enableLighting ? { lighting: cloneLightingSettings(lighting) } : {}),
       })
       onClose()
     } catch (err) {
@@ -121,15 +152,30 @@ export default function CanvasDirectorRigModal({
           <CameraOutlined /> 3D 导演机位台
         </span>
       }
-      width={680}
-      okText="按当前机位重拍"
+      width={enableLighting ? 760 : 680}
+      okText={enableLighting ? '按当前机位与电影布光重拍' : '按当前机位重拍'}
       cancelText="取消"
       confirmLoading={submitting}
-      onCancel={onClose}
+      closable={!submitting}
+      maskClosable={!submitting}
+      keyboard={!submitting}
+      cancelButtonProps={{ disabled: submitting }}
+      onCancel={() => {
+        if (!submitting) onClose()
+      }}
       onOk={() => void handleConfirm()}
     >
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
         {error && <Alert type="error" showIcon message={error} />}
+
+        <CanvasImageModelPicker
+          value={selectedConfigId}
+          onChange={setSelectedConfigId}
+          imageConfigs={imageConfigs}
+          disabled={submitting}
+        />
+
+        {!rigCapability.ok && <Alert type="warning" showIcon message={rigCapability.reason} />}
 
         <div className="drama-canvas-rig-presets">
           {PRESETS.map((p) => (
@@ -240,7 +286,28 @@ export default function CanvasDirectorRigModal({
           </div>
         </div>
 
+        <div className="drama-canvas-rig-lighting-toggle">
+          <Space align="center">
+            <Switch size="small" disabled={submitting} checked={enableLighting} onChange={setEnableLighting} />
+            <Typography.Text strong style={{ fontSize: 12 }}>
+              <BulbOutlined /> 叠加电影布光控制（同时重塑机位与三点光影）
+            </Typography.Text>
+          </Space>
+          {enableLighting && (
+            <div style={{ marginTop: 10 }}>
+              <CanvasLightingControls
+                value={lighting}
+                onChange={setLighting}
+                disabled={submitting}
+                compact
+                showKeepSubject={false}
+              />
+            </div>
+          )}
+        </div>
+
         <Input
+          disabled={submitting}
           value={extraPrompt}
           onChange={(e) => setExtraPrompt(e.target.value)}
           placeholder="可选：导演补充说明（例如：增加逆光发丝轮廓光、微微侧头回望）…"

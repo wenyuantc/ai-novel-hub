@@ -1,6 +1,7 @@
 /** 画布纯逻辑：连线校验、本地应用、操作合并、409 重放与整图覆盖差量计算。 */
 
 import type { DramaSettings } from '../settings'
+import { cloneLightingSettings } from './lighting'
 import type {
   CanvasDetail,
   CanvasEdge,
@@ -14,9 +15,11 @@ import type {
   CanvasSources,
   CanvasTimeline,
   CanvasTimelineClip,
+  CharacterSheetMode,
   EdgeRole,
   NodeType,
   RefType,
+  ResolvedSheetMeta,
 } from './types'
 
 export const MAX_CANVASES_PER_SERIES = 10
@@ -310,6 +313,54 @@ export function cloneTimeline(timeline: CanvasTimeline | undefined): CanvasTimel
   }
 }
 
+/** 深拷贝节点 settings（含嵌套 lighting 与 key/fill/rim 光源），避免撤销栈、剪贴板或队列之间共享可变引用。 */
+export function cloneNodeSettings(settings: CanvasNodeSettings | undefined): CanvasNodeSettings {
+  if (!settings) return {}
+  const next: CanvasNodeSettings = { ...settings }
+  if (settings.lighting) {
+    next.lighting = cloneLightingSettings(settings.lighting)
+  }
+  return next
+}
+
+/** 深拷贝单条 CanvasOp（含嵌套 settings 与 timeline）。 */
+export function cloneCanvasOp(op: CanvasOp): CanvasOp {
+  if (op.op === 'add_node') {
+    return {
+      ...op,
+      ...(op.settings !== undefined ? { settings: cloneNodeSettings(op.settings) } : {}),
+    }
+  }
+  if (op.op === 'update_node') {
+    return {
+      ...op,
+      ...(op.settings !== undefined ? { settings: cloneNodeSettings(op.settings) } : {}),
+    }
+  }
+  if (op.op === 'set_timeline') {
+    return {
+      ...op,
+      timeline: cloneTimeline(op.timeline),
+    }
+  }
+  return { ...op }
+}
+
+/** 递归键排序序列化，用于嵌套设置（如 lighting）与对象深比较。 */
+export function canonicalSerialize(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value)
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalSerialize(item)).join(',')}]`
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined && v !== null)
+    .sort(([k1], [k2]) => k1.localeCompare(k2))
+    .map(([k, v]) => `${JSON.stringify(k)}:${canonicalSerialize(v)}`)
+  return `{${entries.join(',')}}`
+}
+
 export function cloneCanvas(canvas: CanvasDetail): CanvasDetail {
   return {
     ...canvas,
@@ -318,7 +369,7 @@ export function cloneCanvas(canvas: CanvasDetail): CanvasDetail {
     groups: (canvas.groups ?? []).map((group) => ({ ...group })),
     nodes: canvas.nodes.map((node) => ({
       ...node,
-      settings: { ...node.settings },
+      settings: cloneNodeSettings(node.settings),
       current_result: node.current_result ? { ...node.current_result, params: { ...node.current_result.params } } : null,
       latest_result: node.latest_result ? { ...node.latest_result, params: { ...node.latest_result.params } } : null,
       batch_results: (node.batch_results ?? []).map((r) => ({ ...r, params: { ...r.params } })),
@@ -329,13 +380,42 @@ export function cloneCanvas(canvas: CanvasDetail): CanvasDetail {
 }
 
 function sameSettings(a: CanvasNodeSettings, b: CanvasNodeSettings): boolean {
-  const norm = (s: CanvasNodeSettings) =>
-    JSON.stringify(
-      Object.entries(s)
-        .filter(([, v]) => v !== undefined && v !== null)
-        .sort(([k1], [k2]) => k1.localeCompare(k2)),
-    )
-  return norm(a) === norm(b)
+  return canonicalSerialize(a) === canonicalSerialize(b)
+}
+
+/**
+ * 权威解析节点当前激活结果是否为角色设定表（3×1 三视图或 2×2 多表情表）。
+ * 仅读取 current_result.params，不信任 node.settings，避免用户切回普通历史图后误显示切图入口。
+ */
+export function resolveCurrentSheetMeta(node: CanvasNode): ResolvedSheetMeta | null {
+  if (node.ref_type != null || node.type !== 'image') return null
+  const cur = node.current_result
+  if (!cur || cur.status !== 'ready' || !cur.media_object_id) return null
+  const params = cur.params
+  if (!params || typeof params !== 'object') return null
+  const rawType = params.sheet_type
+  if (rawType !== 'turnaround_3view' && rawType !== 'expression_2x2') return null
+  const sheetType: CharacterSheetMode = rawType
+  const cols = params.cols === 3 ? 3 : params.cols === 2 ? 2 : sheetType === 'turnaround_3view' ? 3 : 2
+  const rows = params.rows === 1 ? 1 : params.rows === 2 ? 2 : sheetType === 'turnaround_3view' ? 1 : 2
+  if (rows === 1 && cols !== 3) return null
+  const expectedLen = cols * rows
+  const rawLabels = Array.isArray(params.panel_labels)
+    ? params.panel_labels.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : []
+  const panelLabels =
+    rawLabels.length === expectedLen
+      ? rawLabels
+      : sheetType === 'turnaround_3view'
+        ? ['正面视图', '侧面视图', '背面视图']
+        : ['平静', '喜悦', '愤怒', '悲伤']
+  return {
+    sheetType,
+    cols,
+    rows,
+    panelLabels,
+    resultId: cur.id,
+  }
 }
 
 /** 将单个操作乐观应用到本地画布副本。 */
@@ -402,7 +482,7 @@ export function applyOpLocally(
         ref_type: refType,
         ref_id: refId,
         text: refType ? '' : (op.text ?? ''),
-        settings: refType ? {} : { ...(op.settings ?? {}) },
+        settings: refType ? {} : cloneNodeSettings(op.settings),
         current_result_id: null,
         current_result: null,
         latest_result: null,
@@ -426,7 +506,7 @@ export function applyOpLocally(
           height: op.height !== undefined ? op.height : node.height,
           group_id: op.group_id !== undefined ? op.group_id : node.group_id,
           text: op.text !== undefined && node.ref_type == null ? op.text : node.text,
-          settings: op.settings !== undefined && node.ref_type == null ? { ...op.settings } : node.settings,
+          settings: op.settings !== undefined && node.ref_type == null ? cloneNodeSettings(op.settings) : node.settings,
           updated_at: now,
         }
       })
@@ -516,17 +596,18 @@ export function applyOpsLocally(
  * - 同一条边的加与删互相抵消。
  */
 export function coalesceOps(existing: readonly CanvasOp[], incoming: CanvasOp): CanvasOp[] {
-  const next = existing.map((item) => ({ ...item }))
+  const next = existing.map(cloneCanvasOp)
+  const incomingClone = cloneCanvasOp(incoming)
 
-  if (incoming.op === 'set_viewport') {
+  if (incomingClone.op === 'set_viewport') {
     const filtered: CanvasOp[] = next.filter((item) => item.op !== 'set_viewport')
-    filtered.push({ ...incoming })
+    filtered.push(incomingClone)
     return filtered
   }
 
-  if (incoming.op === 'set_timeline') {
+  if (incomingClone.op === 'set_timeline') {
     const filtered: CanvasOp[] = next.filter((item) => item.op !== 'set_timeline')
-    filtered.push({ ...incoming })
+    filtered.push(incomingClone)
     return filtered
   }
 
@@ -597,7 +678,7 @@ export function coalesceOps(existing: readonly CanvasOp[], incoming: CanvasOp): 
         ...(incoming.group_id !== undefined ? { group_id: incoming.group_id } : {}),
         ...(target.ref_type == null && incoming.text !== undefined ? { text: incoming.text } : {}),
         ...(target.ref_type == null && incoming.settings !== undefined
-          ? { settings: { ...incoming.settings } }
+          ? { settings: cloneNodeSettings(incoming.settings) }
           : {}),
       }
       return next
@@ -613,11 +694,11 @@ export function coalesceOps(existing: readonly CanvasOp[], incoming: CanvasOp): 
         ...(incoming.height !== undefined ? { height: incoming.height } : {}),
         ...(incoming.group_id !== undefined ? { group_id: incoming.group_id } : {}),
         ...(incoming.text !== undefined ? { text: incoming.text } : {}),
-        ...(incoming.settings !== undefined ? { settings: { ...incoming.settings } } : {}),
+        ...(incoming.settings !== undefined ? { settings: cloneNodeSettings(incoming.settings) } : {}),
       }
       return next
     }
-    next.push({ ...incoming })
+    next.push(cloneCanvasOp(incoming))
     return next
   }
 
@@ -718,12 +799,12 @@ export function coalesceOps(existing: readonly CanvasOp[], incoming: CanvasOp): 
     return filtered
   }
 
-  next.push({ ...incoming })
+  next.push(cloneCanvasOp(incoming))
   return next
 }
 
 export function coalesceOpList(existing: readonly CanvasOp[], incomingList: readonly CanvasOp[]): CanvasOp[] {
-  let acc = [...existing]
+  let acc = existing.map(cloneCanvasOp)
   for (const op of incomingList) acc = coalesceOps(acc, op)
   return acc
 }
@@ -1027,7 +1108,7 @@ export function buildForceOverwriteOps(serverCanvas: CanvasDetail, localCanvas: 
       ...(lNode.group_id != null ? { group_id: lNode.group_id } : {}),
       ...(lNode.ref_type != null && lNode.ref_id != null
         ? { ref_type: lNode.ref_type, ref_id: lNode.ref_id }
-        : { text: lNode.text, settings: { ...lNode.settings } }),
+        : { text: lNode.text, settings: cloneNodeSettings(lNode.settings) }),
     })
   }
 
@@ -1063,7 +1144,7 @@ export function buildForceOverwriteOps(serverCanvas: CanvasDetail, localCanvas: 
         dirty = true
       }
       if (!sameSettings(lNode.settings, sNode.settings)) {
-        patch.settings = { ...lNode.settings }
+        patch.settings = cloneNodeSettings(lNode.settings)
         dirty = true
       }
     }

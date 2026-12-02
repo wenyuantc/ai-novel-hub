@@ -1,5 +1,7 @@
 /** 短剧无限创作画布前端类型定义，与后端 canvas_schemas.py 一一对应。 */
 
+import type { Task } from '../../../api/types'
+
 export type ResultKind = 'text' | 'image' | 'video' | 'audio' | 'script'
 export type NodeType = ResultKind | 'note'
 export type RefType = 'look' | 'scene' | 'prop' | 'shot'
@@ -11,7 +13,11 @@ export type CanvasCommentStatus = 'all' | 'unresolved' | 'resolved'
 export type ResultStatus = 'pending' | 'generating' | 'ready' | 'failed' | 'cancelled'
 export type ResultSource = 'generated' | 'uploaded' | 'extracted' | 'edited'
 export type CandidateCount = 1 | 2 | 4
-export type ImageEditMode = 'inpaint' | 'outpaint' | 'upscale' | 'remove_bg' | 'camera_angle'
+export type ImageEditMode = 'inpaint' | 'outpaint' | 'upscale' | 'remove_bg' | 'camera_angle' | 'lighting'
+export type CharacterSheetMode = 'turnaround_3view' | 'expression_2x2'
+export type LightingPresetKey = 'custom' | 'rembrandt' | 'butterfly' | 'cyber_neon' | 'golden_hour' | 'low_key'
+export type LightingContrastRatio = '1:1' | '2:1' | '4:1' | '8:1' | '16:1'
+export type LightingGelColor = 'none' | 'warm_amber' | 'cool_blue' | 'cyan' | 'magenta' | 'red' | 'emerald'
 export type ShotSizeKey = 'extreme_wide' | 'wide' | 'medium' | 'close_up' | 'extreme_close_up'
 export type FocalLengthKey = '24mm' | '35mm' | '50mm' | '85mm'
 export type ImageAspectRatio = '1:1' | '16:9' | '9:16' | '4:3' | '3:4'
@@ -19,6 +25,25 @@ export type VideoAspectRatio = '16:9' | '9:16' | '1:1'
 export type VideoResolution = '480p' | '720p' | '1080p'
 export type SubtitlePosition = 'bottom' | 'middle' | 'top'
 export type VideoEraseMode = 'ffmpeg_delogo' | 'external_api'
+
+export interface CanvasLightSource {
+  enabled: boolean
+  azimuth: number
+  elevation: number
+  intensity: number
+  kelvin: number
+  gel: LightingGelColor
+}
+
+export interface CanvasLightingSettings {
+  preset: LightingPresetKey
+  contrast_ratio: LightingContrastRatio
+  ambient_kelvin: number
+  key: CanvasLightSource
+  fill: CanvasLightSource
+  rim: CanvasLightSource
+  keep_subject: boolean
+}
 
 export interface CanvasViewport {
   x: number
@@ -35,12 +60,22 @@ export interface CanvasNodeSettings {
   ai_config_id?: number
   candidate_count?: CandidateCount
   grid_cols?: 2 | 3
-  grid_rows?: 2 | 3
+  grid_rows?: 1 | 2 | 3
+  sheet_mode?: CharacterSheetMode
+  lighting?: CanvasLightingSettings
   voice?: string
   speed?: number
   emotion?: string
   shot_count?: number
   generate_audio?: boolean
+}
+
+export interface ResolvedSheetMeta {
+  sheetType: CharacterSheetMode
+  cols: 2 | 3
+  rows: 1 | 2
+  panelLabels: string[]
+  resultId: number
 }
 
 export interface CanvasTimelineClip {
@@ -389,6 +424,7 @@ export interface CanvasSplitGridOut {
   group_id: string
   image_node_ids: string[]
   video_node_ids: string[]
+  warnings?: string[]
   canvas: CanvasDetail
 }
 
@@ -422,6 +458,7 @@ export interface CanvasImageEditRequest {
   shot_size?: ShotSizeKey
   focal?: FocalLengthKey
   keep_subject?: boolean
+  lighting?: CanvasLightingSettings
 }
 
 export interface CanvasImageEditOut {
@@ -429,7 +466,31 @@ export interface CanvasImageEditOut {
   task_id: number
   task_key: string
   mode: ImageEditMode
+  task?: Task | null
   canvas: CanvasDetail | null
+}
+
+export interface CanvasCharacterSheetRequest {
+  sheet_type: CharacterSheetMode
+  result_id?: number | null
+  prompt?: string
+  expressions?: [string, string, string, string] | null
+  aspect_ratio?: ImageAspectRatio
+  output_mode?: 'new_node' | 'new_version'
+  ai_config_id?: number | null
+  expected_config_instance_key?: string | null
+}
+
+export interface CanvasCharacterSheetOut {
+  node_id: string
+  sheet_type: CharacterSheetMode
+  cols: 2 | 3
+  rows: 1 | 2
+  panel_labels: string[]
+  task_id: number
+  task_key: string
+  task: Task
+  canvas: CanvasDetail
 }
 
 export interface CanvasUpstreamImageItem {
