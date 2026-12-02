@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
+from app.community_plugins.installer_service import list_public_enabled
 from app.core.config import Settings
 from app.core.deps import CipherDep, CurrentUser, DbDep, SettingsDep
 from app.core.security import ACCESS_TOKEN_COOKIE, create_access_token, require_recent_login
@@ -33,7 +34,7 @@ async def auth_config(db: DbDep, response: Response) -> AuthConfigOut:
     except SettingsUnavailable as exc:
         raise HTTPException(exc.status_code, exc.detail, headers={"Cache-Control": "no-store"}) from None
     return AuthConfigOut(registration_enabled=settings.registration_enabled, mcp_enabled=settings.mcp_enabled,
-                         enabled_plugins=await enabled_ids(db))
+                         enabled_plugins=await enabled_ids(db), community_plugins=await list_public_enabled(db))
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)

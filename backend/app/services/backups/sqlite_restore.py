@@ -22,6 +22,25 @@ def _snapshot_revision(path: Path) -> str:
         versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
         if len(versions) != 1 or not isinstance(revision := versions[0][0], str) or not revision.isdecimal():
             raise ValueError("无法识别快照的迁移版本")
+        community_plugins = {
+            "community_plugin_sources": {
+                "id", "name", "repo", "branch", "index_path", "token_encrypted", "enabled", "cached_index",
+                "last_synced_at", "last_error", "revision", "created_at", "updated_at",
+            },
+            "community_plugins": {
+                "plugin_id", "name", "description", "version", "author", "homepage", "source_id", "github_repo",
+                "github_ref", "resolved_sha", "package_sha256", "token_encrypted", "manifest_json", "storage_relpath",
+                "enabled", "revision", "installed_by_id", "installed_at", "updated_at", "last_operation_id",
+            },
+            "community_plugin_kv": {
+                "id", "plugin_id", "scope", "project_id", "user_id", "key", "value_json", "size_bytes", "updated_at",
+            },
+        }
+        for table, required in community_plugins.items():
+            if (table in tables) != (int(revision) >= 92):
+                raise ValueError("快照的社区插件表与迁移版本不一致")
+            if table in tables and not required <= {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+                raise ValueError("快照的社区插件表不完整")
         plugin_settings = "feature_plugin_settings"
         if (plugin_settings in tables) != (int(revision) >= 91):
             raise ValueError("快照的插件设置表与迁移版本不一致")

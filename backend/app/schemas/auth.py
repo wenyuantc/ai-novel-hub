@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
+from app.schemas.community_plugin_public import CommunityPluginPublicOut
 from app.schemas.rbac import AuthorizationOut
 
 
@@ -47,6 +48,7 @@ class AuthConfigOut(BaseModel):
     # 部署是否开启 MCP 插件（关闭时前端隐藏入口）
     mcp_enabled: bool = True
     enabled_plugins: list[str] = Field(default_factory=list)
+    community_plugins: list[CommunityPluginPublicOut] = Field(default_factory=list)
 
 
 class ChangePasswordRequest(BaseModel):

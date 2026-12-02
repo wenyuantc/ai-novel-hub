@@ -112,6 +112,7 @@ TABLE_LABELS: dict[str, str] = {
     "annotation_threads": "批注讨论",
     "annotation_messages": "批注留言",
     "drama_canvas_comments": "画布审片批注",
+    "community_plugin_kv": "社区插件作品数据",
     "scene_moves": "场景移动记录",
     "scene_documents": "场景格式",
     "scene_sections": "正文区块",
@@ -168,6 +169,7 @@ TABLE_LABELS: dict[str, str] = {
 
 # 取值受限的字符串列（读取时 Out schema 为 Literal，非法值会让列表接口 500）
 ENUM_COLUMNS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("community_plugin_kv", "scope"): ("project",),
     ("scene_markers", "status"): ("active", "stale", "deleted"),
     ("scene_markers", "color"): ("yellow", "green", "blue", "purple", "red"),
     ("setting_categories", "match_mode"): ("all", "any"),
@@ -713,9 +715,19 @@ def _migrate_v22_to_v23(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _migrate_v23_to_v24(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        if tables.get("community_plugin_kv", []) != []:
+            raise BadRequestError("旧版备份不支持社区插件作品数据，请使用原始版本文件")
+        tables["community_plugin_kv"] = []
+    return data
+
+
 def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
     """按版本逐级升级到当前版本。"""
     # 必须先检查原始文件，不能让较早的迁移把未来资料静默丢弃。
+    if version < 24:
+        _migrate_v23_to_v24(data)
     if version < 23:
         _migrate_v22_to_v23(data)
     if version < 14 and isinstance(tables := data.get("tables"), dict):
@@ -755,6 +767,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         20: _migrate_v20_to_v21,
         21: _migrate_v21_to_v22,
         22: _migrate_v22_to_v23,
+        23: _migrate_v23_to_v24,
     }
     while version < VERSION:
         data = steps[version](data)
@@ -875,6 +888,8 @@ def _check_rows(rule: TableRule, rows: Any, errors: _Errors) -> None:
                 ("setting_text_fields", "base_value"), ("setting_progressions", "value"),
             ):
                 problem = None  # JSON null 是下拉／引用的合法清空；随后依 FieldSpec 校验。
+            if v is None and (rule.table, col_name) == ("community_plugin_kv", "value_json"):
+                problem = None  # 显式 JSON null 是合法 KV 值，不是 SQL NULL；缺字段仍按必填拒绝。
             if problem is None and v is not None:
                 if isinstance(col.type, JSON):
                     problem = _check_json(rule.model, col_name, v)
@@ -934,6 +949,17 @@ def _check_refs(backup: Backup, errors: _Errors) -> None:
                     errors.add(f"{name}第 {i} 行的 {col} 引用了不存在的{label(target)} #{v}")
             if rule.table == "chapters" and row.get("style_ref") is not None and row["style_ref"] not in refs:
                 errors.add(f"{name}第 {i} 行引用的风格 {row['style_ref']} 不在 styles 中")
+
+
+def _check_community_plugin_kv(rows: list[dict[str, Any]], errors: _Errors) -> None:
+    keys: set[tuple[str, str]] = set()
+    for i, row in enumerate(rows, start=1):
+        if row.get("user_id") is not None:
+            errors.add(f"社区插件作品数据第 {i} 行的 user_id 必须为空")
+        key = (row["plugin_id"], row["key"])
+        if key in keys:
+            errors.add(f"社区插件作品数据第 {i} 行的插件与 key 重复")
+        keys.add(key)
 
 
 def _field_specs(tables: dict[str, list[dict[str, Any]]], errors: _Errors) -> dict[int, FieldSpec]:
@@ -1462,7 +1488,7 @@ def parse_backup(raw: bytes | bytearray) -> Backup:
     for table in ("setting_timelines", "setting_text_fields", "setting_progressions",
                   *FIELD_TABLES, *CATEGORY_TABLES, *PLANNING_TABLES, "setting_ai_links", "scenes",
                   "scene_documents", "scene_sections", "scene_markers", "scene_moves", *SERIALIZATION_TABLES,
-                  *ANNOTATION_TABLES, *TIMELINE_TABLES):
+                  *ANNOTATION_TABLES, *TIMELINE_TABLES, "community_plugin_kv"):
         if table not in tables or tables[table] is None:
             errors.add(f"备份缺少核心表 {table}")
     _check_rows(PROJECT_RULE, [project], errors)
@@ -1505,6 +1531,7 @@ def parse_backup(raw: bytes | bytearray) -> Backup:
         thumbnails=thumbnail_data,
     )
     _check_refs(backup, errors)
+    _check_community_plugin_kv(backup.tables.get("community_plugin_kv", []), errors)
     errors.raise_if_any()
     for validate in transfer_catalog().validators:
         validate(backup.tables)
@@ -1756,6 +1783,8 @@ class _Importer:
             # 外部备份/旧 params 都不是服务端选型证明；忽略伪造字段，恢复后明确未知。
             values["model_source"] = None
             values["model_config_owner_id"] = None
+        elif rule.table == "community_plugin_kv":
+            values["user_id"] = None
         return values, later
 
     async def _styles(self) -> None:

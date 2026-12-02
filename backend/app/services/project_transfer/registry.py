@@ -34,6 +34,7 @@ from app.models import (
     ChapterVersion,
     Character,
     CharacterCareer,
+    CommunityPluginKv,
     ConsistencyImpact,
     ConsistencyIssue,
     ConsistencyLedger,
@@ -196,6 +197,13 @@ RULES: tuple[TableRule, ...] = (
         # DB 延迟校验不代表延迟插入；必须一次插入满足 rule_shape 的完整载荷。
     ),
     TableRule("project_notes", ProjectNote, _own(ProjectNote), fill=_P),
+    TableRule(
+        "community_plugin_kv", CommunityPluginKv,
+        lambda pid: (CommunityPluginKv.project_id == pid) & (CommunityPluginKv.scope == "project"),
+        fill=_P, json_plain=("value_json",),
+        # 作品行的 user_id 强制为空，不导出用户身份，也不能重映射成导入者。
+        custom=("user_id",),
+    ),
     TableRule(
         "world_settings", WorldSetting, _own(WorldSetting), fill=_P,
         json_plain=("aliases", "setting_tags", "mention_exclusions", "ai_hidden_builtin_fields"),

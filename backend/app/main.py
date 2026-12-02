@@ -18,6 +18,8 @@ from app.ai.providers import ProviderFactory, create_provider
 from app.api.open import router as open_api_router
 from app.api.open.docs import install_docs as install_open_api_docs
 from app.api.v1 import api_router
+from app.api.v1.community_plugin_runtime import BundleResponseHeaders
+from app.community_plugins.github_client import GitHubFetcher, HttpGitHubClient
 from app.core.config import Settings, get_settings
 from app.core.database import create_engine, create_sessionmaker
 from app.core.errors import register_error_handlers
@@ -111,6 +113,7 @@ def create_app(
     *,
     start_task_engine: bool = True,
     extra_plugins: tuple[plugins.PluginManifest, ...] = (),
+    community_plugin_github: GitHubFetcher | None = None,
 ) -> FastAPI:
     """start_task_engine：lifespan 中是否启停后台任务引擎（测试不触发 lifespan，由 fixture 显式 start/stop）。"""
     settings = settings if settings is not None else get_settings().model_copy(deep=True)
@@ -158,6 +161,9 @@ def create_app(
     app.state.settings = settings
     app.state.engine = engine
     app.state.feature_plugins = registry
+    app.state.community_plugin_github = (
+        community_plugin_github if community_plugin_github is not None else HttpGitHubClient()
+    )
     app.state.sessionmaker = create_sessionmaker(engine)
     # 预览版本只使用域分离的派生密钥；会话不保存 JWT 原密钥。
     app.state.cipher = SecretCipher(settings.encryption_key)
@@ -203,6 +209,9 @@ def create_app(
             # 已允许的跨域调用方需要读取下载信息、导出提示和开放接口的限流等待时间。
             expose_headers=["Content-Disposition", "X-Export-Warnings", "Retry-After"],
         )
+
+    # 匿名沙箱的静态包始终使用无凭据 CORS，覆盖全站 CORS 的出站响应头。
+    app.add_middleware(BundleResponseHeaders)
 
     # 知识库上传 / 项目备份导入 / 拆书导入：在 multipart 解析（写临时文件）之前拦截超大请求体
     app.add_middleware(

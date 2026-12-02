@@ -6,8 +6,9 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.community_plugins.manifest import parse_settings_schema
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
-from app.models import FeaturePluginSetting
+from app.models import CommunityPlugin, FeaturePluginSetting
 from app.plugins import state
 from app.plugins.manifest import PluginManifest
 from app.plugins.registry import current
@@ -51,15 +52,38 @@ def merge_effective(
     return effective, clean
 
 
-def _manifest(db: AsyncSession, plugin_id: str) -> PluginManifest:
+async def _manifest(
+    db: AsyncSession, plugin_id: str, *, write: bool = False, require_enabled: bool = False,
+) -> PluginManifest:
     registry = current.get(None)
     if registry is None:
         registry = db.info.get("feature_plugins")
     # 独立裸会话须显式 use_registry；不把空安装静默替换为本机的内置插件。
     manifest = registry.get(plugin_id) if registry is not None else None
-    if manifest is None:
+    if manifest is not None:
+        if require_enabled:
+            await state.require_enabled(db, plugin_id)
+        return manifest
+    # 社区插件清单按请求直读；写设置与更新、卸载共用安装记录上的行锁。
+    installed = await db.get(CommunityPlugin, plugin_id, with_for_update=write, populate_existing=True)
+    if installed is None:
         raise NotFoundError("功能插件不存在")
-    return manifest
+    if require_enabled and not installed.enabled:
+        raise state.PluginDisabled(plugin_id)
+    if not isinstance(installed.manifest_json, dict):
+        raise BadRequestError("社区插件设置声明无效，请重新安装插件")
+    raw_schema = installed.manifest_json.get("settings_schema")
+    schema = None
+    if raw_schema is not None:
+        try:
+            schema = parse_settings_schema(raw_schema)
+        except (ValueError, TypeError, KeyError, BadRequestError):
+            # 历史或损坏清单不能把原始字段、校验输入带到响应和运维日志。
+            raise BadRequestError("社区插件设置声明无效，请重新安装插件") from None
+    return PluginManifest(
+        id=installed.plugin_id, name=installed.name, description=installed.description,
+        version=installed.version, settings_schema=schema,
+    )
 
 
 def _schema(manifest: PluginManifest) -> PluginSettingsSchema:
@@ -74,7 +98,7 @@ async def _read(db: AsyncSession, plugin_id: str) -> FeaturePluginSetting | None
 
 
 async def get_values(db: AsyncSession, plugin_id: str) -> dict[str, Any]:
-    schema = _schema(_manifest(db, plugin_id))
+    schema = _schema(await _manifest(db, plugin_id))
     row = await _read(db, plugin_id)
     return merge_effective(schema, row.values if row else None)[0]
 
@@ -96,7 +120,7 @@ def _project(manifest: PluginManifest, row: FeaturePluginSetting | None) -> Plug
 
 
 async def get_admin_settings(db: AsyncSession, plugin_id: str) -> PluginSettingsOut:
-    manifest = _manifest(db, plugin_id)
+    manifest = await _manifest(db, plugin_id)
     _schema(manifest)
     return _project(manifest, await _read(db, plugin_id))
 
@@ -110,7 +134,7 @@ async def update_admin_settings(
     db: AsyncSession, actor: authz.AuthenticatedActor, plugin_id: str, patch: PluginSettingsUpdate,
 ) -> PluginSettingsOut:
     await authz.require(db, actor, "plugins.update", write=True)
-    manifest = _manifest(db, plugin_id)
+    manifest = await _manifest(db, plugin_id, write=True)
     schema = _schema(manifest)
     row = await db.get(FeaturePluginSetting, plugin_id, with_for_update=True, populate_existing=True)
     if patch.revision != (row.revision if row else 0):
@@ -160,8 +184,7 @@ async def update_admin_settings(
 
 
 async def get_public_settings(db: AsyncSession, plugin_id: str) -> PluginPublicSettingsOut:
-    manifest = _manifest(db, plugin_id)
-    await state.require_enabled(db, plugin_id)
+    manifest = await _manifest(db, plugin_id, require_enabled=True)
     if manifest.settings_schema is None:
         return PluginPublicSettingsOut(plugin_id=plugin_id, revision=0, values={})
     row = await _read(db, plugin_id)

@@ -11,6 +11,7 @@ from app.models.backup import BackupArtifact, BackupRun, BackupSettings
 from app.models.base import Base
 from app.models.batch_revision import RevisionBatch, RevisionBatchScene
 from app.models.collaboration import CollaborationAuditEvent, ProjectCollaborator, SeriesCollaborator
+from app.models.community_plugins import CommunityPlugin, CommunityPluginKv, CommunityPluginSource
 from app.models.consistency import ConsistencyImpact, ConsistencyIssue, ConsistencyLedger, ConsistencyRun
 from app.models.dashboard import DashboardDailySnapshot, DashboardTracking, TaskStatistic
 from app.models.entities import (
@@ -163,6 +164,9 @@ __all__ = [
     "ChapterCharacter",
     "ChapterPlan",
     "ChapterVersion",
+    "CommunityPlugin",
+    "CommunityPluginKv",
+    "CommunityPluginSource",
     "CollaborationAuditEvent",
     "ConsistencyImpact",
     "ConsistencyIssue",

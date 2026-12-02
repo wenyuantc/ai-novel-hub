@@ -7,6 +7,7 @@
 import hashlib
 import logging
 from copy import deepcopy
+from typing import get_args
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -44,6 +45,11 @@ ERROR_MESSAGES = {
     "preview_actor_mismatch": "清理预览与操作人不匹配",
     "preview_replayed": "清理预览已使用，请重新预览",
 }
+COMMUNITY_PLUGIN_TARGETS = {
+    action: "community_plugin_source" if action.startswith("community_plugin.source_") else "community_plugin"
+    for action in get_args(AuditAction) if action.startswith("community_plugin.")
+}
+COMMUNITY_PLUGIN_SUMMARY_FIELDS = frozenset({"changed_fields", "affected_count", "affected_ids", "ids_truncated"})
 
 
 def content_hash(text: str) -> str:
@@ -208,7 +214,21 @@ class AuditOperation:
 
     def _event(self, result, *, code=None):
         # 完整再校验，防止后续服务直接赋值绕过有界 JSON 白名单。
-        summary = AuditSummary.model_validate(self.summary.model_dump()).model_dump(mode="json")
+        action, target_type = self.values["action"], self.values["target_type"]
+        community_action = action in COMMUNITY_PLUGIN_TARGETS
+        if action.startswith("community_plugin.") or target_type in {"community_plugin", "community_plugin_source"}:
+            if not community_action or COMMUNITY_PLUGIN_TARGETS[action] != target_type:
+                raise ValueError("社区插件动作与审计目标类型不匹配")
+        summary = AuditSummary.model_validate(
+            self.summary.model_dump(), strict=community_action,
+        ).model_dump(mode="json")
+        if community_action:
+            # 仅保留字段名与有界计数/ID，不接收仓库、清单、设置值或任何凭据载荷。
+            defaults = AuditSummary().model_dump(mode="json")
+            if any(
+                value != defaults[key] for key, value in summary.items() if key not in COMMUNITY_PLUGIN_SUMMARY_FIELDS
+            ):
+                raise ValueError("社区插件审计摘要仅允许字段名与有界计数/ID")
         if summary["plugin_settings_changes"] and self.values["action"] != "feature_plugin.settings_update":
             raise ValueError("插件设置变更摘要仅允许用于插件设置修改")
         if not summary["plugin_settings_changes"]:

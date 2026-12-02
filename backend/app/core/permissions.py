@@ -33,7 +33,7 @@ PERMISSIONS = (
     Permission("audit.read", "查看操作日志摘要", "日志"),
     Permission("audit.cleanup", "清理操作日志", "日志", True, ("audit.read",)),
     Permission("plugins.read", "查看功能插件", "功能插件"),
-    Permission("plugins.update", "启用/停用功能插件", "功能插件", True, ("plugins.read",)),
+    Permission("plugins.update", "管理功能插件（启停、设置、社区安装与卸载）", "功能插件", True, ("plugins.read",)),
     Permission("media_storage.read", "查看媒体存储", "媒体存储"),
     Permission("media_storage.configure", "配置媒体存储", "媒体存储", True, ("media_storage.read",)),
     Permission("settings.read", "查看系统运行设置", "系统设置"),

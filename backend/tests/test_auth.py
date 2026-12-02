@@ -83,7 +83,7 @@ async def test_invalid_token_rejected(client):
 async def test_auth_config(client):
     resp = await client.get("/api/v1/auth/config")
     assert resp.json() == {
-        "registration_enabled": True, "mcp_enabled": True, "enabled_plugins": [],
+        "registration_enabled": True, "mcp_enabled": True, "enabled_plugins": [], "community_plugins": [],
     }
 
 
@@ -93,7 +93,7 @@ async def test_registration_disabled(client):
     assert resp.status_code == 403
     assert resp.json()["detail"] == "注册已关闭，请联系管理员"
     assert (await client.get("/api/v1/auth/config")).json() == {
-        "registration_enabled": False, "mcp_enabled": True, "enabled_plugins": [],
+        "registration_enabled": False, "mcp_enabled": True, "enabled_plugins": [], "community_plugins": [],
     }
 
 

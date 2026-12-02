@@ -8,6 +8,7 @@ from hashlib import sha256
 import pytest
 from sqlalchemy import JSON, func, select, update
 
+from app.core.errors import BadRequestError
 from app.models import (
     AiExternalJob,
     AnalysisChange,
@@ -649,7 +650,7 @@ async def test_progressions_round_trip_preserves_historical_references(client, a
     p, ids = await _setup(client, app)
     temporal = await _seed_progression_changes(app, p["id"], ids)
     data = await _backup(client, p["id"])
-    assert data["version"] == 23 and data["app_schema"] == "0090"
+    assert data["version"] == 24 and data["app_schema"] == "0092"
     types = data["tables"]["relationship_types"]
     assert {temporal["friend"], temporal["enemy"], temporal["confidant"], temporal["kin"]} <= {t["id"] for t in types}
     # 强制全局关系类型映射：朋友只被历史基线引用，模拟不同实例中的原 ID。
@@ -1031,7 +1032,7 @@ async def test_round_trip_all_entities(client, app):
             state="submitted", external_id="original-provider-id",
         ))
     src = await _backup(client, p["id"], **ALL)
-    assert src["format"] == "ainovel.project" and src["version"] == 23
+    assert src["format"] == "ainovel.project" and src["version"] == 24
     assert src["options"] == {"versions": True, "snapshots": True, "generation_logs": True, "inspiration": True}
     # 执行者与任务归属属于源实例，和派生的索引数据一样不随作品导出。
     assert not {"tasks", "task_workers", "task_lease_store", "task_execution_slots", "task_work_records",
@@ -1668,7 +1669,7 @@ async def _typed_fields_backup(client, app):
 
 async def test_typed_v4_roundtrip_remaps_all_history_and_resets_revision(client, app):
     project, data = await _typed_fields_backup(client, app)
-    assert (data["version"], data["app_schema"]) == (23, "0090")
+    assert (data["version"], data["app_schema"]) == (24, "0092")
     assert "fields_revision" not in data["project"]
     assert len(data["tables"]["setting_reference_handles"]) == 2
     imported = await _import(client, data)
@@ -1802,7 +1803,7 @@ async def test_old_v2_v3_backups_upgrade_legacy_fields_without_replaying_events(
             field.pop("definition_id")
         result = await _import(client, data)
         exported = await _backup(client, result["project"]["id"])
-        assert exported["version"] == 23
+        assert exported["version"] == 24
         assert all(not exported["tables"][table] for table in importer.FIELD_TABLES)
         assert len(exported["tables"]["setting_progressions"]) == len(data["tables"]["setting_progressions"])
         assert [f["base_value"] for f in exported["tables"]["setting_text_fields"]] == [
@@ -1836,3 +1837,164 @@ async def test_personal_inbox_stays_with_source_book(client, make_client):
     assert (await guest.get(inbox)).json()["items"] == original
     assert (await guest.get(f"{inbox}/preferences")).json()["invitation"] is False
     assert (await client.get(f"{inbox}/preferences")).json()["invitation"] is True
+
+
+async def test_community_plugin_kv_round_trip_keeps_only_project_scope(client, app, make_client):
+    from app.models import CommunityPlugin, CommunityPluginKv
+
+    author = await register(client)
+    source = await create_project(client)
+    other = await create_project(client, title="另一作品")
+    value = {"章节": ["春日🌿", {"chapter_id": 123}], "enabled": True}
+    size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode())
+    async with app.state.sessionmaker() as db:
+        entries = [
+            CommunityPluginKv(
+                plugin_id="uninstalled_plugin", scope="project", project_id=source["id"], key="state:v1",
+                value_json=value, size_bytes=size,
+            ),
+            CommunityPluginKv(
+                plugin_id="uninstalled_plugin", scope="user", user_id=author["id"], key="private",
+                value_json={"private": "不能导出"}, size_bytes=28,
+            ),
+            CommunityPluginKv(
+                plugin_id="uninstalled_plugin", scope="project", project_id=other["id"], key="other",
+                value_json="他书数据", size_bytes=14,
+            ),
+        ]
+        db.add_all(entries)
+        await db.commit()
+        original_id = entries[0].id
+        assert await db.get(CommunityPlugin, "uninstalled_plugin") is None
+
+    data = await _backup(client, source["id"], versions="0")
+    assert (data["version"], data["app_schema"]) == (24, "0092")
+    rows = data["tables"]["community_plugin_kv"]
+    assert len(rows) == 1
+    assert rows[0]["plugin_id"] == "uninstalled_plugin" and rows[0]["scope"] == "project"
+    assert rows[0]["value_json"] == value and rows[0]["size_bytes"] == size
+    assert "project_id" not in rows[0] and "user_id" not in rows[0]
+    assert "不能导出" not in json.dumps(data, ensure_ascii=False)
+    assert "他书数据" not in json.dumps(data, ensure_ascii=False)
+
+    bob = make_client()
+    await register(bob, "community-importer")
+    restored = await _import(bob, data)
+    target_id = restored["project"]["id"]
+    assert target_id != source["id"]
+    assert restored["preview"]["counts"]["community_plugin_kv"] == 1
+    async with app.state.sessionmaker() as db:
+        copied = (await db.scalars(select(CommunityPluginKv).where(CommunityPluginKv.project_id == target_id))).one()
+        assert copied.id != original_id
+        assert copied.scope == "project" and copied.user_id is None
+        assert copied.plugin_id == "uninstalled_plugin" and copied.key == "state:v1"
+        assert copied.value_json == value and copied.size_bytes == size
+        assert await db.scalar(select(func.count()).select_from(CommunityPluginKv)) == 4
+    exported = await _backup(bob, target_id, versions="0")
+    assert {k: v for k, v in exported["tables"]["community_plugin_kv"][0].items() if k != "id"} == {
+        k: v for k, v in rows[0].items() if k != "id"
+    }
+
+
+def _community_plugin_kv_backup_row(**overrides):
+    return {
+        "id": 1, "plugin_id": "sample_plugin", "scope": "project", "key": "state",
+        "value_json": {"saved": True}, "size_bytes": 14, "updated_at": "2026-12-01T00:00:00+00:00",
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize("version", range(1, 24))
+def test_community_plugin_kv_legacy_versions_upgrade_to_empty_table(version):
+    data = importer.migrate({"tables": {}}, version)
+    assert data["tables"]["community_plugin_kv"] == []
+
+
+@pytest.mark.parametrize("version", range(1, 24))
+@pytest.mark.parametrize("future", [[_community_plugin_kv_backup_row()], None, {}])
+def test_community_plugin_kv_legacy_versions_reject_future_data(version, future):
+    with pytest.raises(BadRequestError, match="旧版备份不支持社区插件作品数据"):
+        importer.migrate({"tables": {"community_plugin_kv": future}}, version)
+
+
+async def test_community_plugin_kv_v23_import_adds_empty_table(client):
+    await register(client)
+    project = await create_project(client)
+    data = await _backup(client, project["id"])
+    data.update(version=23, app_schema="0090")
+    data["tables"].pop("community_plugin_kv", None)
+    restored = await _import(client, data)
+    assert (await _backup(client, restored["project"]["id"]))["tables"]["community_plugin_kv"] == []
+
+
+@pytest.mark.parametrize("missing", [True, False], ids=["missing", "null"])
+async def test_community_plugin_kv_v24_requires_core_table(client, missing):
+    await register(client)
+    project = await create_project(client)
+    data = await _backup(client, project["id"])
+    if missing:
+        data["tables"].pop("community_plugin_kv", None)
+    else:
+        data["tables"]["community_plugin_kv"] = None
+    response = await _preview_raw(client, json.dumps(data).encode())
+    assert response.status_code == 400
+    assert "备份缺少核心表 community_plugin_kv" in response.text
+
+
+@pytest.mark.parametrize("rows, expected", [
+    ([_community_plugin_kv_backup_row(scope="user", user_id=1)], "scope"),
+    ([_community_plugin_kv_backup_row(user_id=1)], "user_id"),
+    ([_community_plugin_kv_backup_row(), _community_plugin_kv_backup_row(id=2)], "重复"),
+    ([{k: v for k, v in _community_plugin_kv_backup_row().items() if k != "value_json"}], "缺少字段 value_json"),
+])
+async def test_community_plugin_kv_preview_rejects_user_scope_and_duplicate_keys(client, rows, expected):
+    await register(client)
+    project = await create_project(client)
+    data = await _backup(client, project["id"])
+    data["tables"]["community_plugin_kv"] = rows
+    response = await _preview_raw(client, json.dumps(data).encode())
+    assert response.status_code == 400, response.text
+    assert expected in response.text
+
+
+@pytest.mark.parametrize("include_user_id", [True, False], ids=["explicit-null", "omitted"])
+async def test_community_plugin_kv_import_accepts_null_or_omitted_user_id(client, app, include_user_id):
+    from app.models import CommunityPluginKv
+
+    await register(client)
+    project = await create_project(client)
+    data = await _backup(client, project["id"])
+    row = _community_plugin_kv_backup_row()
+    if include_user_id:
+        row["user_id"] = None
+    data["tables"]["community_plugin_kv"] = [row]
+    result = await _import(client, data)
+    async with app.state.sessionmaker() as db:
+        restored = (await db.scalars(select(CommunityPluginKv).where(
+            CommunityPluginKv.project_id == result["project"]["id"]
+        ))).one()
+        assert restored.user_id is None and restored.scope == "project"
+
+
+async def test_community_plugin_kv_json_null_round_trip(client, app):
+    from app.models import CommunityPluginKv
+
+    await register(client)
+    source = await create_project(client)
+    async with app.state.sessionmaker() as db:
+        db.add(CommunityPluginKv(
+            plugin_id="sample_plugin", scope="project", project_id=source["id"], key="empty",
+            value_json=None, size_bytes=4,
+        ))
+        await db.commit()
+    data = await _backup(client, source["id"])
+    assert data["tables"]["community_plugin_kv"][0]["value_json"] is None
+    imported = await _import(client, data)
+    target_id = imported["project"]["id"]
+    async with app.state.sessionmaker() as db:
+        row = (await db.scalars(select(CommunityPluginKv).where(CommunityPluginKv.project_id == target_id))).one()
+        assert row.value_json is None and row.size_bytes == 4
+        assert await db.scalar(select(func.count()).select_from(CommunityPluginKv).where(
+            CommunityPluginKv.project_id == target_id, CommunityPluginKv.value_json.is_(None),
+        )) == 0  # JSON null，不是违反 NOT NULL 的 SQL NULL。
+    assert (await _backup(client, target_id))["tables"]["community_plugin_kv"][0]["value_json"] is None

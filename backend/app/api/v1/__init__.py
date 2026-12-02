@@ -4,6 +4,7 @@ from app.api.v1 import (
     admin,
     admin_audit,
     admin_backups,
+    admin_community_plugins,
     admin_dashboard,
     admin_media_storage,
     admin_plugins,
@@ -28,6 +29,7 @@ from app.api.v1 import (
     chapters,
     character_actions,
     collaboration,
+    community_plugin_runtime,
     consistency,
     foreshadows,
     inspiration,
@@ -79,6 +81,8 @@ api_router.include_router(agent.router)
 api_router.include_router(admin.router)
 api_router.include_router(admin_media_storage.router)
 api_router.include_router(admin_plugins.router)
+api_router.include_router(admin_community_plugins.router)
+api_router.include_router(community_plugin_runtime.router)
 api_router.include_router(plugin_settings.router)
 api_router.include_router(admin_roles.router)
 api_router.include_router(admin_quotas.router)
