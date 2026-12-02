@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端测试隔离、ruff、README 同步与禁止模式检查"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端 lint、build、Vitest、懒加载分包隔离与主题色守卫检查"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧画布时间线、导出与智能体工具验收契约"}
+{"file": ".trellis/spec/backend/agent.md", "reason": "项目智能体安全与协作权限验收契约"}
