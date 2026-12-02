@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/feature-plugins.md", "reason": "Existing feature plugin framework & settings contracts"}
+{"file": ".trellis/spec/frontend/feature-plugins.md", "reason": "Existing frontend plugin nav, routing, and admin settings contracts"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Backend quality, SSRF, test isolation, and README sync rules"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Frontend lint, type-safety, and noHardcodedColors rules"}
+{"file": ".trellis/tasks/12-01-community-plugins-github/research/codebase-integration.md", "reason": "Codebase integration research"}

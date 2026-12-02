@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/feature-plugins.md", "reason": "Verify backend plugin contracts"}
+{"file": ".trellis/spec/frontend/feature-plugins.md", "reason": "Verify frontend plugin contracts"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "Verify backend quality gates"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "Verify frontend quality gates"}
