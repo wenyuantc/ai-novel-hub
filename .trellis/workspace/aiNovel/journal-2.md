@@ -907,3 +907,38 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 95: 社区插件与 GitHub 源安装卸载
+<!-- trellis-session: v=2 fp=e9c55a35293619c6 -->
+
+**Date**: 2026-12-02
+**Task**: 社区插件与 GitHub 源安装卸载
+**Branch**: `main`
+
+### Summary
+
+完成运行时可安装的 L2 沙箱社区插件体系：支持管理员通过 GitHub 市场源索引与单仓库直装/更新/启停/卸载，提供无 allow-same-origin 的 iframe 沙箱、MessageChannel Host SDK（完整读写确认、AI 代调用记账与双作用域 KV）、管理后台三标签界面、参考示例插件及前后端开发规范同步。
+
+### Main Changes
+
+- 后端：0092 迁移、sqlite_restore 与单书备份 v24 适配、GitHub 白名单/逐跳 SSRF 拉取器、安全解包与原子发布、HMAC Bundle 静态托管（默认 connect-src 'none'）、双作用域 KV 与 Host 读写/AI 接口及社区插件动态设置兼容
+- 前端：AuthStore 与动态导航/路由扩展、Sandbox iframe 容器与 MessageChannel Host SDK、写确认弹窗、管理后台 /admin/plugins 三标签社区插件与 GitHub 源市场 UI（含 StudioPage 外边距对齐修复）
+- 文档与示例：新增可安装活样本 docs/examples/community-plugin-sample/、更新 /developers 社区插件指南并同步前后端 feature-plugins 规范与 README
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `790e24e` | feat(plugins): 新增社区插件 0092 迁移、GitHub 源安装器、沙箱 Bundle 托管与 Host 读写/AI 接口 |
+| `288e5ab` | feat(plugins): 新增前端社区插件沙箱容器、Host SDK、动态导航与管理后台 GitHub 市场 UI |
+| `237e794` | docs(plugins): 新增社区插件参考示例、开发者文档指南并同步前后规范与 README |
+
+### Testing
+
+- [OK] 后端 ruff check 通过；核心/社区插件/迁移/审计/备份/文档门禁及 v24 兼容共 744 passed、13 skipped（未配置 PG 实库）
+- [OK] 前端 tsc --noEmit、eslint、Vitest 全量 328 文件 / 2439 passed 及 vite build 全部通过
+
+### Status
+
+[OK] **Completed**
