@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/notifications.md", "reason": "站内通知四类事件、实时权限校验与已读语义规范"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端测试隔离、Ruff、PostgreSQL 验证及 README 同步规范"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "Ant Design 组件、zh_CN 与 375px 响应式及主题配色规范"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端 lint/build/test 门禁、禁止硬编码颜色与 API 调用约定"}
