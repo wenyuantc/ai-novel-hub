@@ -4,7 +4,7 @@ import { agentChangeIdentity } from '../../api/agent'
 import { hasTaskIdentity } from '../../api/tasks'
 import type { AgentChange } from '../../api/types'
 import { captureProjectScope, isProjectScopeCurrent, type ProjectScope } from '../../stores/project'
-import { agentChangeState, agentValue, canUndoChange, externalCall, externalResult } from '../../utils/agent'
+import { agentChangeState, agentValue, canUndoChange, externalCall, externalResult, extractCanvasExportTask } from '../../utils/agent'
 import TextDiff from '../TextDiff'
 
 interface Props {
@@ -27,12 +27,13 @@ export default function AgentChangeCard({ change, busy, acting, confirmationRead
   const undoSnapshot = useRef<{ change: AgentChange; scope: ProjectScope | null } | null>(null)
   const external = externalCall(change)
   const outcome = change.kind === 'external' ? externalResult(change) : null
+  const exportTask = extractCanvasExportTask(change)
   const loading = acting ?? busy
   const pre = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0, maxHeight: 240, overflowY: 'auto', fontSize: 12, background: token.colorFillQuaternary, padding: 8, borderRadius: token.borderRadius } as const
   return <Card size="small" style={turnEnded ? { opacity: 0.6 } : undefined} aria-disabled={turnEnded || undefined} title={<span style={{ whiteSpace: 'normal' }}>{change.preview.title}</span>} extra={<Tag color={state.color}>{state.label}</Tag>} styles={{ body: { padding: 12 } }}>
     <Space direction="vertical" size={12} style={{ width: '100%' }}>
       {change.preview.warnings.filter((w) => change.kind !== 'external' || !w.includes('无法撤销')).map((warning, i) => <Alert key={i} type="warning" showIcon message={warning} />)}
-      {change.kind === 'task' && <Typography.Text type="secondary">启动后会消耗 AI 调用，可在任务列表查看进度或取消。</Typography.Text>}
+      {change.kind === 'task' && <Typography.Text type="secondary">{change.tool_name === 'drama_canvas_export' ? '本地 FFmpeg 渲染，不消耗 AI 调用，可在画布时间线或任务列表查看进度或取消。' : '启动后会消耗 AI 调用，可在任务列表查看进度或取消。'}</Typography.Text>}
       {change.kind === 'external' && <Space direction="vertical" size={8} style={{ width: '100%', minWidth: 0 }}>
         <Space wrap size={[4, 4]}>
           <Tag color="orange">外部操作，无法撤销</Tag>
@@ -73,9 +74,23 @@ export default function AgentChangeCard({ change, busy, acting, confirmationRead
             <Typography.Text type="secondary">
               已确认画布拓扑运行计划（{Array.isArray(change.result?.node_ids) ? change.result.node_ids.length : Number(change.result?.node_count ?? 0)} 个节点），当前画布页将自动按上下游顺序启动生成。
             </Typography.Text>
+          ) : change.tool_name === 'drama_canvas_export' && exportTask ? (
+            <Typography.Text type="secondary">
+              已受理画布成片导出任务（#{exportTask.id}），可在对应画布底部时间线或任务列表查看进度与成片。
+            </Typography.Text>
           ) : (
             <Typography.Text type="secondary">此记录未保存可验证的子任务身份，请从任务列表查看。</Typography.Text>
           )
+        )}
+        {change.status === 'executed' && change.tool_name === 'drama_canvas_set_timeline' && (
+          <Typography.Text type="secondary">
+            已写入画布时间线（{Number(change.result?.clip_count ?? 0)} 段视频 · {Number(change.result?.audio_track_count ?? 0)} 条音轨 · {Number(change.result?.subtitle_count ?? 0)} 条字幕{typeof change.result?.estimated_duration_ms === 'number' && change.result.estimated_duration_ms > 0 ? ` · 预计 ${(change.result.estimated_duration_ms / 1000).toFixed(1)}s` : ''}）。
+          </Typography.Text>
+        )}
+        {change.status === 'executed' && change.tool_name === 'drama_canvas_sync_assets' && (
+          <Typography.Text type="secondary">
+            已同步 {Number(change.result?.synced_count ?? 0)} 项画布结果至短剧资产库与分镜表。
+          </Typography.Text>
         )}
       </Space>
     </Space>

@@ -83,7 +83,7 @@ export interface CanvasGraphHandle {
   zoomIn: () => void
   zoomOut: () => void
   zoomTo: (zoom: number) => void
-  fitView: () => void
+  fitView: (options?: { silent?: boolean }) => void
   focusNode: (nodeId: string) => void
   focusPoint: (x: number, y: number, zoom?: number) => void
   getViewportCenter: () => { x: number; y: number }
@@ -213,6 +213,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   const placementMode = Boolean(props.commentPlacementMode && props.review?.canComment)
 
   const lastViewportRef = useRef<CanvasViewport>(canvas.viewport)
+  const suppressViewportCommitUntilRef = useRef<number>(0)
   const canvasRef = useRef(canvas)
   const measuredSizesRef = useRef(measuredSizes)
   const selectedNodeIdsRef = useRef(selectedNodeIds)
@@ -272,7 +273,12 @@ function CanvasGraphInner(props: CanvasGraphProps) {
       zoomIn: () => void rf.zoomIn({ duration: 150 }),
       zoomOut: () => void rf.zoomOut({ duration: 150 }),
       zoomTo: (zoom: number) => void rf.zoomTo(zoom, { duration: 150 }),
-      fitView: () => void rf.fitView({ padding: 0.16, duration: 220 }),
+      fitView: (options?: { silent?: boolean }) => {
+        if (options?.silent) {
+          suppressViewportCommitUntilRef.current = performance.now() + 600
+        }
+        void rf.fitView({ padding: 0.16, duration: 220 })
+      },
       focusPoint: (x, y, zoom) => {
         void rf.setCenter(x, y, { zoom: zoom ?? Math.max(rf.getZoom(), 0.9), duration: 240 })
       },
@@ -895,6 +901,10 @@ function CanvasGraphInner(props: CanvasGraphProps) {
         return
       }
       lastViewportRef.current = next
+      if (performance.now() < suppressViewportCommitUntilRef.current) {
+        suppressViewportCommitUntilRef.current = 0
+        return
+      }
       onViewportCommit(next)
     },
     [canEdit, onViewportCommit],

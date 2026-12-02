@@ -1,5 +1,5 @@
-import { ReloadOutlined, SendOutlined, StopOutlined } from '@ant-design/icons'
-import { Alert, AutoComplete, Button, Input, Select, Skeleton, Space, Switch, Typography, theme } from 'antd'
+import { ReloadOutlined, SendOutlined, StopOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { Alert, AutoComplete, Button, Dropdown, Input, Select, Skeleton, Space, Switch, Typography, theme } from 'antd'
 import { useCallback, useMemo, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { mcpApi } from '../../api/mcp'
@@ -20,6 +20,7 @@ import { skillChoiceProblemText } from '../../utils/skillInputs'
 import AgentTimeline from './AgentTimeline'
 import { useAgentConversation } from './useAgentConversation'
 import { readMentionAnchor, readPositiveId } from '../../utils/mentions'
+import { buildDramaCanvasQuickPrompts } from '../../utils/agent'
 import SourceMentionFocus from '../mentions/SourceMentionFocus'
 import TaskActionConfirm from '../TaskActionConfirm'
 
@@ -74,14 +75,7 @@ export default function AgentConversationView({ pid, cid, onUpdated, onCreate, c
         : context.character_id
           ? `当前角色 #${context.character_id}`
           : '当前项目页面'
-  const dramaQuickPrompts = context.drama_canvas_id
-    ? [
-        '按当前短剧设定搭建 6 镜分镜生图转视频流',
-        '在画布中套用音画同步单镜工作流并写好首帧与台词',
-        '检查当前画布节点提示词与连线角色并给出优化提案',
-        ...(context.selected_node_ids?.length ? ['按上下游顺序运行我当前选中的画布节点'] : []),
-      ]
-    : []
+  const dramaQuickPrompts = buildDramaCanvasQuickPrompts(context)
   return <>
     {historySealed && <Alert type="warning" showIcon message="此会话仅供查看"
       description={`设定 AI 可见策略已收紧。旧消息和工具记录仍保留，但不会再作为模型上下文${agent.canCreate ? '；请新开会话继续' : ''}。`}
@@ -132,6 +126,25 @@ export default function AgentConversationView({ pid, cid, onUpdated, onCreate, c
               </Button>
             ))}
           </Space>
+        )}
+        {dramaQuickPrompts.length > 0 && detail.messages.length > 0 && (
+          <div>
+            <Dropdown
+              trigger={['click']}
+              disabled={blocked}
+              menu={{
+                items: dramaQuickPrompts.map((prompt, index) => ({
+                  key: String(index),
+                  label: prompt,
+                  onClick: () => setInput(prompt),
+                })),
+              }}
+            >
+              <Button size="small" icon={<ThunderboltOutlined />} disabled={blocked} aria-label="打开导演快捷指令">
+                导演快捷指令
+              </Button>
+            </Dropdown>
+          </div>
         )}
         <AutoComplete
           value={input}

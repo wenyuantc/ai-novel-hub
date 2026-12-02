@@ -37,15 +37,14 @@ import {
   Tooltip,
   Typography,
 } from 'antd'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react'
 import { buildUrl, errorMessage } from '../../../api/client'
-import { taskApi } from '../../../api/tasks'
 import type { Task } from '../../../api/types'
 import MediaImage from '../../../components/media/MediaImage'
-import MediaVideo from '../../../components/media/MediaVideo'
 import { SUBTITLE_COLOR_PRESETS, SUBTITLE_STYLE_DEFAULTS } from '../../../theme/palette'
 import { canvasApi } from './api'
+import type { CanvasExportState } from './exportController'
 import {
   collectReadyVideoClips,
   resolveAudioNodeMedia,
@@ -78,6 +77,11 @@ interface Props {
   canEdit: boolean
   isCurrent: () => boolean
   ensureSaved: () => Promise<boolean>
+  exportState: CanvasExportState
+  onAttachExportTask: (task: Task) => void
+  onRefreshExports: () => Promise<CanvasExportRecord[] | null>
+  onPlayExport: (record: CanvasExportRecord) => void
+  onDismissReadyBanner: () => void
   onChangeTimeline: (timeline: CanvasTimeline, label?: string) => void
   onFocusNode: (nodeId: string) => void
   onClose: () => void
@@ -356,6 +360,11 @@ export default function CanvasTimelineDock({
   canEdit,
   isCurrent,
   ensureSaved,
+  exportState,
+  onAttachExportTask,
+  onRefreshExports,
+  onPlayExport,
+  onDismissReadyBanner,
   onChangeTimeline,
   onFocusNode,
   onClose,
@@ -403,74 +412,21 @@ export default function CanvasTimelineDock({
 
   const [resolution, setResolution] = useState<VideoResolution>('720p')
   const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>('16:9')
-  const [exportsList, setExportsList] = useState<CanvasExportRecord[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
-  const [activeTask, setActiveTask] = useState<Task | null>(null)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [previewMs, setPreviewMs] = useState(0)
   const [previewPlaying, setPreviewPlaying] = useState(false)
   const [previewSize, setPreviewSize] = useState({ width: 640, height: 360 })
   const [editingSubtitle, setEditingSubtitle] = useState<CanvasTimelineSubtitle | null>(null)
   const [importingSubtitles, setImportingSubtitles] = useState(false)
-  const [previewVideoModal, setPreviewVideoModal] = useState<CanvasExportRecord | null>(null)
   const previewVideoRefs = useRef(new Map<string, HTMLVideoElement>())
   const previewFrameRef = useRef<HTMLDivElement | null>(null)
   const previewAudioRefs = useRef<Array<HTMLAudioElement | null>>([])
   const srtInputRef = useRef<HTMLInputElement | null>(null)
   const previewClock = useRef({ fromMs: 0, startedAt: 0 })
 
-  const loadExports = useCallback(async () => {
-    try {
-      const list = await canvasApi.listExports(canvasId)
-      if (isCurrent()) setExportsList(list)
-    } catch {
-      // 忽略静默拉取失败
-    }
-  }, [canvasId, isCurrent])
-
-  useEffect(() => {
-    let alive = true
-    void canvasApi
-      .listExports(canvasId)
-      .then((list) => {
-        if (alive && isCurrent()) setExportsList(list)
-      })
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [canvasId, isCurrent])
-
-  // 轮询正在导出的画布成片任务
-  useEffect(() => {
-    if (!activeTask) return
-    if (activeTask.status === 'succeeded' || activeTask.status === 'failed' || activeTask.status === 'cancelled') {
-      return
-    }
-    let alive = true
-    const timer = window.setInterval(() => {
-      void taskApi
-        .get(activeTask)
-        .then((next) => {
-          if (!alive || !isCurrent()) return
-          setActiveTask(next)
-          if (next.status === 'succeeded') {
-            message.success('画布成片 MP4 导出成功！')
-            void loadExports()
-            setHistoryOpen(true)
-          } else if (next.status === 'failed' || next.status === 'cancelled') {
-            message.error(next.error || '画布成片导出失败')
-            void loadExports()
-          }
-        })
-        .catch(() => {})
-    }, 1200)
-    return () => {
-      alive = false
-      window.clearInterval(timer)
-    }
-  }, [activeTask, loadExports, message, isCurrent])
+  const { activeTask, exportsList, latestReadyExport, syncWarning } = exportState
 
   const updateClips = (nextClips: CanvasTimelineClip[], label = '调整时间线视频轨') => {
     onChangeTimeline({ ...timeline, clips: nextClips }, label)
@@ -698,7 +654,7 @@ export default function CanvasTimelineDock({
         isCurrent,
       )
       if (!isCurrent()) return
-      setActiveTask(task)
+      onAttachExportTask(task)
       message.info('已发起画布成片多轨导出任务，正在后台渲染…')
     } catch (e) {
       message.error(errorMessage(e))
@@ -712,7 +668,7 @@ export default function CanvasTimelineDock({
     try {
       await canvasApi.deleteExport(canvasId, exportId, isCurrent)
       message.success('已删除导出记录')
-      await loadExports()
+      await onRefreshExports()
     } catch (e) {
       message.error(errorMessage(e))
     }
@@ -908,7 +864,7 @@ export default function CanvasTimelineDock({
             size="small"
             icon={<HistoryOutlined />}
             onClick={() => {
-              void loadExports()
+              void onRefreshExports()
               setHistoryOpen(true)
             }}
           >
@@ -935,6 +891,68 @@ export default function CanvasTimelineDock({
           <span>{activeTask.stage || '正在合成成片…'}</span>
           <Progress percent={activeTask.progress ?? 25} size="small" style={{ width: 180, margin: 0 }} />
         </div>
+      )}
+
+      {!isExportRunning && latestReadyExport?.media_object_id && (
+        <div className="drama-canvas-timeline-ready" role="status">
+          <Space size={8} wrap>
+            <Tag color="success" style={{ margin: 0 }}>成片已就绪</Tag>
+            <Typography.Text strong style={{ fontSize: 12 }}>
+              成片 #{latestReadyExport.id}
+            </Typography.Text>
+            {latestReadyExport.duration_ms && (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {formatMs(latestReadyExport.duration_ms)}
+              </Typography.Text>
+            )}
+          </Space>
+          <Space size={6} wrap>
+            <Button
+              size="small"
+              type="primary"
+              icon={<PlayCircleOutlined />}
+              onClick={() => onPlayExport(latestReadyExport)}
+            >
+              立即播放
+            </Button>
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              href={buildUrl('/media/' + encodeURIComponent(latestReadyExport.media_object_id))}
+              target="_blank"
+              rel="noreferrer"
+            >
+              下载 MP4
+            </Button>
+            <Button
+              size="small"
+              icon={<HistoryOutlined />}
+              onClick={() => {
+                void onRefreshExports()
+                setHistoryOpen(true)
+              }}
+            >
+              查看历史
+            </Button>
+            <Button
+              size="small"
+              type="text"
+              icon={<CloseOutlined />}
+              aria-label="关闭成片就绪提示"
+              onClick={onDismissReadyBanner}
+            />
+          </Space>
+        </div>
+      )}
+
+      {!isExportRunning && syncWarning && !latestReadyExport && (
+        <Alert
+          type="info"
+          showIcon
+          closable
+          message={syncWarning}
+          onClose={onDismissReadyBanner}
+        />
       )}
 
       {rangeState.error && (
@@ -1426,7 +1444,7 @@ export default function CanvasTimelineDock({
                   <Space size={4}>
                     {item.status === 'ready' && item.media_object_id && (
                       <>
-                        <Button size="small" icon={<PlayCircleOutlined />} onClick={() => setPreviewVideoModal(item)}>
+                        <Button size="small" icon={<PlayCircleOutlined />} onClick={() => onPlayExport(item)}>
                           播放
                         </Button>
                         <Button
@@ -1464,19 +1482,6 @@ export default function CanvasTimelineDock({
               </div>
             ))}
           </div>
-        )}
-      </Modal>
-
-      <Modal
-        title={previewVideoModal ? `成片预览 #${previewVideoModal.id}` : '成片预览'}
-        open={Boolean(previewVideoModal)}
-        footer={null}
-        width={720}
-        destroyOnClose
-        onCancel={() => setPreviewVideoModal(null)}
-      >
-        {previewVideoModal?.media_object_id && (
-          <MediaVideo objectId={previewVideoModal.media_object_id} label={`画布成片 #${previewVideoModal.id}`} />
         )}
       </Modal>
     </section>

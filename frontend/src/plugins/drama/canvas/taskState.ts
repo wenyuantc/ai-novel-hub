@@ -55,6 +55,21 @@ export function canFollowCanvasTask(
   )
 }
 
+/** 仅认服务端 plugin_scope 投影匹配的当前画布成片导出任务。 */
+export function isCurrentCanvasExportTask(
+  task: Pick<Task, 'kind' | 'plugin_scope'>,
+  seriesId: number,
+  canvasId: number,
+): boolean {
+  const scope = task.plugin_scope
+  return task.kind === 'drama.canvas_export' && scope?.series_id === seriesId && scope?.canvas_id === canvasId
+}
+
+/** 成片导出为本地 FFmpeg 任务，编辑者即可恢复并跟踪进度，实际权限由后端复验。 */
+export function canFollowCanvasExportTask(access: { canEdit: boolean }): boolean {
+  return Boolean(access.canEdit)
+}
+
 /** 通过节点的 latest_result.task_id 把后端活动任务精确匹配回节点。 */
 export function matchTaskToNodeId(taskId: number, nodes: readonly CanvasNode[]): string | null {
   for (const node of nodes) {

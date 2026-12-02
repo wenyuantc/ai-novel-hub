@@ -1328,9 +1328,12 @@ export function collectReadyVideoClips(
     const ra = rank.get(a.id) ?? 0
     const rb = rank.get(b.id) ?? 0
     if (ra !== rb) return ra - rb
-    if (Math.abs(a.y - b.y) > 40) return a.y - b.y
+    const rowA = Math.floor(a.y / 80)
+    const rowB = Math.floor(b.y / 80)
+    if (rowA !== rowB) return rowA - rowB
     if (a.x !== b.x) return a.x - b.x
-    return a.id.localeCompare(b.id)
+    if (a.y !== b.y) return a.y - b.y
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
   })
   return ordered.map((n, idx) => ({
     id: `clip-${idx + 1}-${n.id.slice(0, 6)}`,

@@ -1,6 +1,7 @@
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
+  DownloadOutlined,
   EditOutlined,
   FileTextOutlined,
   OrderedListOutlined,
@@ -36,7 +37,9 @@ import {
 } from 'antd'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { errorMessage } from '../../../api/client'
+import { buildUrl, errorMessage } from '../../../api/client'
+import { taskApi } from '../../../api/tasks'
+import MediaVideo from '../../../components/media/MediaVideo'
 import { usePublishAgentContext } from '../../../hooks/useAgentPageContext'
 import { useLoader } from '../../../hooks/useLoader'
 import { useAIConfigStore } from '../../../stores/aiConfigs'
@@ -55,6 +58,11 @@ import CanvasSourcesPanel, { type CanvasSidebarTab } from './CanvasSources'
 import CanvasTimelineDock from './CanvasTimelineDock'
 import { ImageLightboxModal, SaveWorkflowModal, ShortcutsModal } from './CanvasToolbarOverlays'
 import { CanvasSyncController, type CanvasControllerSnapshot } from './controller'
+import {
+  CanvasExportController,
+  coalesceCanvasAgentChanges,
+  type CanvasExportState,
+} from './exportController'
 import type { DragRefPayload, DragWorkflowPayload } from './dragRef'
 import {
   buildPasteClipboardOps,
@@ -185,6 +193,7 @@ function CanvasWorkspace({
   }, [loadAIConfigs, reloadCanvasModels, message])
 
   const sourcesLoader = useLoader(useCallback(() => canvasApi.sources(sid), [sid]))
+  const { reload: reloadSources } = sourcesLoader
   const workflowsLoader = useLoader(useCallback(() => canvasApi.listWorkflows(), []))
 
   const normalizedInitial = useMemo<CanvasDetail>(
@@ -293,15 +302,84 @@ function CanvasWorkspace({
     return () => window.removeEventListener('beforeunload', handler)
   }, [snapshot.pendingOps.length, snapshot.inFlightOps.length])
 
-  const refreshFromServerAsync = useCallback(async () => {
+  const mountedRef = useRef(true)
+  const scopeGenRef = useRef(0)
+  const canEditNowRef = useRef(canEditNow)
+  const messageRef = useRef(message)
+  useEffect(() => {
+    canEditNowRef.current = canEditNow
+    messageRef.current = message
+  }, [canEditNow, message])
+
+  const [exportState, setExportState] = useState<CanvasExportState>(() => ({
+    activeTask: null,
+    exportsList: [],
+    latestReadyExport: null,
+    playerExport: null,
+    syncWarning: null,
+  }))
+
+  const [exportController] = useState(
+    () =>
+      new CanvasExportController({
+        projectId: pid,
+        seriesId: sid,
+        canvasId: cid,
+        isCurrent: () => true,
+        canFollow: () => false,
+        listTasks: (projectId) => taskApi.list({ project_id: projectId, kind: 'drama.canvas_export', active: true }),
+        getTask: (task) => taskApi.get(task),
+        listExports: (canvasId) => canvasApi.listExports(canvasId),
+        onChange: (next) => setExportState(next),
+      }),
+  )
+
+  useEffect(() => {
+    exportController.setCallbacks({
+      isCurrent: () => mountedRef.current,
+      canFollow: () => canEditNowRef.current(),
+      onNotify: (kind, text) => {
+        messageRef.current[kind](text)
+      },
+    })
+  }, [exportController])
+
+  useEffect(() => {
+    mountedRef.current = true
+    scopeGenRef.current += 1
+    exportController.setCallbacks({
+      isCurrent: () => mountedRef.current,
+      canFollow: () => canEditNowRef.current(),
+      onNotify: (kind, text) => {
+        messageRef.current[kind](text)
+      },
+    })
+    void exportController.init()
+    return () => {
+      mountedRef.current = false
+      scopeGenRef.current += 1
+      exportController.dispose()
+    }
+  }, [exportController])
+
+  useEffect(() => {
+    exportController.syncAccess(capabilities.canEdit)
+  }, [exportController, capabilities.canEdit])
+
+  const refreshFromServerAsync = useCallback(async (): Promise<boolean> => {
+    const capturedGen = scopeGenRef.current
     try {
       const fresh = await canvasApi.get(cid)
+      if (!mountedRef.current || scopeGenRef.current !== capturedGen || fresh.id !== cid || fresh.project_id !== pid) {
+        return false
+      }
       setCanvasName(fresh.name)
       controller.mergeServerSnapshot({ ...fresh, groups: fresh.groups ?? [] })
+      return true
     } catch {
-      // 网络波动时保留现有本地快照
+      return false
     }
-  }, [cid, controller])
+  }, [cid, pid, controller])
 
   const refreshFromServer = useCallback(() => {
     void refreshFromServerAsync()
@@ -1309,50 +1387,51 @@ function CanvasWorkspace({
     selected_node_ids: publishedSelectedNodeIds,
   })
 
-  // M6: 监听项目智能体已确认执行的画布提案，自动刷新画布 / 聚焦新节点 / 触发拓扑批量生成
+  // M6+: 监听项目智能体已确认执行的画布提案，归并同批动作并带刷新/代次守卫自动联动时间线、导出与资产刷新
   const handledAgentChangesRef = useRef<Set<string>>(new Set())
   useEffect(() => {
     const handleAgentExecuted = (event: Event) => {
       const detail = (event as CustomEvent<DramaCanvasAgentExecutedDetail>).detail
       if (!detail || detail.projectId !== pid || !Array.isArray(detail.changes)) return
-      const fresh = detail.changes.filter((ch) => {
-        const key = `${ch.id}:${ch.status}`
-        if (handledAgentChangesRef.current.has(key)) return false
-        const targetCanvasId = Number(
-          (ch.result && typeof ch.result.canvas_id === 'number' ? ch.result.canvas_id : undefined)
-            ?? (ch.arguments && typeof ch.arguments.canvas_id === 'number' ? ch.arguments.canvas_id : undefined),
-        )
-        if (targetCanvasId !== cid) return false
-        handledAgentChangesRef.current.add(key)
-        return true
-      })
-      if (fresh.length === 0) return
+      const batch = coalesceCanvasAgentChanges(detail.changes, cid, handledAgentChangesRef.current)
+      if (batch.keys.length === 0) return
 
-      const hasStructureEdit = fresh.some(
-        (ch) =>
-          ch.tool_name === 'drama_canvas_build_graph' ||
-          ch.tool_name === 'drama_canvas_update_nodes' ||
-          ch.tool_name === 'drama_canvas_apply_workflow' ||
-          ch.tool_name === 'drama_canvas_delete_elements',
-      )
-      const shouldFitView = fresh.some(
-        (ch) =>
-          ch.status === 'executed' &&
-          (ch.tool_name === 'drama_canvas_build_graph' || ch.tool_name === 'drama_canvas_apply_workflow'),
-      )
-      const runChanges = fresh.filter(
-        (ch) => ch.status === 'executed' && ch.tool_name === 'drama_canvas_run_nodes',
-      )
+      const capturedGen = scopeGenRef.current
+      if (batch.exportTasks.length > 0 && canEditNowRef.current()) {
+        const latestExport = batch.exportTasks[batch.exportTasks.length - 1]
+        exportController.attachTask(latestExport.task, latestExport.exportId)
+        setTimelineOpen(true)
+      }
 
       void (async () => {
-        await refreshFromServerAsync()
-        if (shouldFitView) {
-          window.setTimeout(() => graphHandleRef.current?.fitView(), 80)
+        const refreshed = await refreshFromServerAsync()
+        if (!mountedRef.current || scopeGenRef.current !== capturedGen) return
+        if (!refreshed) {
+          messageRef.current.warning('画布同步刷新失败，请点击刷新按钮重试')
+          return
         }
-        if (hasStructureEdit) {
-          message.success('已同步智能体对画布的最新修改')
+        for (const key of batch.keys) {
+          handledAgentChangesRef.current.add(key)
         }
-        for (const runCh of runChanges) {
+        if (batch.shouldFitView) {
+          window.setTimeout(() => {
+            if (mountedRef.current && scopeGenRef.current === capturedGen) {
+              graphHandleRef.current?.fitView({ silent: true })
+            }
+          }, 80)
+        }
+        if (batch.hasTimelineEdit) {
+          setTimelineOpen(true)
+          messageRef.current.success('已同步智能体编排的画布时间线')
+        }
+        if (batch.hasStructureEdit) {
+          messageRef.current.success('已同步智能体对画布的最新修改')
+        }
+        if (batch.hasSyncAssets) {
+          reloadSources()
+          messageRef.current.success('已将画布生成结果同步至短剧资产库与分镜表')
+        }
+        for (const runCh of batch.runChanges) {
           const rawIds = runCh.result?.node_ids
           const nodeIds = Array.isArray(rawIds)
             ? rawIds.filter((x): x is string => typeof x === 'string' && x.length > 0)
@@ -1365,7 +1444,7 @@ function CanvasWorkspace({
     }
     window.addEventListener(DRAMA_CANVAS_AGENT_EVENT, handleAgentExecuted)
     return () => window.removeEventListener(DRAMA_CANVAS_AGENT_EVENT, handleAgentExecuted)
-  }, [pid, cid, refreshFromServerAsync, runNodesTopologically, message])
+  }, [pid, cid, exportController, refreshFromServerAsync, reloadSources, runNodesTopologically])
 
   const handleExtractFrame = useCallback(
     async (nodeId: string, position: 'first' | 'last', spawnNextVideo: boolean) => {
@@ -2286,15 +2365,33 @@ function CanvasWorkspace({
               </Badge>
             </>
           )}
-          <Button
-            size="small"
-            type={timelineOpen ? 'primary' : 'default'}
-            ghost={timelineOpen}
-            icon={<ScissorOutlined />}
-            onClick={() => setTimelineOpen((open) => !open)}
+          <Badge
+            dot={
+              Boolean(
+                exportState.activeTask &&
+                  (exportState.activeTask.status === 'queued' || exportState.activeTask.status === 'running'),
+              ) || Boolean(exportState.latestReadyExport)
+            }
+            status={
+              exportState.activeTask &&
+              (exportState.activeTask.status === 'queued' || exportState.activeTask.status === 'running')
+                ? 'processing'
+                : 'success'
+            }
           >
-            时间线成片{(canvas.timeline?.clips?.length ?? 0) > 0 ? ` (${canvas.timeline?.clips?.length})` : ''}
-          </Button>
+            <Button
+              size="small"
+              type={timelineOpen ? 'primary' : 'default'}
+              ghost={timelineOpen}
+              icon={<ScissorOutlined />}
+              onClick={() => setTimelineOpen((open) => !open)}
+            >
+              {exportState.activeTask &&
+              (exportState.activeTask.status === 'queued' || exportState.activeTask.status === 'running')
+                ? `导出中 ${exportState.activeTask.progress ?? 20}%`
+                : `时间线成片${(canvas.timeline?.clips?.length ?? 0) > 0 ? ` (${canvas.timeline?.clips?.length})` : ''}`}
+            </Button>
+          </Badge>
           {access.canViewAgent && (
             <Tooltip title="打开右侧项目智能体，以导演对话编排或运行当前画布">
               <Button size="small" icon={<RobotOutlined />} onClick={requestOpenProjectAgent}>
@@ -2542,6 +2639,11 @@ function CanvasWorkspace({
           canEdit={capabilities.canEdit}
           isCurrent={canEditNow}
           ensureSaved={ensureSavedBeforeNodeAction}
+          exportState={exportState}
+          onAttachExportTask={(task) => exportController.attachTask(task)}
+          onRefreshExports={() => exportController.loadExports()}
+          onPlayExport={(record) => exportController.openPlayer(record)}
+          onDismissReadyBanner={() => exportController.dismissReadyBanner()}
           onChangeTimeline={(timeline, label) => {
             if (!canEditNow()) return
             controller.enqueue([{ op: 'set_timeline', timeline }], { label: label ?? '更新画布时间线' })
@@ -2550,6 +2652,38 @@ function CanvasWorkspace({
           onClose={() => setTimelineOpen(false)}
         />
       )}
+
+      {/* 画布成片播放弹窗（上提至 CanvasPage，时间线收起时导出完成也可自动弹出并下载） */}
+      <Modal
+        title={exportState.playerExport ? `画布成片播放 #${exportState.playerExport.id}` : '画布成片播放'}
+        open={Boolean(exportState.playerExport)}
+        footer={
+          exportState.playerExport?.media_object_id ? (
+            <Space>
+              <Button
+                type="primary"
+                icon={<DownloadOutlined />}
+                href={buildUrl('/media/' + encodeURIComponent(exportState.playerExport.media_object_id))}
+                target="_blank"
+                rel="noreferrer"
+              >
+                下载 MP4
+              </Button>
+              <Button onClick={() => exportController.closePlayer()}>关闭</Button>
+            </Space>
+          ) : null
+        }
+        width={760}
+        destroyOnHidden
+        onCancel={() => exportController.closePlayer()}
+      >
+        {exportState.playerExport?.media_object_id && (
+          <MediaVideo
+            objectId={exportState.playerExport.media_object_id}
+            label={`画布成片 #${exportState.playerExport.id}`}
+          />
+        )}
+      </Modal>
 
       {/* 小屏抽屉 */}
       {isCompact && (

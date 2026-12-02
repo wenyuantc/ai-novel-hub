@@ -1,6 +1,7 @@
 import { api, ApiError, request } from './client'
 import { hasTaskIdentity, type TaskIdentity } from './tasks'
 import type { AgentChange, AgentConversation, AgentConversationDetail, AgentConversationUpdate, AgentSendRequest, AgentSendResult, AgentTurnResult } from './types'
+import { canUndoChange } from '../utils/agent'
 
 const base = (pid: number) => `/projects/${pid}/agent`
 export type AgentTurnAction = 'confirm-all' | 'reject-all' | 'undo'
@@ -20,7 +21,7 @@ export function agentChangeIdentity(change: Pick<AgentChange, 'id' | 'change_key
 export function snapshotAgentTurn(task: TaskIdentity, action: AgentTurnAction, shown: readonly AgentChange[]): AgentChangeIdentity[] {
   if (!hasTaskIdentity(task)) throw new AgentIdentityError()
   const candidates = shown.filter((change) => change.turn_task_id === task.id && (action === 'undo'
-    ? change.status === 'executed' && change.kind !== 'task' && change.kind !== 'external'
+    ? canUndoChange(change)
     : change.status === 'proposed'))
   if (candidates.some((change) => !change.turn_task_key)) throw new AgentIdentityError()
   const entries = candidates.filter((change) => change.turn_task_key === task.task_key).map((change) => {

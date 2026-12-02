@@ -53,6 +53,39 @@ export function requestOpenProjectAgent(): void {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent(PROJECT_AGENT_OPEN_EVENT))
 }
+
+/** 从已执行的 drama_canvas_export 提案回执中提取带可验证身份的后台导出任务。 */
+export function extractCanvasExportTask(change: AgentChange): Task | null {
+  if (change.tool_name !== 'drama_canvas_export' || change.status !== 'executed') return null
+  const raw = change.result?.task
+  if (!raw || typeof raw !== 'object') return null
+  const candidate = raw as Partial<Task>
+  if (
+    candidate.kind !== 'drama.canvas_export' ||
+    candidate.project_id !== change.project_id ||
+    typeof candidate.status !== 'string' ||
+    !hasTaskIdentity({ id: candidate.id ?? 0, task_key: candidate.task_key ?? null })
+  ) {
+    return null
+  }
+  return candidate as Task
+}
+
+/** 构建短剧画布上下文下的四阶段导演快捷指令列表。 */
+export function buildDramaCanvasQuickPrompts(context: {
+  drama_canvas_id?: number | null
+  selected_node_ids?: readonly string[] | null
+}): string[] {
+  if (!context.drama_canvas_id) return []
+  return [
+    '按导演四阶段模式：先基于当前短剧设定拆解分镜并搭建画布节点流',
+    '将当前画布已完成的视频自动编排进时间线，挂载关联配音与字幕',
+    '将当前画布已编排好的时间线导出为 720p 成片 MP4',
+    '把当前画布已完成的角色/场景图和分镜视频批量入库到短剧资产库',
+    '在画布中套用音画同步单镜工作流并写好首帧与台词',
+    ...(context.selected_node_ids?.length ? ['按上下游顺序运行我当前选中的画布节点'] : []),
+  ]
+}
 /** external 提案的插件、工具与参数（预览结构不完整时返回 null） */
 export function externalCall(change: AgentChange): AgentExternalCall | null {
   const ext = change.kind === 'external' ? change.preview.external : undefined
@@ -77,7 +110,7 @@ export function toolLabel(name: string): string {
   // MCP 工具：mcp__插件标识__工具名（实时事件里的 label 由服务端给出插件名）
   const mcp = /^mcp__([a-z0-9-]+)__(.+)$/.exec(name)
   if (mcp) return `外部插件 ${mcp[1]} · ${mcp[2]}`
-  const direct: Record<string, string> = { get_project_overview: '读取项目概览', update_project: '修改项目', replace_chapter_text: '替换章节正文', update_chapter_meta: '修改章节标题', update_chapter_plans: '修改细纲', start_task: '启动后台任务', read_chapter: '阅读章节', get_outline_tree: '读取大纲树', search_memories: '检索剧情记忆', search_knowledge: '检索知识库', list_active_tasks: '查看进行中的任务', get_chapter_analysis: '读取章节分析', list_skills: '查看 Skill 列表', load_skill: '加载 Skill', read_skill_reference: '读取 Skill 参考资料', set_org_member: '设置组织成员', remove_org_member: '移除组织成员', assign_career: '设置角色职业', remove_career_assignment: '移除角色职业', drama_canvas_list: '查看短剧画布列表', drama_canvas_get: '读取短剧画布', drama_canvas_build_graph: '编排画布节点流', drama_canvas_update_nodes: '修改画布节点与连线', drama_canvas_apply_workflow: '套用画布工作流模板', drama_canvas_delete_elements: '删除画布元素', drama_canvas_run_nodes: '按拓扑运行画布节点' }
+  const direct: Record<string, string> = { get_project_overview: '读取项目概览', update_project: '修改项目', replace_chapter_text: '替换章节正文', update_chapter_meta: '修改章节标题', update_chapter_plans: '修改细纲', start_task: '启动后台任务', read_chapter: '阅读章节', get_outline_tree: '读取大纲树', search_memories: '检索剧情记忆', search_knowledge: '检索知识库', list_active_tasks: '查看进行中的任务', get_chapter_analysis: '读取章节分析', list_skills: '查看 Skill 列表', load_skill: '加载 Skill', read_skill_reference: '读取 Skill 参考资料', set_org_member: '设置组织成员', remove_org_member: '移除组织成员', assign_career: '设置角色职业', remove_career_assignment: '移除角色职业', drama_canvas_list: '查看短剧画布列表', drama_canvas_get: '读取短剧画布', drama_canvas_build_graph: '编排画布节点流', drama_canvas_update_nodes: '修改画布节点与连线', drama_canvas_apply_workflow: '套用画布工作流模板', drama_canvas_delete_elements: '删除画布元素', drama_canvas_run_nodes: '按拓扑运行画布节点', drama_canvas_set_timeline: '编排画布多轨时间线', drama_canvas_export: '导出画布成片 MP4', drama_canvas_sync_assets: '同步画布资产至短剧库' }
   if (direct[name]) return direct[name]
   const verbs: Record<string, string> = { list: '查看', get: '读取', create: '新建', update: '修改', delete: '删除' }
   const nouns: Record<string, string> = { character: '角色', characters: '角色', organization: '组织', organizations: '组织', relationship: '关系', relationships: '关系', career: '职业', careers: '职业', world_setting: '世界观', world_settings: '世界观', outline: '大纲', chapter: '章节', chapters: '章节', foreshadow: '伏笔', foreshadows: '伏笔', writing_styles: '写作风格' }
