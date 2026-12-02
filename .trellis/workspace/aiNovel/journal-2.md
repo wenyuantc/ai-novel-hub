@@ -990,3 +990,26 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 98: 站内通知增加全部标记已读按钮
+<!-- trellis-session: v=2 fp=b5b9d490a917f163 -->
+
+**Date**: 2026-12-02
+**Task**: 站内通知增加全部标记已读按钮
+**Branch**: `main`
+
+### Summary
+
+后端新增 POST /api/v1/notifications/read-all（认证写屏障 + _visible 跨页原子批量更新 + 保留已有 read_at + 幂等隔离）；前端在 NotificationInbox 标题「站内通知」右侧新增「全部标记已读」按钮（列表视图展示、偏好与账号变更隐藏、无未读或忙碌置灰禁用、直连 FactsController 刷新列表与角标）；同步 README 与 notifications.md 契约并完成前后端回归验证。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `103a544` | feat(notifications): 新增站内通知全部标记已读接口与抽屉顶部按钮 |
+| `38f6748` | docs(notifications): 同步站内通知全部标记已读说明与契约规范 |
+
+### Status
+
+[OK] **Completed**
