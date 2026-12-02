@@ -3,6 +3,7 @@ import { createElement, type ReactElement } from 'react'
 import { renderToString } from 'react-dom/server'
 import { StaticRouter } from 'react-router-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { adminPluginsApi } from '../api/adminPlugins'
 import type { PluginSettingItem, PluginSettingsResponse } from '../api/adminPlugins'
 import { ApiError, invalidateRequestGeneration } from '../api/client'
 import type { User } from '../api/types'
@@ -100,6 +101,19 @@ describe('插件设置界面', () => {
     expect(html).toMatch(/<button(?=[^>]*role="switch")(?=[^>]*disabled="")[^>]*>/)
     expect(html).toMatch(/<button(?=[^>]*disabled="")[^>]*>[\s\S]*?保存设置/)
   })
+  it('未登记在内置清单的社区插件直接使用后端 Schema，且只读管理员可查看', () => {
+    route.pluginId = 'rhythm_analyzer'
+    view.state.data = { ...settings(3), plugin_id: 'rhythm_analyzer', plugin_name: '社区节奏分析', plugin_version: '2.1.0' }
+    const html = render(undefined, '/admin/plugins/rhythm_analyzer/settings')
+    expect(registry.some((plugin) => plugin.id === route.pluginId)).toBe(false)
+    expect(html).toContain('社区节奏分析设置')
+    expect(html).toContain('插件版本 2.1.0')
+    expect(html.match(/class="plugin-setting-row"/g)).toHaveLength(4)
+    expect(loadCustom).not.toHaveBeenCalled()
+    useAuthStore.setState({ user: { ...admin, effective_permissions: ['plugins.read'] } })
+    expect(render()).toContain('当前为只读视图')
+    expect(render()).toContain('容量上限')
+  })
   it('不支持设置的404和撤权均撤下表单并提供返回入口', () => {
     view.state.notFound = true
     expect(render()).toContain('插件不存在或不支持设置')
@@ -150,6 +164,22 @@ describe('插件设置界面', () => {
 })
 
 describe('插件设置草稿与请求状态机', () => {
+  it('社区插件通过通用管理设置接口读取并保存，不依赖内置 PLUGINS', async () => {
+    const data = { ...settings(2), plugin_id: 'rhythm_analyzer', plugin_name: '社区节奏分析' }
+    const get = vi.spyOn(adminPluginsApi, 'getSettings').mockResolvedValue(data)
+    const update = vi.spyOn(adminPluginsApi, 'updateSettings').mockResolvedValue({ ...data, revision: 3 })
+    const controller = new PluginSettingsController('rhythm_analyzer')
+    controller.activate()
+    try {
+      await controller.refresh()
+      controller.edit('limit', 25)
+      await controller.save()
+      expect(get).toHaveBeenCalledWith('rhythm_analyzer', expect.objectContaining({ signal: expect.any(AbortSignal), isCurrent: expect.any(Function) }))
+      expect(update).toHaveBeenCalledWith('rhythm_analyzer', 2, { limit: 25 }, expect.anything())
+      expect(controller.getSnapshot().data?.revision).toBe(3)
+      expect(invalidatePluginSettingsCache).toHaveBeenCalledWith('rhythm_analyzer')
+    } finally { controller.deactivate() }
+  })
   it('四种控件遵守类型、整数范围、Unicode文本长度和select选项约束', () => {
     const data = settings()
     expect(pluginSettingError(data.items[0], 1.5)).toBe('请输入整数')

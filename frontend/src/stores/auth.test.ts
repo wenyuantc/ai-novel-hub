@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from './auth'
 import { deferred } from '../components/systemSettings/systemSettingsTestFixtures'
-import type { User } from '../api/types'
+import type { CommunityPluginPublic, User } from '../api/types'
 
 const actor = (overrides: Partial<User> = {}): User => ({ id: 1, username: '作者', is_admin: false, is_super_admin: false, effective_permissions: ['users.read'], authorization_revision: 1, roles: [], created_at: '', ...overrides })
 const response = (user: User) => new Response(JSON.stringify(user))
+const community: CommunityPluginPublic = {
+  id: 'community_sample', name: '社区示例', description: '', version: '1.0.0', permissions: [], has_settings: false,
+  pages: { global: [{ path: 'community_sample/dashboard', entry: 'index.html', nav: { group: '社区扩展', label: '社区入口', icon: 'appstore' } }], project: [] },
+}
 
 beforeEach(() => {
   useAuthStore.getState().cancelConfig()
   useAuthStore.getState().cancelAuthorization()
-  useAuthStore.setState({ status: 'unknown', user: null, registrationEnabled: true, mcpEnabled: true })
+  useAuthStore.setState({ status: 'unknown', user: null, registrationEnabled: true, mcpEnabled: true, enabledPlugins: [], communityPlugins: [], pluginConfigReady: false })
 })
 afterEach(() => { useAuthStore.getState().cancelConfig(); useAuthStore.getState().cancelAuthorization(); vi.unstubAllGlobals() })
 
@@ -157,5 +161,75 @@ describe('功能插件开关', () => {
     delayed.resolve(new Response('{"registration_enabled":true,"enabled_plugins":["sample"]}'))
     await pending
     expect(useAuthStore.getState()).toMatchObject({ enabledPlugins: [], pluginConfigReady: false })
+  })
+  it('公开配置刷新替换社区插件列表，网络失败保留最近成功值，旧后端缺省为空', async () => {
+    const state = useAuthStore.getState()
+    expect(state.communityPlugins).toEqual([])
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ registration_enabled: true, community_plugins: [community] })))
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ registration_enabled: true, community_plugins: [{ ...community, version: '2.0.0' }] })))
+      .mockResolvedValueOnce(new Response('{"registration_enabled":true}')))
+    await state.refreshConfig()
+    expect(useAuthStore.getState()).toMatchObject({ communityPlugins: [community], pluginConfigReady: true })
+    await state.refreshConfig()
+    expect(useAuthStore.getState().communityPlugins).toEqual([community])
+    await state.refreshConfig()
+    expect(useAuthStore.getState().communityPlugins[0].version).toBe('2.0.0')
+    await state.refreshConfig()
+    expect(useAuthStore.getState().communityPlugins).toEqual([])
+  })
+  it('clear清空社区插件且旧配置迟到不能重新开放入口', async () => {
+    const state = useAuthStore.getState()
+    state.applyConfig({ registration_enabled: true, community_plugins: [community] })
+    const delayed = deferred<Response>()
+    vi.stubGlobal('fetch', () => delayed.promise)
+    const pending = state.refreshConfig()
+    state.clear()
+    expect(useAuthStore.getState()).toMatchObject({ communityPlugins: [], pluginConfigReady: false })
+    delayed.resolve(new Response(JSON.stringify({ registration_enabled: true, community_plugins: [community] })))
+    await pending
+    expect(useAuthStore.getState()).toMatchObject({ communityPlugins: [], pluginConfigReady: false })
+  })
+  it('logout成功后清空两类插件及配置就绪标识', async () => {
+    const state = useAuthStore.getState()
+    useAuthStore.setState({ status: 'authenticated', user: actor() })
+    state.applyConfig({ registration_enabled: true, enabled_plugins: ['sample'], community_plugins: [community] })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 })))
+    await state.logout()
+    expect(useAuthStore.getState()).toMatchObject({ status: 'anonymous', communityPlugins: [], enabledPlugins: [], pluginConfigReady: false })
+  })
+  it('切账号立即清空旧社区入口；旧请求迟到不能覆盖新账号刷新', async () => {
+    const state = useAuthStore.getState()
+    useAuthStore.setState({ status: 'authenticated', user: actor() })
+    state.applyConfig({ registration_enabled: false, mcp_enabled: false, community_plugins: [community] })
+    const old = deferred<Response>()
+    const next = deferred<Response>()
+    const fetcher = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce(response(actor({ id: 2 }))).mockReturnValueOnce(next.promise)
+    vi.stubGlobal('fetch', fetcher)
+    const pending = state.refreshConfig()
+    await state.login({ username: '新账号', password: 'password' })
+    expect(useAuthStore.getState()).toMatchObject({ user: { id: 2 }, communityPlugins: [], pluginConfigReady: false, registrationEnabled: false, mcpEnabled: false })
+    old.resolve(new Response(JSON.stringify({ registration_enabled: true, community_plugins: [community] })))
+    await pending
+    expect(useAuthStore.getState().communityPlugins).toEqual([])
+    next.resolve(new Response(JSON.stringify({ registration_enabled: true, community_plugins: [{ ...community, version: '2.0.0' }] })))
+    await state.refreshConfig()
+    expect(useAuthStore.getState()).toMatchObject({ user: { id: 2 }, communityPlugins: [{ ...community, version: '2.0.0' }], pluginConfigReady: true })
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/v1/auth/config', '/api/v1/auth/login', '/api/v1/auth/config'])
+  })
+  it('init刷新身份期间不展示旧账号的社区入口', async () => {
+    const state = useAuthStore.getState()
+    useAuthStore.setState({ status: 'authenticated', user: actor() })
+    state.applyConfig({ registration_enabled: true, community_plugins: [community] })
+    const me = deferred<Response>()
+    const config = deferred<Response>()
+    vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(me.promise).mockReturnValueOnce(config.promise))
+    const pending = state.init()
+    expect(useAuthStore.getState()).toMatchObject({ communityPlugins: [], pluginConfigReady: false })
+    me.resolve(response(actor({ id: 2 })))
+    config.resolve(new Response('{"registration_enabled":true,"community_plugins":[]}'))
+    await pending
+    expect(useAuthStore.getState()).toMatchObject({ user: { id: 2 }, communityPlugins: [], pluginConfigReady: true })
   })
 })

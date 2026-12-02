@@ -5,6 +5,7 @@ import {
 } from '@ant-design/icons'
 import { PLUGINS, withPluginNav } from '../plugins/registry'
 import type { ReactNode } from 'react'
+import type { CommunityPluginPublic } from '../api/types'
 
 interface NavItem { to: string; label: string; icon: ReactNode }
 export interface NavGroup { title: string; items: NavItem[] }
@@ -63,14 +64,16 @@ const PROJECT_GROUPS = [
 ]
 
 /** 桌面与移动导航共用定义；只映射项目已经存在的路由。 */
-export function studioNavigation(projectId: number | null, mcpEnabled: boolean, canUseAI = true, canViewUsage = true, enabledPlugins: readonly string[] = []): NavGroup[] {
+export function studioNavigation(projectId: number | null, mcpEnabled: boolean, canUseAI = true, canViewUsage = true, enabledPlugins: readonly string[] = [], communityPlugins: readonly CommunityPluginPublic[] = []): NavGroup[] {
   const groups = projectId !== null ? PROJECT_GROUPS.map((group) => ({ title: group.title, items: group.items
     .filter(({ key }) => (canUseAI || key !== 'wizard') && (canViewUsage || key !== 'ai-usage'))
     .map(({ key, ...item }) => ({ ...item, to: `/projects/${projectId}/${key}` })) }))
     : GLOBAL_GROUPS.map((group) => ({ ...group, items: group.items.filter((item) => mcpEnabled || item.to !== '/mcp-plugins') }))
-  return withPluginNav(groups, PLUGINS, enabledPlugins, projectId)
+  return withPluginNav(groups, PLUGINS, enabledPlugins, projectId, communityPlugins)
 }
 
 export function navigationItem(groups: NavGroup[], path: string) {
-  return groups.flatMap((group) => group.items).find((item) => path === item.to || path.startsWith(`${item.to}/`))
+  return groups.flatMap((group) => group.items)
+    .filter((item) => path === item.to || path.startsWith(`${item.to}/`))
+    .sort((left, right) => right.to.length - left.to.length)[0]
 }

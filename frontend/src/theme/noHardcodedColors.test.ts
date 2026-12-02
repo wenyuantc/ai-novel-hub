@@ -38,6 +38,9 @@ describe('禁止写死颜色', () => {
     // Skill / MCP 页面与组件同样受检
     for (const file of ['../pages/SkillsPage.tsx', '../pages/McpPluginsPage.tsx', '../components/mcp/McpPluginDrawer.tsx', '../components/skills/SkillEditDrawer.tsx'])
       expect(Object.keys(sources)).toContain(file)
+    // 社区插件管理的页签与危险操作弹窗必须完整参与颜色扫描。
+    for (const file of ['CommunityPluginsTab', 'CommunitySourcesTab', 'InstallRepoModal', 'UpdatePluginModal', 'SourceFormModal', 'UninstallPluginModal'])
+      expect(Object.keys(sources)).toContain(`../components/adminPlugins/${file}.tsx`)
   })
 
   it('除白名单外没有写死的颜色值', () => {

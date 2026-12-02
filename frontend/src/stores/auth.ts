@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { accountSecurityApi } from '../api/accountSecurity'
 import { authApi } from '../api/auth'
 import { ApiError, invalidateRequestGeneration } from '../api/client'
-import type { AuthConfig, Credentials, User } from '../api/types'
+import type { AuthConfig, CommunityPluginPublic, Credentials, User } from '../api/types'
 import { PublicConfigController } from '../utils/publicConfig'
 
 export type AuthStatus = 'unknown' | 'authenticated' | 'anonymous'
@@ -14,6 +14,7 @@ interface AuthState {
   /** 当前有效 MCP 开关；刷新失败保留最近成功值，后端始终校验。 */
   mcpEnabled: boolean
   enabledPlugins: string[]
+  communityPlugins: CommunityPluginPublic[]
   pluginConfigReady: boolean
   refreshConfig: () => Promise<void>
   applyConfig: (config: AuthConfig) => void
@@ -35,15 +36,20 @@ export const useAuthStore = create<AuthState>((set, get) => {
     registrationEnabled: value.registration_enabled,
     mcpEnabled: value.mcp_enabled !== false,
     enabledPlugins: value.enabled_plugins ?? [],
+    communityPlugins: value.community_plugins ?? [],
     pluginConfigReady: true,
   }))
   let epoch = 0
   let current: { controller: AbortController; promise: Promise<void> } | null = null
   const cancelAuthorization = () => { epoch += 1; invalidateRequestGeneration(); current?.controller.abort(); current = null }
+  const clearPluginConfig = () => {
+    config.cancel()
+    set({ enabledPlugins: [], communityPlugins: [], pluginConfigReady: false })
+  }
   const clear = () => {
     cancelAuthorization()
     config.cancel()
-    set({ status: 'anonymous', user: null, enabledPlugins: [], pluginConfigReady: false })
+    set({ status: 'anonymous', user: null, enabledPlugins: [], communityPlugins: [], pluginConfigReady: false })
   }
   const applyAuthorization = (user: User) => {
     if (get().status !== 'authenticated' || get().user?.id !== user.id) return
@@ -56,6 +62,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
   registrationEnabled: true,
   mcpEnabled: true,
   enabledPlugins: [],
+  communityPlugins: [],
   pluginConfigReady: false,
   refreshConfig: config.refresh,
   applyConfig: config.apply,
@@ -87,6 +94,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
   init: async () => {
     cancelAuthorization()
+    clearPluginConfig()
     const generation = epoch
     const [meResult] = await Promise.allSettled([authApi.me(), config.refresh()])
     if (generation !== epoch) return
@@ -103,6 +111,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
   login: async (cred) => {
     cancelAuthorization()
+    clearPluginConfig()
     const generation = epoch
     const user = await authApi.login(cred)
     if (generation !== epoch) return
@@ -111,23 +120,28 @@ export const useAuthStore = create<AuthState>((set, get) => {
       return 'challenge'
     }
     set({ status: 'authenticated', user })
+    void config.refresh()
     return 'complete'
   },
 
   verify: async (code) => {
     cancelAuthorization()
+    clearPluginConfig()
     const generation = epoch
     const user = await accountSecurityApi.verify(code)
     if (generation !== epoch) return
     set({ status: 'authenticated', user })
+    void config.refresh()
   },
 
   register: async (cred) => {
     cancelAuthorization()
+    clearPluginConfig()
     const generation = epoch
     const user = await authApi.register(cred)
     if (generation !== epoch) return
     set({ status: 'authenticated', user })
+    void config.refresh()
   },
 
   logout: async (options) => {

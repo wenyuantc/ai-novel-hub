@@ -45,6 +45,10 @@ export const router = createBrowserRouter([
     ),
     children: [
       ...pluginRoutes(PLUGINS, 'global'),
+      { path: 'features/ext/:pluginId/*', lazy: async () => {
+        const Frame = (await import('./plugins/CommunityPluginFrame')).default
+        return { Component: () => <Frame scope="global" /> }
+      } },
       {
         path: 'admin/media-storage',
         element: <RequirePermission permission="media_storage.read"><Outlet /></RequirePermission>,
@@ -136,6 +140,10 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Navigate to="overview" replace /> },
           ...pluginRoutes(PLUGINS, 'project'),
+          { path: 'features/ext/:pluginId/*', lazy: async () => {
+            const Frame = (await import('./plugins/CommunityPluginFrame')).default
+            return { Component: () => <Frame scope="project" /> }
+          } },
           { path: 'overview', element: <OverviewPanel /> },
           { path: 'ai-usage', lazy: lazyPage(() => import('./pages/project/ProjectAIUsagePage')) },
           { path: 'wizard', element: <WizardPage /> },

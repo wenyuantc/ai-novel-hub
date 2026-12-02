@@ -21,6 +21,11 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   'media_storage.update': '更新媒体存储配置',
   'feature_plugin.enable': '启用功能插件', 'feature_plugin.disable': '停用功能插件',
   'feature_plugin.settings_update': '更新功能插件设置',
+  'community_plugin.source_create': '新增社区插件源', 'community_plugin.source_update': '修改社区插件源',
+  'community_plugin.source_delete': '删除社区插件源',
+  'community_plugin.install': '安装社区插件', 'community_plugin.update': '更新社区插件',
+  'community_plugin.uninstall': '卸载社区插件',
+  'community_plugin.enable': '启用社区插件', 'community_plugin.disable': '停用社区插件',
   'system_settings.update': '修改系统设置',
   'backup.settings.update': '保存备份配置', 'backup.run.accept': '受理整库备份', 'backup.download.authorize': '授权下载备份',
   'task.cancel_request': '受理任务取消请求',
@@ -35,6 +40,7 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
 }
 
 export const AUDIT_TARGET: Record<AuditTargetType, string> = {
+  community_plugin: '社区插件', community_plugin_source: '社区插件源',
   media_storage: '媒体存储', feature_plugin: '功能插件', publication_terms: '全站发布词表', role: '角色', backup_settings: '备份配置', backup_run: '整库备份',
   user: '用户', project: '作品', chapter: '章节', chapter_version: '章节版本', workshop_item: '工坊资源', workshop_submission: '工坊投稿', skill: '全局 Skill', audit: '审计日志', task: '任务', system_settings: '系统设置',
 }

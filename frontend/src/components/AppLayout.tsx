@@ -26,6 +26,7 @@ export default function AppLayout() {
   const logout = useAuthStore((s) => s.logout)
   const mcpEnabled = useAuthStore((s) => s.mcpEnabled)
   const enabledPlugins = useAuthStore((s) => s.enabledPlugins)
+  const communityPlugins = useAuthStore((s) => s.communityPlugins)
   const cachedProject = useProjectStore((s) => s.project)
   const scopeVersion = useProjectStore((s) => s.scopeVersion)
   const activeCount = useTasksStore((s) => s.active.length)
@@ -48,7 +49,7 @@ export default function AppLayout() {
   const showTaskPanel = showsTaskPanel(projectId, access)
   const taskScope = `${sessionGeneration}:${user?.id ?? ''}:${projectId ?? 'global'}:${projectId === null ? '' : scopeVersion}`
   const tasksOpen = tasksOpenAt === taskScope
-  const groups = studioNavigation(projectId, mcpEnabled, canUseAI, access.canRead && (access.role === 'owner' || isCollaborator), enabledPlugins)
+  const groups = studioNavigation(projectId, mcpEnabled, canUseAI, access.canRead && (access.role === 'owner' || isCollaborator), enabledPlugins, communityPlugins)
   const current = navigationItem(groups, location.pathname)
   const adminSection = location.pathname.startsWith('/admin/')
   const pluginSettingsSection = /^\/admin\/plugins\/[^/]+\/settings\/?$/.test(location.pathname)

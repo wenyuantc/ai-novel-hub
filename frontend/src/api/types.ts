@@ -16,8 +16,179 @@ export interface AuthConfig {
   registration_enabled: boolean
   /** 已启用的内置功能插件标识。旧后端缺失时视为空。 */
   enabled_plugins?: string[]
+  /** 已安装且启用的社区插件。旧后端缺失时视为空。 */
+  community_plugins?: CommunityPluginPublic[]
   /** 部署是否开启 MCP 插件（关闭时隐藏入口）；旧后端没有该字段时按开启处理 */
   mcp_enabled?: boolean
+}
+
+export type CommunityPluginIcon = 'appstore' | 'chart' | 'book' | 'bulb' | 'tool' | 'edit' | 'cluster' | 'compass' | 'file' | 'robot'
+
+export interface CommunityPluginNav {
+  group: string
+  label: string
+  icon: CommunityPluginIcon
+}
+
+export interface CommunityPluginPage {
+  path: string
+  entry: string
+  nav: CommunityPluginNav | null
+}
+
+export interface CommunityPluginPages {
+  global: CommunityPluginPage[]
+  project: CommunityPluginPage[]
+}
+
+export interface CommunityPluginPublic {
+  id: string
+  name: string
+  description: string
+  version: string
+  pages: CommunityPluginPages
+  permissions: string[]
+  has_settings: boolean
+}
+
+export interface CommunitySourceCreate {
+  name: string
+  repo: string
+  branch?: string
+  index_path?: string
+  enabled?: boolean
+  token?: string | null
+}
+
+/** 省略保持；token 的空串或 null 清除凭据，其他字段不可提交 null。 */
+export interface CommunitySourceUpdate {
+  revision: number
+  name?: string
+  repo?: string
+  branch?: string
+  index_path?: string
+  enabled?: boolean
+  token?: string | null
+}
+
+export interface CommunityRevision { revision: number }
+
+export interface CommunitySource {
+  id: number
+  name: string
+  repo: string
+  branch: string
+  index_path: string
+  enabled: boolean
+  has_token: boolean
+  cached_index: Record<string, unknown>[] | null
+  last_synced_at: string | null
+  last_error: string | null
+  revision: number
+  created_at: string
+  updated_at: string
+}
+
+export interface CommunitySourceList { items: CommunitySource[] }
+
+export interface CommunityPluginInstall {
+  source_id?: number | null
+  entry_id?: string | null
+  github_repo?: string | null
+  github_ref?: string | null
+  token?: string | null
+  enable_after_install?: boolean
+}
+
+export interface CommunityPluginUpdate extends CommunityRevision {
+  github_ref?: string | null
+  token?: string | null
+}
+
+export interface CommunityPluginEnabled extends CommunityRevision { enabled: boolean }
+
+export interface CommunityPlugin {
+  id: string
+  name: string
+  description: string
+  version: string
+  author: string
+  homepage: string | null
+  source_id: number | null
+  github_repo: string
+  github_ref: string
+  resolved_sha: string | null
+  package_sha256: string
+  enabled: boolean
+  revision: number
+  has_token: boolean
+  has_settings: boolean
+  permissions: string[]
+  csp_connect_src: string[]
+  manifest_json: Record<string, unknown>
+  installed_at: string
+  updated_at: string
+}
+
+export interface CommunityPluginList { items: CommunityPlugin[] }
+
+export interface CommunityLaunchIn {
+  project_id?: number | null
+  page_path?: string | null
+}
+
+export interface CommunityProjectCapabilities {
+  can_read: boolean
+  can_edit_content: boolean
+  can_use_ai: boolean
+}
+
+export interface CommunityLaunch {
+  plugin_id: string
+  version: string
+  launch_url: string
+  permissions: string[]
+  csp_connect_src: string[]
+  has_settings: boolean
+  project_capabilities: CommunityProjectCapabilities | null
+}
+
+export type CommunityKvScope = { scope: 'project'; project_id: number } | { scope: 'user'; project_id?: never }
+export interface CommunityKvPutIn { value: unknown }
+export interface CommunityKv { key: string; value: unknown }
+export interface CommunityKvList { items: CommunityKv[] }
+
+export type CommunityHostReadAction = 'project.get' | 'chapters.list' | 'chapters.get' | 'characters.list' | 'world.list' | 'outlines.list' | 'organizations.list' | 'relationships.list'
+export type CommunityHostWriteAction = 'chapters.create' | 'chapters.update' | 'characters.create' | 'characters.update' | 'world.create' | 'world.update'
+
+export interface CommunityHostReadIn {
+  action: CommunityHostReadAction
+  project_id: number
+  params?: Record<string, unknown>
+}
+
+export interface CommunityHostWriteIn {
+  action: CommunityHostWriteAction
+  project_id: number
+  params?: Record<string, unknown>
+}
+
+export interface CommunityAIMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+}
+
+export interface CommunityAICompleteIn {
+  messages: CommunityAIMessage[]
+  project_id?: number | null
+  ai_config_id?: number | null
+  temperature?: number | null
+  max_tokens?: number | null
+}
+
+export interface CommunityAIComplete {
+  text: string
+  usage: { input_tokens: number | null; output_tokens: number | null; cached_input_tokens: number | null }
 }
 
 export type SystemSettingBoolKey = 'registration_enabled' | 'auto_analyze_enabled' | 'mcp_enabled' | 'task_admission_closed'
@@ -171,6 +342,9 @@ export type AuditAction =
   | 'task.cancel_request'
   | 'publication_terms.update'
   | 'feature_plugin.enable' | 'feature_plugin.disable' | 'feature_plugin.settings_update' | 'media_storage.update'
+  | 'community_plugin.source_create' | 'community_plugin.source_update' | 'community_plugin.source_delete'
+  | 'community_plugin.install' | 'community_plugin.update' | 'community_plugin.uninstall'
+  | 'community_plugin.enable' | 'community_plugin.disable'
   | 'system_settings.update'
   | 'backup.settings.update' | 'backup.run.accept' | 'backup.download.authorize'
   | 'user.create' | 'user.update' | 'user.reset_password' | 'user.delete'
@@ -181,7 +355,7 @@ export type AuditAction =
   | 'workshop.reject' | 'workshop.update' | 'workshop.hide' | 'workshop.unhide' | 'workshop.delete'
   | 'skill.create' | 'skill.import' | 'skill.update' | 'skill.references.replace' | 'skill.delete'
   | 'skill.restore_builtin' | 'audit.cleanup'
-export type AuditTargetType = 'media_storage' | 'feature_plugin' | 'user' | 'project' | 'chapter' | 'chapter_version' | 'workshop_item' | 'workshop_submission' | 'skill' | 'audit' | 'task' | 'system_settings' | 'publication_terms' | 'role' | 'backup_settings' | 'backup_run'
+export type AuditTargetType = 'media_storage' | 'feature_plugin' | 'community_plugin' | 'community_plugin_source' | 'user' | 'project' | 'chapter' | 'chapter_version' | 'workshop_item' | 'workshop_submission' | 'skill' | 'audit' | 'task' | 'system_settings' | 'publication_terms' | 'role' | 'backup_settings' | 'backup_run'
 export type AuditResult = 'success' | 'failure'
 export type AuditErrorCode = 'bad_request' | 'forbidden' | 'not_found' | 'conflict' | 'system_error' | 'invalid_preview' | 'preview_actor_mismatch' | 'preview_replayed'
 export type AuditField =
