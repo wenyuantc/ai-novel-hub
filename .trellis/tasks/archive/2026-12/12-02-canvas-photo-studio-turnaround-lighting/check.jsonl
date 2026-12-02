@@ -1,0 +1,5 @@
+{"file": ".trellis/tasks/12-02-canvas-photo-studio-turnaround-lighting/research/codebase-survey.md", "reason": "专业摄影控制面板全链路代码调研与跨层防坑清单"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧无限创作画布后端契约与回归入口"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端质量门禁与 README/规范同步要求"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端质量门禁、noHardcodedColors 守卫与懒加载校验"}
+{"file": ".trellis/spec/guides/index.md", "reason": "跨层与代码复用核验指南"}

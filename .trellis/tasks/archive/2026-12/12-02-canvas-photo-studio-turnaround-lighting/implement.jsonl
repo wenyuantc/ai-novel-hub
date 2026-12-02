@@ -1,0 +1,8 @@
+{"file": ".trellis/tasks/12-02-canvas-photo-studio-turnaround-lighting/research/codebase-survey.md", "reason": "专业摄影控制面板全链路代码调研与跨层防坑清单"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧无限创作画布后端架构、图像精修、宫格切图与权限契约"}
+{"file": ".trellis/spec/backend/ai-media-models.md", "reason": "图片模型参考图、画幅校验与按张预算计费规范"}
+{"file": ".trellis/spec/backend/agent.md", "reason": "项目智能体白名单工具与 Gemini 参数 Schema 兼容规范"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "单书备份节点 settings 校验与向后兼容规范"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端测试门禁、隔离环境与 README 同步规范"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端 lint/build/test 门禁、主题配色守卫与 chunk 隔离规范"}
+{"file": ".trellis/spec/guides/index.md", "reason": "跨层数据流与代码复用思考指南"}
