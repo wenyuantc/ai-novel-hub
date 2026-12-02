@@ -8,7 +8,7 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 95
+- **Total Sessions**: 96
 - **Last Active**: 2026-12-02
 <!-- @@@/auto:current-status -->
 
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~944 | Active |
+| `journal-2.md` | ~968 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 96 | 2026-12-02 | 专业摄影控制面板：一键角色三视图与电影灯光控制器（#37） | `3bd2d8e`, `e2ba18d`, `8626eeb` | `main` |
 | 95 | 2026-12-02 | 社区插件与 GitHub 源安装卸载 | `790e24e`, `288e5ab`, `237e794` | `main` |
 | 94 | 2026-12-01 | 功能插件动态设置框架与短剧 18 项参数配置化 | `269a9c5`, `1dcbe0e`, `d243fa5` | `main` |
 | 93 | 2026-12-01 | 画布便签节点与音视频帧级审片批注（#36） | `ebce6fb`, `08b210a`, `4572598` | `main` |
