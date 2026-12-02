@@ -23,7 +23,7 @@
 | [图片参考图与视频生成](./ai-media-models.md) | 生图画幅、视频厂商、后台任务续等与按秒计费 | 已填写 |
 | [媒体文件存储](./media-storage.md) | 图片和视频存储、鉴权、分段读取、配额、清理、FFmpeg 与播放器 | 已填写 |
 | [短剧剧本与分镜](./drama.md) | 章节快照、素材图片、参考图、分镜视频版本、成片、任务与备份 | 已填写 |
-| [功能插件](./feature-plugins.md) | 内置清单、持久启停、声明式动态设置（`0091`）、开放读写接口、访问控制、后台任务取消与跨实例验证 | 已填写 |
+| [功能插件](./feature-plugins.md) | 内置清单、声明式设置（`0091`）、社区迁移（`0092`）与 GitHub 安装、签名 Bundle、Host 读写／AI／KV、审计及活样本门禁 | 已填写 |
 | [目录结构](./directory-structure.md) | `app/` 分层（api/v1 → services → models、ai/providers、ai/prompts）；路由绝不直接接触 ORM | 已填写 |
 | [数据库规范](./database-guidelines.md) | 异步 engine/session、Alembic `0001`、外键 CASCADE 与 `outline_id` SET NULL、user_id 归属校验 → 404、长度限制、字数统计 | 已填写 |
 | [部署启动与在线迁移](./deployment-migrations.md) | 迁移互斥与事务、worker 参数、SQLite 配对、多实例内部通道和验证边界 | 已填写 |
@@ -47,7 +47,7 @@
 | [实例内提示词工坊](./workshop.md) | 风格 / 单 key 模板共享（含组件引用的模板展开后写入快照）、审核快照、404/403 权限、匿名与删号署名、原子计数、导入前版本与恢复 | 已填写 |
 | [灵感模式](./inspiration.md) | 立项结构化字段与【作品信息】、灵感会话 `state` 结构、步骤与 stale 规则、生成选项同步 SSE、跨进程占用与状态修订、转为项目与应用到已有项目 | 已填写 |
 | [检索基建](./retrieval.md) | 统一检索单元 `retrieval_chunks`、BM25 + 向量混合打分（有界、阈值、旧向量不用）、向量模型（embedding）、知识库解析 / 分块 / `kb.index` 任务、剧情记忆抽取 / 召回、注入点接入方法 | 已填写 |
-| [项目备份与 EPUB](./project-transfer.md) | `ainovel.project` v23 格式（兼容 v1–v22；短剧、画布便签与审片批注见 `drama.md`）、表规则注册表、引用重映射、受限暂存导出、预览令牌与单事务导入、EPUB 3 + NCX | 已填写 |
+| [项目备份与 EPUB](./project-transfer.md) | `ainovel.project` v24 格式（兼容 v1–v23；短剧、画布便签与审片批注见 `drama.md`）、表规则注册表、引用重映射、受限暂存导出、预览令牌与单事务导入、EPUB 3 + NCX | 已填写 |
 | [作者私人笔名与作品署名](./pen-names.md) | 私库／单作品关联、协作者只读、User屏障、书架筛选、备份及双EPUB署名 | 已填写 |
 | [设定缩略图](./setting-thumbnails.md) | 四类主体、系列共享、权限和版本、标准图、备份／卡片／撤销 | 已填写 |
 | [个人小说模板](./novel-templates.md) | 私人快照、显式依赖、空正文建书、幂等收据与事务锁序 | 已填写 |

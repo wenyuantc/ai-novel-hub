@@ -31,6 +31,11 @@ export const DOC_GROUPS: readonly DocGroup[] = [
       { id: 'plugin-quickstart', title: '最小示例' },
       { id: 'plugin-example-drama', title: '完整示例：短剧插件' },
       { id: 'plugin-checklist', title: '发布前检查清单' },
+      { id: 'plugin-community', title: '社区插件开发指南' },
+      { id: 'plugin-community-manifest', title: '社区 plugin.json 清单' },
+      { id: 'plugin-community-publish', title: 'GitHub 源与 Release 发布' },
+      { id: 'plugin-community-sdk', title: 'Host SDK 与权限列表' },
+      { id: 'plugin-community-safety', title: '沙箱安全与回归验证' },
     ],
   },
 ] as const

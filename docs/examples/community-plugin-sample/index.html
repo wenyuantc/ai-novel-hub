@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>社区插件示例</title>
+  <style>
+    :root { color-scheme: light dark; font-family: var(--fontFamily, system-ui); font-size: var(--fontSize, 14px); color: var(--colorText); background: var(--colorBgLayout); }
+    * { box-sizing: border-box; }
+    body { max-width: 760px; margin: auto; padding: 20px; line-height: 1.6; }
+    h1 { font-size: 1.5rem; margin-bottom: 4px; }
+    h2 { font-size: 1.1rem; margin-top: 0; }
+    p { margin: 8px 0; }
+    .secondary { color: var(--colorTextSecondary); }
+    fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+    section { padding: 16px; margin: 16px 0; background: var(--colorBgContainer); border: 1px solid var(--colorBorder); border-radius: var(--borderRadius, 8px); }
+    label { display: block; margin: 8px 0; }
+    input, select, textarea, button { font: inherit; color: var(--colorText); background: var(--colorBgContainer); border: 1px solid var(--colorBorder); border-radius: var(--borderRadius, 8px); padding: 8px 10px; max-width: 100%; }
+    input, select, textarea { display: block; width: 100%; margin-top: 4px; }
+    textarea { resize: vertical; }
+    button { cursor: pointer; }
+    button:hover:enabled { border-color: var(--colorPrimary); }
+    :focus-visible { outline: 2px solid var(--colorPrimary); outline-offset: 2px; }
+    :disabled { cursor: default; opacity: .6; }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 0; }
+    #status[data-error="true"] { color: var(--colorError); }
+    [hidden] { display: none; }
+    @media (max-width: 420px) { body { padding: 12px; } section { padding: 12px; } }
+  </style>
+  <script defer src="./ainovel-sdk.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <h1>社区插件示例</h1>
+  <p id="context" class="secondary">正在连接 aiNovel…</p>
+  <p id="status" role="status" aria-live="polite">从宿主导航打开此页面即可开始。</p>
+  <fieldset id="controls" disabled>
+    <section id="project-section" hidden>
+      <h2>作品与章节</h2>
+      <p id="project-summary" class="secondary">点击读取，获取当前作品及章节目录。</p>
+      <button id="load-project" type="button">读取作品与章节</button>
+      <label>选择章节<select id="chapter"><option value="">请先读取章节目录</option></select></label>
+      <label>章节正文<textarea id="chapter-content" rows="8" readonly></textarea></label>
+      <p class="secondary">「请求更新章节」会由 aiNovel 弹窗展示变更，只有你确认后才会写入；旧正文会保留历史版本。</p>
+      <button id="save-chapter" type="button" disabled>请求更新章节</button>
+    </section>
+    <section>
+      <h2>插件 KV 便笺</h2>
+      <label>保存范围<select id="kv-scope"><option value="user">当前用户</option><option id="project-scope-option" value="project" hidden>当前作品</option></select></label>
+      <label>便笺<textarea id="note" rows="3" placeholder="保存一条插件专属便笺"></textarea></label>
+      <div class="actions"><button id="load-note" type="button">读取便笺</button><button id="save-note" type="button">保存便笺</button></div>
+    </section>
+    <section>
+      <h2>宿主 AI 文本代调用</h2>
+      <p class="secondary">仅在点击生成时发送下方输入。使用宿主上方选择的文本模型，纳入平台用量和配额；结果不会自动写入作品。</p>
+      <label>提示词<textarea id="prompt" rows="3">请给出三条改善小说章节节奏的简短建议。</textarea></label>
+      <button id="generate" type="button">生成建议</button>
+      <pre id="ai-result" aria-live="polite"></pre>
+    </section>
+  </fieldset>
+</body>
+</html>

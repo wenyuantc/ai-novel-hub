@@ -84,7 +84,7 @@ export default function DeveloperDocsPage() {
               <p className="developer-part-title">功能插件开发指南</p>
               <p className="developer-lead">为平台增加完整可选的创作模块，由管理员在后台按需启用。</p>
               <p className="developer-intro-description">
-                本部分面向在本仓库内开发内置功能插件的开发者，与上方面向外部接入方的「开放接口」相互独立。文中字段、接口与文件路径均以当前代码为准。
+                本部分涵盖仓库内置功能插件，以及通过 GitHub 安装的沙箱社区插件，与上方面向外部接入方的「开放接口」相互独立。文中字段、接口与文件路径均以当前代码为准。
               </p>
             </div>
             <PluginOverview />

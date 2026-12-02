@@ -7,11 +7,12 @@ export default function PluginOverview() {
       <p className="developer-section-number">01 / 概念与边界</p>
       <h2 id="developer-plugin-overview-title">功能插件是什么</h2>
       <p>
-        功能插件是<strong>随应用版本内置的可选功能模块</strong>（同时包含后端接口／任务／数据模型与前端懒加载页面）。
+        本指南先介绍<strong>随应用版本内置的可选功能模块</strong>（同时包含后端接口／任务／数据模型与前端懒加载页面）。
         它用于承接独立、成体系的创作能力（例如「短剧」模块），避免核心小说流程持续膨胀。
+        通过 GitHub 运行时安装的纯前端扩展，请参阅后文的<a href="#plugin-community">社区插件开发与 GitHub 源发布指南</a>。
       </p>
       <ul className="developer-bullets">
-        <li><strong>随版本交付：</strong>插件代码直接放在仓库内并随镜像一起构建发布，不支持运行时上传安装包，也不在运行时加载外部代码。</li>
+        <li><strong>内置模块随版本交付：</strong>内置代码直接放在仓库内并随镜像一起构建发布；社区静态包则通过独立的沙箱安装体系加载。</li>
         <li><strong>全站开关控制：</strong>新插件默认停用，由拥有 <code>plugins.read</code> / <code>plugins.update</code> 权限的管理员在 <Link to="/admin/plugins">功能插件</Link> 页启用或停用；不做按角色或按作品单独开启。</li>
         <li><strong>独立扩展而不改核心：</strong>插件通过清单向框架声明路由、任务处理器、上传限制、备份规则和智能体工具；核心路由表、导航配置和通用任务响应不写针对具体插件的分支。</li>
       </ul>

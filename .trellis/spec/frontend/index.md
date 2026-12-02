@@ -15,7 +15,7 @@
 | 规范 | 说明 | 状态 |
 |-------|-------------|--------|
 | [短剧剧本与分镜](../backend/drama.md) | 章节快照、剧级素材、分镜引用、AI 草稿、媒体制作、无限创作画布（操作队列/409重放/100节点性能与懒加载分包）、导出与备份 | 已填写 |
-| [功能插件](./feature-plugins.md) | 页面与导航登记、公开配置与运行时设置刷新、管理启停及独立插件设置页（Schema 渲染与自定义覆写） | 已填写 |
+| [功能插件](./feature-plugins.md) | 内置登记与社区动态导航、L2 沙箱及 MessageChannel RPC、逐次写确认、GitHub 市场管理、Schema 设置与开发者活样本 | 已填写 |
 | [目录结构](./directory-structure.md) | `src/api`、`stores`、`hooks`、`components`、`pages/project`、`utils`、`router.tsx` 的布局与命名 | 已填写 |
 | [设定随剧情演变跨层契约](../backend/setting-progressions.md) | 基础值、按章变化、草稿与只读预览 | 已填写 |
 | [自定义设定字段跨层契约](../backend/setting-fields.md) | 四类控件、配置页、空槽首写、领域条目选择、独立草稿、四实体字段与卡片显式映射 | 已填写 |

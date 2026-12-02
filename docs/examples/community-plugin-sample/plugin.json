@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "id": "community_sample",
+  "name": "社区插件示例",
+  "description": "演示作品与章节读取、隔离 KV、经宿主确认的章节修改和 AI 文本代调用。",
+  "version": "1.0.0",
+  "author": "aiNovel 示例作者",
+  "homepage": "https://github.com/your-account/ainovel-community-sample",
+  "runtime": "sandbox_iframe",
+  "entry": "index.html",
+  "pages": {
+    "global": [{
+      "path": "community_sample/global",
+      "entry": "index.html",
+      "nav": { "group": "社区扩展", "label": "插件示例", "icon": "tool" }
+    }],
+    "project": [{
+      "path": "community_sample/project",
+      "entry": "index.html",
+      "nav": { "group": "社区扩展", "label": "插件示例", "icon": "book" }
+    }]
+  },
+  "permissions": [
+    "project:read", "chapters:read", "chapters:write",
+    "kv:read", "kv:write", "ai:invoke", "settings:read"
+  ],
+  "csp_connect_src": [],
+  "settings_schema": {
+    "groups": [{ "key": "general", "label": "演示参数", "description": "示例页面的公开设置" }],
+    "fields": [{
+      "key": "target_words",
+      "group": "general",
+      "label": "目标章节字数",
+      "description": "展示公开设置的读取；不会自动改动章节。",
+      "value_type": "integer",
+      "default": 3000,
+      "min_value": 100,
+      "max_value": 50000,
+      "unit": "字",
+      "public": true
+    }]
+  },
+  "remote": null
+}

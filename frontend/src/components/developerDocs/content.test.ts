@@ -4,6 +4,9 @@ import { StaticRouter } from 'react-router-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import DeveloperDocsPage from '../../pages/DeveloperDocsPage'
 import { DOC_GROUPS, DOC_SECTIONS } from './content'
+import {
+  COMMUNITY_MANIFEST_FIELDS, COMMUNITY_READ_ACTIONS, COMMUNITY_RPC_METHODS, COMMUNITY_WRITE_ACTIONS,
+} from './communityPluginContent'
 
 import {
   BACKEND_MANIFEST_FIELDS,
@@ -61,6 +64,7 @@ describe('开发文档目录结构与开放接口兼容性', () => {
       ...Object.keys(BACKEND_MANIFEST_FIELDS),
       ...Object.keys(FRONTEND_FEATURE_PLUGIN_FIELDS),
       ...Object.keys(FRONTEND_PLUGIN_PAGE_FIELDS),
+      ...Object.keys(COMMUNITY_MANIFEST_FIELDS),
     ]) {
       expect(html).toContain(`<code>${field}</code>`)
     }
@@ -69,6 +73,15 @@ describe('开发文档目录结构与开放接口兼容性', () => {
     }
     for (const item of DRAMA_WALKTHROUGH_FILES) {
       expect(html).toContain(item.path)
+    }
+    expect(html).toContain('社区插件开发与 GitHub 源发布指南')
+    expect(html).toContain('docs/examples/community-plugin-sample/')
+    expect(html).toContain('expected_content_revision')
+    for (const rows of [COMMUNITY_RPC_METHODS, COMMUNITY_READ_ACTIONS, COMMUNITY_WRITE_ACTIONS]) {
+      for (const [method, row] of Object.entries(rows)) {
+        expect(html).toContain(`<code>${method}</code>`)
+        expect(html).toContain(`<code>${row.permission}</code>`)
+      }
     }
   })
 })

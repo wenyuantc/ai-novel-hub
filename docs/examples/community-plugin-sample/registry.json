@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "name": "aiNovel 社区插件示例源",
+  "plugins": [{
+    "id": "community_sample",
+    "name": "社区插件示例",
+    "description": "演示作品与章节读取、隔离 KV、经宿主确认的章节修改和 AI 文本代调用。",
+    "version": "1.0.0",
+    "author": "aiNovel 示例作者",
+    "repo": "your-account/ainovel-community-sample",
+    "ref": "v1.0.0",
+    "asset_name": "community-sample-1.0.0.zip",
+    "permissions": [
+      "project:read", "chapters:read", "chapters:write",
+      "kv:read", "kv:write", "ai:invoke", "settings:read"
+    ],
+    "tags": ["参考示例", "开发"]
+  }]
+}

@@ -1,8 +1,10 @@
 import { RELEASE_CHECKLIST } from './pluginContent'
+import CommunityPluginGuide from './CommunityPluginGuide'
 
 /** 上线或合并前用于逐项核对的检查清单。 */
 export default function PluginChecklist() {
   return (
+    <>
     <section id="plugin-checklist" className="developer-section" tabIndex={-1} aria-labelledby="developer-plugin-checklist-title">
       <p className="developer-section-number">11 / 交付检查</p>
       <h2 id="developer-plugin-checklist-title">发布前检查清单</h2>
@@ -23,5 +25,7 @@ export default function PluginChecklist() {
         本指南的清单字段与引用路径均由 <code>frontend/src/components/developerDocs/pluginContent.ts</code> 的 TypeScript 类型约束与 <code>backend/tests/test_plugin_docs_consistency.py</code> 自动校验；框架后续新增清单字段或接入点时，必须同步更新本页。
       </p>
     </section>
+    <CommunityPluginGuide />
+    </>
   )
 }

@@ -86,11 +86,11 @@ class NewThing(TimestampMixin, Base):        # 新表引用 projects / character
 
 ---
 
-## 备份格式 v19–v23 与导出
+## 备份格式 v19–v24 与导出
 
 - `GET /projects/{pid}/backup?versions=1&snapshots=0&logs=0&inspiration=0` → `application/json` 附件，
   `书名-备份-YYYYMMDD.ainovel.json`（RFC 5987）。他人项目 404。
-- 结构：`{format: "ainovel.project", version: 23（当前最新；v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0090"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
+- 结构：`{format: "ainovel.project", version: 24（当前最新；v24 引入作品级社区插件 KV，v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0092"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
   options, styles: [{ref, preset_key, name, 全部风格字段}], pen_name: string|null, project: {…, default_style_ref}, thumbnails: [{ref, mime_type, data}], tables: {表名: [行]}}`。
   `kb_settings` 也是数组（0 或 1 行）；行里保留原 `id` 与外键原值，`project_id` / `user_id` 不导出，`created_at` / `updated_at` 原样导出。
 - v19 的核心组包含短剧的 13 张文字资料表。已登记插件处于停用状态时，导出、导入和估算仍遍历它贡献的规则。导入为剧、集、素材和分镜分配新的 ID，同时重映射来源章节、小说角色、地点和剧内素材引用。同一集的非空来源章节 ID 必须唯一，多个已删除章节各自保留标题和顺序。小说地点在建联后重新分类时仍保留原关联。
@@ -127,7 +127,7 @@ class NewThing(TimestampMixin, Base):        # 新表引用 projects / character
 |---|---|
 | 非 UTF-8 / 非 JSON / 非对象 | `备份文件不是 UTF-8 编码的 JSON` / `备份文件不是合法的 JSON：…` / `备份文件格式不正确：应为 JSON 对象` |
 | format 不符 | `不是有效的项目备份文件（format 应为 ainovel.project）` |
-| version 非整数或 < 1 / 大于当前 | `不支持的备份版本：N` / `备份来自更新的版本（vN，当前支持 v19），请升级后再导入` |
+| version 非整数或 < 1 / 大于当前 | `不支持的备份版本：N` / `备份来自更新的版本（vN，当前支持 v24），请升级后再导入` |
 | 嵌套 > 40 层 | `备份文件嵌套层级过深（上限 40 层）` |
 | 缺少 project / tables | `备份文件格式不正确：缺少 project` / `…缺少 tables` |
 | 行字段缺失（NOT NULL 且无默认）/ 类型不符 / 超长 / id 重复 | `备份文件校验失败：…`，errors 如 `角色第 1 行缺少字段 name`、`角色第 1 行字段 name 超过长度上限 100` |
@@ -179,6 +179,52 @@ class NewThing(TimestampMixin, Base):        # 新表引用 projects / character
 target / before / after / field_key；快照自洽且可恢复）、可选项、风格复用 / 加后缀 / 预设缺失复制 / 跨用户复制、全局关系类型降级、校验矩阵（含 `test_validation_rejects_values_that_break_reads`）、
 中间件规则与分块传输拦截、插入失败整体回滚（项目 / 风格 / 角色计数不变）、令牌过期 / 他人 / 用后失效、multipart 直接导入与书名后缀、跨用户、
 估算、导入后关键词检索（知识库 + 记忆，屏蔽不召回）、有向量模型时排队重建并变为 hybrid。
+
+---
+
+## 场景：社区插件数据与单书备份（0092 / v24）
+
+### 1. 范围 / 触发条件
+
+新增或修改 `community_plugin_sources`、`community_plugins`、`community_plugin_kv`，以及调整社区插件 KV 的备份规则时。
+
+### 2. 签名
+
+- 迁移：`0092_community_plugins.py`，父版本 `0091`。
+- 模型：`CommunityPluginSource`、`CommunityPlugin`、`CommunityPluginKv`；KV 的 `plugin_id` 无安装表外键。
+- 单书格式：`exporter.VERSION = 24`、`APP_SCHEMA = "0092"`；`importer.migrate` 为合法旧备份补空 KV 表。
+
+### 3. 契约
+
+- KV 的作品行必须满足 `scope='project' AND project_id IS NOT NULL AND user_id IS NULL`；用户行反之。
+- 两个唯一索引分别按作用域约束 `(plugin_id, project_id, key)` 和 `(plugin_id, user_id, key)`，同时声明 SQLite / PostgreSQL 条件。
+- 注册规则只选择当前作品的 `scope='project'` 行。`fill={"project_id": "project"}` 重绑定新书，`custom=("user_id",)` 明确处理空用户引用；`json_plain=("value_json",)` 保留插件 JSON 原值，`exclude=()`。
+- 源、安装元数据、Token 和用户级 KV 不进入单书备份。导入不要求对应插件已安装，也不替作品行填入导入者 ID。`value_json` 可为显式 JSON `null`，缺少该字段仍拒绝；不能将 JSON `null` 当作 SQL `NULL`。
+- SQLite 快照版本达到 `0092` 时，三表及全部核心列均需存在；`0091` 快照不要求新表。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 结果 |
+| --- | --- |
+| v24 缺 KV 表、用户作用域、非空 `user_id`、同插件同作品重复键 | 备份预览返回 400，导入不留半书 |
+| v1–v23 缺 KV 表或提供空数组 | 升级为空表后继续校验 |
+| v1–v23 夹带非空 KV 表 | 返回 400，不能先清空再升级 |
+| 0092 快照缺表或任一核心列 | `_snapshot_revision` 拒绝恢复 |
+| 降级时三表任一非空或有 `community_plugin.*` 审计 | 写锁内抛出 `RuntimeError`，提示先备份 |
+
+### 5. 正例 / 基线 / 反例
+
+嵌套中文 JSON 往返后仍归新作品，插件 ID 和更新时间保留；合法旧备份恢复为空 KV。即使源实例存在同插件的用户级键，也不能将其导出或借备份绑定到新用户。
+
+### 6. 必需测试
+
+`tests/test_community_plugins_migration.py` 验证升级 / 空库降级、各表数据和审计阻断、唯一索引 / CHECK、卸载保留 KV、0091 / 0092 快照和每个缺列场景。`tests/test_project_transfer.py` 验证反射登记、仅作品级往返、用户行拒绝、重复键和旧版补空。
+
+### 7. 错误与正确写法
+
+错误：给 KV 的 `plugin_id` 建 `CASCADE` 外键；将 `user_id` 登记为 `fill={"user_id": "user"}`。两者分别造成卸载丢数据和导入后违反作用域约束。
+
+正确：插件 ID 独立保存；作品导入只填新 `project_id`，`user_id` 保持 `NULL`。
 
 ---
 
