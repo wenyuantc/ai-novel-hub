@@ -23,6 +23,7 @@ from app.plugins.drama.canvas_models import (
     DramaCanvasResult,
 )
 from app.plugins.drama.canvas_schemas import (
+    VALID_GRID_SHAPES,
     CanvasDetailOut,
     CanvasExpandShotsOut,
     CanvasExpandShotsRequest,
@@ -175,19 +176,22 @@ def slice_grid_image(
     cols: int = 3,
     rows: int = 3,
     trim_margin_ratio: float = 0.02,
+    auto_trim_border: bool = True,
 ) -> list[bytes]:
-    """将 2×2 或 3×3 接触表按精确网格切分为独立高质量 PNG 字节列表。"""
-    if cols not in (2, 3) or rows not in (2, 3):
-        raise BadRequestError("宫格行列仅支持 2 或 3")
+    """将 3×1 / 2×2 / 2×3 / 3×2 / 3×3 接触表或设定表按精确网格切分为独立高质量 PNG 字节列表。"""
+    if (cols, rows) not in VALID_GRID_SHAPES:
+        raise BadRequestError("网格行列仅支持 3×1、2×2、2×3、3×2 或 3×3")
     with Image.open(BytesIO(image_bytes)) as opened:
-        img = _auto_trim_outer_border(opened.convert("RGB"))
+        rgb = opened.convert("RGB")
+        img = _auto_trim_outer_border(rgb) if auto_trim_border else rgb
         w, h = img.size
         if w < cols * 16 or h < rows * 16:
             raise BadRequestError("图片分辨率过小，无法进行宫格切分")
         cell_w = w / cols
         cell_h = h / rows
-        pad_x = int(cell_w * max(0.0, min(0.08, trim_margin_ratio)))
-        pad_y = int(cell_h * max(0.0, min(0.08, trim_margin_ratio)))
+        clamped_margin = max(0.0, min(0.08, trim_margin_ratio))
+        pad_x = int(cell_w * clamped_margin)
+        pad_y = int(cell_h * clamped_margin)
         panels: list[bytes] = []
         for r in range(rows):
             for c in range(cols):
@@ -203,6 +207,14 @@ def slice_grid_image(
                 crop.save(buf, format="PNG")
                 panels.append(buf.getvalue())
         return panels
+
+
+def _inspect_panel_sizes(panels: list[bytes]) -> list[tuple[int, int]]:
+    sizes: list[tuple[int, int]] = []
+    for raw in panels:
+        with Image.open(BytesIO(raw)) as im:
+            sizes.append(im.size)
+    return sizes
 
 
 async def load_script_shots(db: AsyncSession, node: DramaCanvasNode) -> list[dict[str, Any]]:
@@ -370,16 +382,18 @@ async def split_grid_to_canvas(
     node_id: str,
     body: CanvasSplitGridRequest,
 ) -> CanvasSplitGridOut:
-    """将已就绪的 2×2 或 3×3 宫格图片切分为独立图片节点，并按需创建分组与首帧视频流水线。"""
+    """将已就绪的 3×1 / 2×2 / 3×3 宫格或设定表图片切分为独立图片节点，并按需创建分组与首帧视频流水线。"""
     series, canvas, src = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
     limits = await get_drama_settings(db)
     if src.type != "image" or src.ref_type is not None:
         raise BadRequestError("仅普通图片节点支持宫格切图展开")
-    if src.current_result_id is None:
+    target_result_id = body.result_id if body.result_id is not None else src.current_result_id
+    if target_result_id is None:
         raise BadRequestError("该图片节点尚无已完成的图片结果，无法切图")
-    res = await db.get(DramaCanvasResult, src.current_result_id, populate_existing=True)
+    res = await db.get(DramaCanvasResult, target_result_id, populate_existing=True)
     if res is None or res.node_id != src.id or res.status != "ready" or not res.media_object_id:
-        raise BadRequestError("该图片节点尚无已完成的图片结果，无法切图")
+        raise BadRequestError("所选图片结果不存在或尚未完成，无法切图")
+    source_media_id = res.media_object_id
 
     total_panels = body.cols * body.rows
     needed_nodes = total_panels * (2 if body.spawn_videos else 1)
@@ -407,7 +421,7 @@ async def split_grid_to_canvas(
             shots = await load_script_shots(db, script_node)
 
     owner_user_id = await db.scalar(select(Project.user_id).where(Project.id == series.project_id))
-    src_obj = await videos.require_object(db, series.project_id, res.media_object_id, "image")
+    src_obj = await videos.require_object(db, series.project_id, source_media_id, "image")
     raw_bytes = bytearray()
     async with aclosing(await service.open_range(db, src_obj)) as chunks:
         async for chunk in chunks:
@@ -421,7 +435,17 @@ async def split_grid_to_canvas(
         cols=body.cols,
         rows=body.rows,
         trim_margin_ratio=body.trim_margin_ratio,
+        auto_trim_border=body.auto_trim_border,
     )
+    panel_sizes = await asyncio.to_thread(_inspect_panel_sizes, panels)
+    warnings: list[str] = []
+    if not body.spawn_videos:
+        low_res = [(pw, ph) for pw, ph in panel_sizes if pw < 256 or ph < 256]
+        if low_res:
+            min_w, min_h = min(low_res, key=lambda item: min(item[0], item[1]))
+            warnings.append(
+                f"部分切分参考图分辨率较低（{min_w}×{min_h}），建议放大或更换更高清底图后再作角色参考"
+            )
 
     stored_ids: list[str] = []
     try:
@@ -452,6 +476,14 @@ async def split_grid_to_canvas(
             stored_ids.append(oid)
 
         series, canvas, src = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
+        locked_res = await db.get(DramaCanvasResult, target_result_id, populate_existing=True)
+        if (
+            locked_res is None
+            or locked_res.node_id != src.id
+            or locked_res.status != "ready"
+            or locked_res.media_object_id != source_media_id
+        ):
+            raise BadRequestError("源图片版本已变化或已删除，无法完成切图")
         limits = await get_drama_settings(db)
         node_count = await db.scalar(
             select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
@@ -475,13 +507,24 @@ async def split_grid_to_canvas(
         origin_y = src.y
         row_step = 300.0
         col_gap = 350.0
-        group_w = (680.0 if body.spawn_videos else 336.0)
-        group_h = max(240.0, total_panels * row_step + 76.0)
+        ref_col_step = 316.0
+        if body.spawn_videos:
+            group_w = 680.0
+            group_h = max(240.0, total_panels * row_step + 76.0)
+            default_group_title = f"宫格分镜展开（{total_panels} 镜）"
+        else:
+            group_w = max(336.0, body.cols * ref_col_step + 36.0)
+            group_h = max(240.0, body.rows * row_step + 76.0)
+            default_group_title = (
+                f"角色参考图拆分（{total_panels} 图）"
+                if body.panel_labels or body.rows == 1
+                else f"宫格图片展开（{total_panels} 图）"
+            )
         group_id = str(uuid4())
         group = DramaCanvasGroup(
             id=group_id,
             canvas_id=canvas.id,
-            title=body.group_title or f"宫格分镜展开（{total_panels} 镜）",
+            title=body.group_title or default_group_title,
             color="purple",
             x=origin_x - 28.0,
             y=origin_y - 54.0,
@@ -495,33 +538,52 @@ async def split_grid_to_canvas(
         video_node_ids: list[str] = []
         for idx, oid in enumerate(stored_ids):
             shot = shots[idx] if idx < len(shots) else {}
-            title = shot.get("title") or f"镜{idx + 1}"
-            visual_prompt = shot.get("visual_prompt") or f"宫格分镜 #{idx + 1}"
+            custom_label = body.panel_labels[idx] if body.panel_labels else None
+            title = custom_label or shot.get("title") or f"镜{idx + 1}"
+            visual_prompt = shot.get("visual_prompt") or (
+                f"参考图 #{idx + 1}" if custom_label else f"宫格分镜 #{idx + 1}"
+            )
             video_prompt = shot.get("video_prompt") or visual_prompt
             dur = int(shot.get("duration_seconds") or 5)
             dur = max(limits.shot_duration_min_seconds, min(limits.shot_duration_max_seconds, dur))
-            ny = origin_y + idx * row_step
 
+            if body.spawn_videos:
+                nx = origin_x
+                ny = origin_y + idx * row_step
+            else:
+                nx = origin_x + (idx % body.cols) * ref_col_step
+                ny = origin_y + (idx // body.cols) * row_step
+
+            node_text = f"【{custom_label}】" if (custom_label and not shot) else f"【{title}】{visual_prompt}"
             img_id = str(uuid4())
             img_node = DramaCanvasNode(
                 id=img_id,
                 canvas_id=canvas.id,
                 group_id=group_id,
                 type="image",
-                x=origin_x,
+                x=nx,
                 y=ny,
-                text=f"【{title}】{visual_prompt}"[:4000],
+                text=node_text[:4000],
                 settings={},
             )
             db.add(img_node)
             await db.flush()
+            res_params: dict[str, Any] = {
+                "from_grid_node_id": src.id,
+                "from_result_id": target_result_id,
+                "panel_index": idx + 1,
+                "cols": body.cols,
+                "rows": body.rows,
+            }
+            if custom_label:
+                res_params["panel_label"] = custom_label
             img_res = DramaCanvasResult(
                 node_id=img_id,
                 kind="image",
                 media_object_id=oid,
                 status="ready",
                 source="extracted",
-                params={"from_grid_node_id": src.id, "panel_index": idx + 1, "cols": body.cols, "rows": body.rows},
+                params=res_params,
             )
             db.add(img_res)
             await db.flush()
@@ -561,6 +623,7 @@ async def split_grid_to_canvas(
             group_id=group_id,
             image_node_ids=image_node_ids,
             video_node_ids=video_node_ids,
+            warnings=warnings,
             canvas=detail,
         )
     except BaseException:

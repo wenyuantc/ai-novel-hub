@@ -40,7 +40,9 @@ class ImageInput:
     mime_type: str
 
 
-ImageEditMode = Literal["generate", "inpaint", "outpaint", "upscale", "remove_bg", "camera_angle"]
+ImageEditMode = Literal[
+    "generate", "inpaint", "outpaint", "upscale", "remove_bg", "camera_angle", "lighting", "character_sheet"
+]
 
 
 @dataclass(frozen=True)

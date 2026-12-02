@@ -21,15 +21,24 @@ from app.core.errors import AppError, BadRequestError, ConflictError, NotFoundEr
 from app.media import cleanup, ffmpeg, service
 from app.models.ai_external_jobs import AiExternalJob
 from app.models.media import MediaObject
-from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasNode, DramaCanvasResult
-from app.plugins.drama.canvas_schemas import UUIDStr
+from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasEdge, DramaCanvasNode, DramaCanvasResult
+from app.plugins.drama.canvas_schemas import UUIDStr, validate_node_settings
 from app.plugins.drama.episode_schemas import PositiveId
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.prompts import render_prompt
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import canvas_image_edit, canvas_run, canvas_storyboard, videos
+from app.plugins.drama.services import (
+    canvas_character_sheet,
+    canvas_fingerprint,
+    canvas_image_edit,
+    canvas_refs,
+    canvas_run,
+    canvas_storyboard,
+    videos,
+)
 from app.plugins.drama.services.task_scope import scope_out
 from app.plugins.drama.settings import get_drama_settings
+from app.plugins.state import require_enabled
 from app.services import ai_config_service, ai_media_billing, collaboration_ai_guard, project_access, project_ai_config
 from app.services.ai_dispatch import VisibilityPolicyError, read_visibility_stamp
 from app.services.ai_usage_storage import UsageCallIdentity
@@ -204,6 +213,62 @@ async def _prepare_video_assets(ctx, job: CanvasJob, object_id: str) -> tuple[st
     return poster_id, duration
 
 
+async def _verify_edit_source_in_lock(
+    db,
+    project,
+    series: DramaSeries,
+    canvas: DramaCanvas,
+    source: DramaCanvasNode | None,
+    edit_spec: dict[str, Any],
+) -> str:
+    """在项目写锁内复验图像精修/设定表的源媒体仍存在、属于本画布且与冻结对象一致。"""
+    source_oid = str(edit_spec.get("source_object_id") or "")
+    if not source_oid:
+        raise BadRequestError("图像精修参数缺少源图片标识")
+    from_result_id = edit_spec.get("from_result_id")
+    media_node_id = edit_spec.get("source_media_node_id") or edit_spec.get("from_node_id")
+    used_fallback = bool(edit_spec.get("used_default_look_fallback"))
+
+    if from_result_id is not None:
+        media_node = (
+            await db.get(DramaCanvasNode, media_node_id, populate_existing=True)
+            if isinstance(media_node_id, str)
+            else None
+        )
+        src_res = await db.get(DramaCanvasResult, from_result_id, populate_existing=True)
+        if (
+            media_node is None
+            or media_node.canvas_id != canvas.id
+            or src_res is None
+            or src_res.node_id != media_node.id
+            or src_res.kind != "image"
+            or src_res.status != "ready"
+            or src_res.media_object_id != source_oid
+        ):
+            raise ConflictError("源图片版本已变化或已删除，请刷新后重新发起")
+    elif isinstance(media_node_id, str):
+        media_node = (
+            source
+            if source is not None and source.id == media_node_id
+            else await db.get(DramaCanvasNode, media_node_id, populate_existing=True)
+        )
+        if media_node is None or media_node.canvas_id != canvas.id:
+            raise ConflictError("源图片节点不存在或已删除，请刷新后重新发起")
+        if media_node.ref_type == "look" and media_node.ref_id is not None and used_fallback:
+            _, _, resolved_oid, _ = await canvas_character_sheet.resolve_look_image_with_fallback(
+                db, series, media_node.ref_id
+            )
+            if resolved_oid != source_oid:
+                raise ConflictError("角色参考造型图片已变更，请刷新后重新发起")
+        elif media_node.ref_type is not None:
+            ref = (await canvas_refs.resolve_nodes(db, series, [media_node])).get(media_node.id)
+            if ref is None or ref.deleted or ref.media_object_id != source_oid:
+                raise ConflictError("源引用图片已变更或已删除，请刷新后重新发起")
+
+    await videos.require_object(db, project.id, source_oid, "image")
+    return source_oid
+
+
 class CanvasHandler:
     scope_out = staticmethod(scope_out)
     kinds = (KIND,)
@@ -227,7 +292,18 @@ class CanvasHandler:
             and bool(payload.get("external_job_id"))
         )
 
-    async def validate_and_claim(self, db, ctx, *, user_id, kind, params, admission, accepted_model):
+    async def validate_and_claim(
+        self,
+        db,
+        ctx,
+        *,
+        user_id,
+        kind,
+        params,
+        admission,
+        accepted_model,
+        _retry_target_node_id: str | None = None,
+    ):
         request = CanvasTaskParams.model_validate(params)
         expected_model_type = canvas_run.model_type_for_node(request.node_type)
         if (
@@ -248,25 +324,263 @@ class CanvasHandler:
             visibility_write=True,
             grant_identity=accepted_model.grant_identity,
         )
+        await require_enabled(db, "drama")
         canvas = await db.get(DramaCanvas, request.canvas_id, populate_existing=True)
         series = await db.get(DramaSeries, request.series_id, populate_existing=True)
+        if series is None or series.project_id != project.id or canvas is None or canvas.series_id != series.id:
+            raise NotFoundError("画布不存在")
+
+        limits = await get_drama_settings(db)
+        cfg = admission.config
+        now = datetime.now(UTC)
+        edit_spec = request.edit_spec
+
+        if edit_spec is not None:
+            if request.node_type != "image" or request.count != 1:
+                raise BadRequestError("仅单张图片节点支持图像精修、重打光或角色设定表任务")
+            await project_access.require_project(
+                db, user_id, request.project_id, "content.edit", grant_identity=accepted_model.grant_identity
+            )
+            edit_mode = str(edit_spec.get("mode") or "")
+            edit_prompt = str(edit_spec.get("prompt") or "").strip()
+            if not edit_mode or not edit_prompt:
+                raise BadRequestError("图像精修参数不完整")
+
+            resolved_aspect_ratio = edit_spec.get("aspect_ratio")
+            canvas_run.validate_image_model_capability(
+                cfg.provider,
+                cfg.model,
+                has_references=True,
+                has_mask=edit_mode in ("inpaint", "outpaint"),
+                aspect_ratio=resolved_aspect_ratio,
+            )
+            identity = UsageCallIdentity(
+                actor_id=user_id,
+                payer_id=cfg.user_id,
+                project_id=project.id,
+                config_instance_key=cfg.instance_key,
+                provider=cfg.provider,
+                model=cfg.model,
+                model_type="image",
+                kind=KIND,
+                author_paid=project.user_id == cfg.user_id,
+            )
+            await ai_media_billing.check_image_budget(db, identity, now=now, count=1)
+
+            if _retry_target_node_id is not None:
+                target = await db.get(DramaCanvasNode, _retry_target_node_id, populate_existing=True)
+                if (
+                    target is None
+                    or target.canvas_id != canvas.id
+                    or target.type != "image"
+                    or target.ref_type is not None
+                ):
+                    raise ConflictError("原目标图片节点已删除或不可重试")
+                from_nid = edit_spec.get("from_node_id")
+                source = (
+                    await db.get(DramaCanvasNode, from_nid, populate_existing=True)
+                    if isinstance(from_nid, str)
+                    else None
+                )
+                source_oid = await _verify_edit_source_in_lock(db, project, series, canvas, source, edit_spec)
+                existing_count = await db.scalar(
+                    select(func.count()).select_from(DramaCanvasResult).where(DramaCanvasResult.node_id == target.id)
+                )
+                if (existing_count or 0) + 1 > limits.max_results_per_node:
+                    raise ConflictError(
+                        f"每个节点最多保留 {limits.max_results_per_node} 条结果，请先删除旧结果",
+                        extra={"code": "canvas_result_limit"},
+                    )
+                busy = await db.scalar(
+                    select(DramaCanvasResult.id)
+                    .where(
+                        DramaCanvasResult.node_id == target.id,
+                        DramaCanvasResult.status.in_(canvas_svc.ACTIVE_RESULT_STATUSES),
+                    )
+                    .limit(1)
+                )
+                if busy is not None or await canvas_svc._active_node_task(  # noqa: SLF001
+                    db, project.id, [target.id], include_edit_sources=False
+                ) is not None:
+                    raise ConflictError("该节点正在生成中，请等待完成或先取消", extra={"code": "canvas_node_busy"})
+            else:
+                source = await db.get(DramaCanvasNode, request.node_id, populate_existing=True)
+                if source is None or source.canvas_id != canvas.id or source.type != "image":
+                    raise NotFoundError("画布节点不存在或类型已变化")
+                if (
+                    source.ref_type != edit_spec.get("from_ref_type")
+                    or source.ref_id != edit_spec.get("from_ref_id")
+                ):
+                    raise ConflictError("源节点引用状态已变化，请刷新后重新发起")
+                source_oid = await _verify_edit_source_in_lock(db, project, series, canvas, source, edit_spec)
+
+                output_mode = (
+                    "new_node" if source.ref_type is not None else str(edit_spec.get("output_mode") or "new_version")
+                )
+                if output_mode == "new_node":
+                    node_count = await db.scalar(
+                        select(func.count())
+                        .select_from(DramaCanvasNode)
+                        .where(DramaCanvasNode.canvas_id == canvas.id)
+                    )
+                    if (node_count or 0) + 1 > limits.max_nodes_per_canvas:
+                        raise BadRequestError(
+                            f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点",
+                            extra={"code": "canvas_node_limit"},
+                        )
+                    raw_new_settings = edit_spec.get("new_node_settings")
+                    try:
+                        cleaned_new_settings = validate_node_settings(
+                            "image", raw_new_settings if isinstance(raw_new_settings, dict) else {}
+                        )
+                    except ValueError as exc:
+                        raise BadRequestError(str(exc)) from exc
+                    target = DramaCanvasNode(
+                        id=str(uuid4()),
+                        canvas_id=canvas.id,
+                        group_id=source.group_id,
+                        type="image",
+                        x=source.x + (source.width or 280.0) + 84.0,
+                        y=source.y,
+                        text=str(edit_spec.get("new_node_text") or "")[:4000],
+                        settings=cleaned_new_settings,
+                    )
+                    db.add(target)
+                    await db.flush()
+                    db.add(
+                        DramaCanvasEdge(
+                            canvas_id=canvas.id,
+                            source_id=source.id,
+                            target_id=target.id,
+                            role="reference",
+                        )
+                    )
+                    canvas.revision += 1
+                    await db.flush()
+                else:
+                    target = source
+                    existing_count = await db.scalar(
+                        select(func.count())
+                        .select_from(DramaCanvasResult)
+                        .where(DramaCanvasResult.node_id == target.id)
+                    )
+                    if (existing_count or 0) + 1 > limits.max_results_per_node:
+                        raise ConflictError(
+                            f"每个节点最多保留 {limits.max_results_per_node} 条结果，请先删除旧结果",
+                            extra={"code": "canvas_result_limit"},
+                        )
+                    busy = await db.scalar(
+                        select(DramaCanvasResult.id)
+                        .where(
+                            DramaCanvasResult.node_id == target.id,
+                            DramaCanvasResult.status.in_(canvas_svc.ACTIVE_RESULT_STATUSES),
+                        )
+                        .limit(1)
+                    )
+                    if busy is not None or await canvas_svc._active_node_task(  # noqa: SLF001
+                        db, project.id, [target.id], include_edit_sources=False
+                    ) is not None:
+                        raise ConflictError("该节点正在生成中，请等待完成或先取消", extra={"code": "canvas_node_busy"})
+                    apply_settings = edit_spec.get("apply_node_settings")
+                    if isinstance(apply_settings, dict) and apply_settings:
+                        try:
+                            next_settings = validate_node_settings(
+                                "image", {**(target.settings or {}), **apply_settings}
+                            )
+                        except ValueError as exc:
+                            raise BadRequestError(str(exc)) from exc
+                        if next_settings != (target.settings or {}):
+                            target.settings = next_settings
+                            canvas.revision += 1
+                            await db.flush()
+
+            from_node_id = edit_spec.get("from_node_id")
+            snapshot: dict[str, Any] = {
+                "prompt": edit_prompt,
+                "edit_mode": edit_mode,
+                "from_object_id": source_oid,
+                "from_node_id": from_node_id,
+                "source_media_node_id": edit_spec.get("source_media_node_id") or from_node_id,
+                "from_result_id": edit_spec.get("from_result_id"),
+                "from_ref_type": edit_spec.get("from_ref_type"),
+                "from_ref_id": edit_spec.get("from_ref_id"),
+                "model": cfg.model,
+                "provider": cfg.provider,
+            }
+            if resolved_aspect_ratio:
+                snapshot["aspect_ratio"] = resolved_aspect_ratio
+            if isinstance(edit_spec.get("lighting"), dict):
+                lighting_dict = edit_spec["lighting"]
+                snapshot["lighting"] = lighting_dict
+                snapshot["fingerprint_kind"] = "edit_lighting"
+                snapshot["input_fingerprint"] = canvas_fingerprint.compute_edit_lighting_fingerprint(
+                    source_oid,
+                    lighting_dict,
+                    include_source=(target.id != from_node_id),
+                )
+            elif edit_mode == "character_sheet":
+                snapshot["sheet_type"] = edit_spec.get("sheet_type")
+                snapshot["cols"] = edit_spec.get("cols")
+                snapshot["rows"] = edit_spec.get("rows")
+                snapshot["panel_labels"] = edit_spec.get("panel_labels") or []
+                snapshot["used_default_look_fallback"] = bool(edit_spec.get("used_default_look_fallback"))
+                snapshot["fingerprint_kind"] = "edit_character_sheet"
+                snapshot["input_fingerprint"] = canvas_fingerprint.compute_character_sheet_fingerprint(source_oid)
+
+            frozen_edit_spec = {**edit_spec, "target_node_id": target.id}
+            req_dump = request.model_dump()
+            req_dump["node_id"] = target.id
+            req_dump["edit_spec"] = frozen_edit_spec
+
+            oid = str(uuid4())
+            row = DramaCanvasResult(
+                node_id=target.id,
+                kind="image",
+                status="pending",
+                source="edited",
+                params=snapshot,
+                error_message="",
+            )
+            db.add(row)
+            await db.flush()
+
+            payload = {
+                "request": req_dump,
+                "node_type": "image",
+                "target_node_id": target.id,
+                "ai_config_id": accepted_model.config_id,
+                "style": series.style,
+                "edit_spec": frozen_edit_spec,
+                "object_id": oid,
+                "object_ids": [oid],
+                "aspect_ratio": resolved_aspect_ratio,
+                "reference_object_ids": [source_oid],
+                "result_id": row.id,
+                "result_ids": [row.id],
+            }
+            title_prefix = (
+                "画布角色设定表"
+                if edit_mode == "character_sheet"
+                else "画布电影重打光"
+                if edit_mode == "lighting"
+                else "画布图像精修"
+            )
+            return TaskSpec(
+                project.id,
+                None,
+                f"drama.canvas_node:{target.id}",
+                f"{title_prefix} · {canvas.name}",
+                payload,
+            )
+
         node = await db.get(DramaCanvasNode, request.node_id, populate_existing=True)
-        if (
-            series is None
-            or series.project_id != project.id
-            or canvas is None
-            or canvas.series_id != series.id
-            or node is None
-            or node.canvas_id != canvas.id
-            or node.type != request.node_type
-        ):
+        if node is None or node.canvas_id != canvas.id or node.type != request.node_type:
             raise NotFoundError("画布节点不存在或类型已变化")
         if node.ref_type is not None:
             raise BadRequestError("引用节点只读，不能直接生成")
         if request.count > 1 and node.type != "image":
             raise BadRequestError("仅图片节点支持多候选并发生成")
 
-        limits = await get_drama_settings(db)
         # 单节点上限与并发校验
         existing_count = await db.scalar(
             select(func.count()).select_from(DramaCanvasResult).where(DramaCanvasResult.node_id == node.id)
@@ -287,75 +601,7 @@ class CanvasHandler:
         if busy is not None:
             raise ConflictError("该节点正在生成中，请等待完成或先取消", extra={"code": "canvas_node_busy"})
 
-        cfg = admission.config
-        edit_spec = request.edit_spec
-        if edit_spec is not None and node.type != "image":
-            raise BadRequestError("仅图片节点支持图像精修任务")
-
         settings = node.settings or {}
-        now = datetime.now(UTC)
-
-        if edit_spec is not None:
-            edit_mode = str(edit_spec.get("mode") or "")
-            edit_prompt = str(edit_spec.get("prompt") or "").strip()
-            source_oid = str(edit_spec.get("source_object_id") or "")
-            if not edit_mode or not edit_prompt or not source_oid:
-                raise BadRequestError("图像精修参数不完整")
-            await videos.require_object(db, project.id, source_oid, "image")
-            snapshot = {
-                "prompt": edit_prompt,
-                "edit_mode": edit_mode,
-                "from_object_id": source_oid,
-                "from_node_id": edit_spec.get("from_node_id"),
-                "model": cfg.model,
-                "provider": cfg.provider,
-            }
-            payload = {
-                "request": request.model_dump(),
-                "node_type": "image",
-                "ai_config_id": accepted_model.config_id,
-                "style": series.style,
-                "edit_spec": edit_spec,
-            }
-            aspect_ratio = edit_spec.get("aspect_ratio") or settings.get("aspect_ratio")
-            if aspect_ratio:
-                snapshot["aspect_ratio"] = aspect_ratio
-            identity = UsageCallIdentity(
-                actor_id=user_id,
-                payer_id=cfg.user_id,
-                project_id=project.id,
-                config_instance_key=cfg.instance_key,
-                provider=cfg.provider,
-                model=cfg.model,
-                model_type="image",
-                kind=KIND,
-                author_paid=project.user_id == cfg.user_id,
-            )
-            await ai_media_billing.check_image_budget(db, identity, now=now, count=1)
-            oid = str(uuid4())
-            payload["object_id"] = oid
-            payload["object_ids"] = [oid]
-            payload["aspect_ratio"] = aspect_ratio
-            payload["reference_object_ids"] = [source_oid]
-            row = DramaCanvasResult(
-                node_id=node.id,
-                kind="image",
-                status="pending",
-                source="edited",
-                params=snapshot,
-                error_message="",
-            )
-            db.add(row)
-            await db.flush()
-            payload["result_id"] = row.id
-            payload["result_ids"] = [row.id]
-            return TaskSpec(
-                project.id,
-                None,
-                f"drama.canvas_node:{node.id}",
-                f"画布图像精修 · {canvas.name}",
-                payload,
-            )
 
         max_images = canvas_run.max_images_for_config(
             node.type, cfg, allow_private=ctx.settings.allow_private_ai_endpoints
@@ -578,6 +824,11 @@ class CanvasHandler:
             ):
                 raise ConflictError("原视频结果记录已删除或已由其他任务接管")
             return TaskSpec(task.project_id, None, task.resource_key, task.title, dict(task.input))
+        retry_target_id: str | None = None
+        if isinstance(task.input.get("edit_spec"), dict):
+            raw_target = task.input.get("target_node_id") or task.input.get("request", {}).get("node_id")
+            if isinstance(raw_target, str) and raw_target:
+                retry_target_id = raw_target
         return await self.validate_and_claim(
             db,
             ctx,
@@ -586,6 +837,7 @@ class CanvasHandler:
             params=task.input["request"],
             admission=admission,
             accepted_model=accepted_model,
+            _retry_target_node_id=retry_target_id,
         )
 
     async def build_job(self, ctx, task, *, execution):
@@ -642,8 +894,12 @@ class CanvasHandler:
                     edit_spec = original["edit_spec"]
                     edit_mode = str(edit_spec.get("mode") or "generate")
                     edit_source_bytes = references[0].data
+                    source_mime = references[0].mime_type or "image/png"
                     references, mask_input = await asyncio.to_thread(
-                        canvas_image_edit.prepare_provider_inputs, edit_source_bytes, edit_spec
+                        canvas_image_edit.prepare_provider_inputs,
+                        edit_source_bytes,
+                        edit_spec,
+                        source_mime=source_mime,
                     )
 
         guard = collaboration_ai_guard.for_task(
@@ -862,9 +1118,21 @@ class CanvasHandler:
             target_rids = job.result_ids or (job.result_id,)
             target_oids = job.object_ids or ((job.object_id,) if job.object_id else ())
             total = len(target_rids)
-            edit_mode = job.edit_mode if job.edit_mode in (
-                "generate", "inpaint", "outpaint", "upscale", "remove_bg", "camera_angle"
-            ) else "generate"
+            edit_mode = (
+                job.edit_mode
+                if job.edit_mode
+                in (
+                    "generate",
+                    "inpaint",
+                    "outpaint",
+                    "upscale",
+                    "remove_bg",
+                    "camera_angle",
+                    "lighting",
+                    "character_sheet",
+                )
+                else "generate"
+            )
             options = ImageOptions(
                 aspect_ratio=job.aspect_ratio,
                 references=job.references,
@@ -878,7 +1146,12 @@ class CanvasHandler:
                         image = await job.provider.provider.generate_image(
                             job.prompt, job.provider.model, options=options
                         )
-                    if options.aspect_ratio and edit_mode in ("generate", "camera_angle"):
+                    if options.aspect_ratio and edit_mode in (
+                        "generate",
+                        "camera_angle",
+                        "lighting",
+                        "character_sheet",
+                    ):
                         await asyncio.to_thread(
                             _verify_ratio, image, options.aspect_ratio, job.provider.provider_name
                         )
@@ -923,7 +1196,14 @@ class CanvasHandler:
                 return rid, oid, None
 
             if total == 1:
-                yield "stage", {"stage": "正在生成画布图片", "progress": 20}
+                stage_text = (
+                    "正在执行电影级重打光"
+                    if edit_mode == "lighting"
+                    else "正在生成角色设定表"
+                    if edit_mode == "character_sheet"
+                    else "正在生成画布图片"
+                )
+                yield "stage", {"stage": stage_text, "progress": 20}
                 rid, oid, err = await _gen_one(target_rids[0], target_oids[0])
                 if err is not None:
                     yield "error", {"detail": err}

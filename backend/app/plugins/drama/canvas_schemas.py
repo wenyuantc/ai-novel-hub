@@ -11,6 +11,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 
 from app.plugins.drama.episode_schemas import PositiveId, Revision, Title
 from app.plugins.drama.settings import DRAMA_HARD_LIMITS
+from app.schemas.task import TaskOut
 
 NodeType = Literal["text", "image", "video", "audio", "script", "note"]
 ResultKind = Literal["text", "image", "video", "audio", "script"]
@@ -26,9 +27,14 @@ VideoAspectRatio = Literal["16:9", "9:16", "1:1"]
 VideoResolution = Literal["480p", "720p", "1080p"]
 CandidateCount = Literal[1, 2, 4]
 ShotCount = Literal[4, 6, 9, 12]
-ImageEditMode = Literal["inpaint", "outpaint", "upscale", "remove_bg", "camera_angle"]
+ImageEditMode = Literal["inpaint", "outpaint", "upscale", "remove_bg", "camera_angle", "lighting"]
+CharacterSheetMode = Literal["turnaround_3view", "expression_2x2"]
+LightingPresetKey = Literal["custom", "rembrandt", "butterfly", "cyber_neon", "golden_hour", "low_key"]
+LightingContrastRatio = Literal["1:1", "2:1", "4:1", "8:1", "16:1"]
+LightingGelColor = Literal["none", "warm_amber", "cool_blue", "cyan", "magenta", "red", "emerald"]
 SubtitlePosition = Literal["bottom", "middle", "top"]
 VideoEraseMode = Literal["ffmpeg_delogo", "external_api"]
+VALID_GRID_SHAPES: frozenset[tuple[int, int]] = frozenset({(3, 1), (2, 2), (2, 3), (3, 2), (3, 3)})
 
 CANVAS_TEXT_MAX = 20_000
 MAX_OPS_PER_BATCH = 500
@@ -105,6 +111,86 @@ class CanvasViewport(StrictModel):
     zoom: ZoomFloat = 1.0
 
 
+def _check_angle(value: float, lo: float, hi: float, label: str) -> float:
+    if isinstance(value, bool) or not math.isfinite(value):
+        raise ValueError(f"{label}必须为有限数字")
+    val = float(value)
+    if val < lo or val > hi:
+        raise ValueError(f"{label}必须在 {lo:g} 到 {hi:g} 之间")
+    return val
+
+
+def _check_azimuth(value: float) -> float:
+    return _check_angle(value, -180.0, 180.0, "光源方位角")
+
+
+def _check_elevation(value: float) -> float:
+    return _check_angle(value, -30.0, 85.0, "光源俯仰角")
+
+
+def _clean_short_label(value: str) -> str:
+    cleaned = "".join(c for c in value if unicodedata.category(c) != "Cc").strip()
+    if not cleaned:
+        raise ValueError("标签不能为空")
+    if len(cleaned) > 32:
+        raise ValueError("标签不能超过 32 字")
+    return cleaned
+
+
+AzimuthFloat = Annotated[
+    float,
+    Field(strict=True, ge=-180.0, le=180.0, allow_inf_nan=False),
+    AfterValidator(_check_azimuth),
+]
+ElevationFloat = Annotated[
+    float,
+    Field(strict=True, ge=-30.0, le=85.0, allow_inf_nan=False),
+    AfterValidator(_check_elevation),
+]
+ExpressionLabel = Annotated[str, AfterValidator(_clean_short_label)]
+
+
+class CanvasLightSource(StrictModel):
+    """单盏影视灯具结构化参数（方位角、俯仰高度、光强、色温与可选色纸）。"""
+
+    enabled: bool = True
+    azimuth: AzimuthFloat = 45.0
+    elevation: ElevationFloat = 35.0
+    intensity: Annotated[int, Field(strict=True, ge=0, le=100)] = 85
+    kelvin: Annotated[int, Field(strict=True, ge=2700, le=8000)] = 5600
+    gel: LightingGelColor = "none"
+
+
+class CanvasLightingSettings(StrictModel):
+    """电影三点布光（Key/Fill/Rim）与明暗光比结构化配置。"""
+
+    preset: LightingPresetKey = "custom"
+    contrast_ratio: LightingContrastRatio = "4:1"
+    ambient_kelvin: Annotated[int, Field(strict=True, ge=2700, le=8000)] = 5600
+    key: CanvasLightSource = Field(
+        default_factory=lambda: CanvasLightSource(
+            enabled=True, azimuth=45.0, elevation=35.0, intensity=90, kelvin=4500, gel="none"
+        )
+    )
+    fill: CanvasLightSource = Field(
+        default_factory=lambda: CanvasLightSource(
+            enabled=True, azimuth=-50.0, elevation=15.0, intensity=40, kelvin=5600, gel="none"
+        )
+    )
+    rim: CanvasLightSource = Field(
+        default_factory=lambda: CanvasLightSource(
+            enabled=True, azimuth=-135.0, elevation=45.0, intensity=70, kelvin=6800, gel="none"
+        )
+    )
+    keep_subject: bool = True
+
+    @model_validator(mode="after")
+    def check_at_least_one_light(self):
+        if not any(light.enabled and light.intensity > 0 for light in (self.key, self.fill, self.rim)):
+            raise ValueError("电影布光至少需要启用一盏光强大于 0 的光源")
+        return self
+
+
 class CanvasNodeSettings(StrictModel):
     """节点生成参数；全部可选，未填时按节点类型与剧设置取默认。"""
 
@@ -118,7 +204,9 @@ class CanvasNodeSettings(StrictModel):
     candidate_count: CandidateCount | None = None
     shot_count: ShotCount | None = None
     grid_cols: Literal[2, 3] | None = None
-    grid_rows: Literal[2, 3] | None = None
+    grid_rows: Literal[1, 2, 3] | None = None
+    sheet_mode: CharacterSheetMode | None = None
+    lighting: CanvasLightingSettings | None = None
     voice: Annotated[str, Field(max_length=64)] | None = None
     speed: Annotated[float, Field(ge=0.5, le=2.0)] | None = None
     emotion: Annotated[str, Field(max_length=32)] | None = None
@@ -132,6 +220,15 @@ class CanvasNodeSettings(StrictModel):
         if not isinstance(value, str):
             return value
         return "".join(c for c in value if unicodedata.category(c) != "Cc").strip()
+
+    @model_validator(mode="after")
+    def check_grid_shape(self):
+        if self.grid_rows == 1 and self.grid_cols != 3:
+            raise ValueError("单行三视图设定表仅支持 3×1（grid_cols=3, grid_rows=1）")
+        if self.grid_cols is not None and self.grid_rows is not None:
+            if (self.grid_cols, self.grid_rows) not in VALID_GRID_SHAPES:
+                raise ValueError("宫格/设定表行列仅支持 3×1、2×2、2×3、3×2 或 3×3")
+        return self
 
 
 def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any]:
@@ -151,9 +248,17 @@ def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any
         if forbidden:
             raise ValueError("脚本分镜节点仅支持设置分镜数量、画幅与模型配置")
     elif node_type == "image":
-        forbidden = set(cleaned) - {"aspect_ratio", "ai_config_id", "candidate_count", "grid_cols", "grid_rows"}
+        forbidden = set(cleaned) - {
+            "aspect_ratio",
+            "ai_config_id",
+            "candidate_count",
+            "grid_cols",
+            "grid_rows",
+            "sheet_mode",
+            "lighting",
+        }
         if forbidden:
-            raise ValueError("图片节点仅支持设置画幅、候选张数、宫格配置与模型配置")
+            raise ValueError("图片节点仅支持设置画幅、候选张数、宫格/设定表、电影布光与模型配置")
     elif node_type == "video":
         forbidden = set(cleaned) - {"aspect_ratio", "duration_seconds", "resolution", "ai_config_id", "generate_audio"}
         if forbidden:
@@ -670,17 +775,29 @@ class CanvasGenerateGridOut(StrictModel):
 
 class CanvasSplitGridRequest(StrictModel):
     cols: Literal[2, 3] = 3
-    rows: Literal[2, 3] = 3
+    rows: Literal[1, 2, 3] = 3
+    result_id: PositiveId | None = None
     trim_margin_ratio: Annotated[float, Field(ge=0.0, le=0.08)] = 0.02
+    auto_trim_border: bool = True
     spawn_videos: bool = True
     script_node_id: UUIDStr | None = None
     group_title: ShortTitle | None = None
+    panel_labels: list[ShortTitle] | None = Field(default=None, max_length=9)
+
+    @model_validator(mode="after")
+    def check_grid_and_labels(self):
+        if (self.cols, self.rows) not in VALID_GRID_SHAPES:
+            raise ValueError("宫格/设定表切分仅支持 3×1、2×2、2×3、3×2 或 3×3")
+        if self.panel_labels is not None and len(self.panel_labels) != self.cols * self.rows:
+            raise ValueError(f"分格标签数量必须与宫格总数（{self.cols * self.rows}）一致")
+        return self
 
 
 class CanvasSplitGridOut(StrictModel):
     group_id: str
     image_node_ids: list[str]
     video_node_ids: list[str]
+    warnings: list[str] = Field(default_factory=list)
     canvas: CanvasDetailOut
 
 
@@ -708,7 +825,7 @@ class CanvasWritebackEpisodeShotsOut(StrictModel):
     total_shots: int
 
 
-# ---------------- 图像精修工坊与 3D 导演机位台 ----------------
+# ---------------- 图像精修工坊、3D 导演机位台、电影布光与角色三视图 ----------------
 
 
 class CanvasImageEditRequest(StrictModel):
@@ -735,6 +852,16 @@ class CanvasImageEditRequest(StrictModel):
     shot_size: Literal["extreme_wide", "wide", "medium", "close_up", "extreme_close_up"] = "medium"
     focal: Literal["24mm", "35mm", "50mm", "85mm"] = "50mm"
     keep_subject: bool = True
+    # 电影布光结构化参数（lighting 必填，camera_angle 可选组合）
+    lighting: CanvasLightingSettings | None = None
+
+    @model_validator(mode="after")
+    def check_lighting_mode(self):
+        if self.mode == "lighting" and self.lighting is None:
+            raise ValueError("电影重打光模式必须提供结构化布光参数")
+        if self.mode not in ("lighting", "camera_angle") and self.lighting is not None:
+            raise ValueError("仅电影布光或导演机位模式支持附加布光参数")
+        return self
 
 
 class CanvasImageEditOut(StrictModel):
@@ -742,7 +869,40 @@ class CanvasImageEditOut(StrictModel):
     task_id: int
     task_key: str
     mode: ImageEditMode
+    task: TaskOut | None = None
     canvas: CanvasDetailOut | None = None
+
+
+class CanvasCharacterSheetRequest(StrictModel):
+    sheet_type: CharacterSheetMode = "turnaround_3view"
+    result_id: PositiveId | None = None
+    prompt: Annotated[str, Field(max_length=4000)] = ""
+    expressions: list[ExpressionLabel] | None = Field(default=None, min_length=4, max_length=4)
+    aspect_ratio: ImageAspectRatio | None = None
+    output_mode: Literal["new_node", "new_version"] = "new_node"
+    ai_config_id: PositiveId | None = None
+    expected_config_instance_key: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    )
+
+    @model_validator(mode="after")
+    def check_expressions(self):
+        if self.sheet_type == "turnaround_3view" and self.expressions is not None:
+            raise ValueError("正/侧/背三视图不支持传入自定义表情列表")
+        return self
+
+
+class CanvasCharacterSheetOut(StrictModel):
+    node_id: str
+    sheet_type: CharacterSheetMode
+    cols: Literal[2, 3]
+    rows: Literal[1, 2]
+    panel_labels: list[str]
+    task_id: int
+    task_key: str
+    task: TaskOut
+    canvas: CanvasDetailOut
 
 
 class CanvasSourceEpisodeOut(StrictModel):

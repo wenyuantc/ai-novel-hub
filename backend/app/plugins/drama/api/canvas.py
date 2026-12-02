@@ -7,6 +7,8 @@ from fastapi import APIRouter, Path, Query, Response, UploadFile
 from app.core.deps import CurrentUser, DbDep, EditorUser, SettingsDep, TaskEngineDep
 from app.plugins.drama.api.episodes import ResourceId
 from app.plugins.drama.canvas_schemas import (
+    CanvasCharacterSheetOut,
+    CanvasCharacterSheetRequest,
     CanvasCommentCreate,
     CanvasCommentListOut,
     CanvasCommentPatch,
@@ -49,6 +51,7 @@ from app.plugins.drama.canvas_schemas import (
 )
 from app.plugins.drama.services import canvas as svc
 from app.plugins.drama.services import (
+    canvas_character_sheet,
     canvas_comments,
     canvas_export,
     canvas_image_edit,
@@ -324,6 +327,22 @@ async def edit_canvas_node_image(
     engine: TaskEngineDep,
 ):
     return await canvas_image_edit.start_image_edit(db, engine, user.id, cid, nid, body)
+
+
+@router.post(
+    "/canvases/{cid}/nodes/{nid}/character-sheet",
+    status_code=202,
+    response_model=CanvasCharacterSheetOut,
+)
+async def generate_canvas_character_sheet(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasCharacterSheetRequest,
+    user: EditorUser,
+    db: DbDep,
+    engine: TaskEngineDep,
+):
+    return await canvas_character_sheet.start_character_sheet(db, engine, user.id, cid, nid, body)
 
 
 @router.get("/canvases/{cid}/video-erase/capabilities", response_model=CanvasVideoEraseCapabilitiesOut)

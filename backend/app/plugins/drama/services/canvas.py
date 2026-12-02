@@ -205,27 +205,45 @@ async def _active_node_task(
     node_ids: list[str],
     *,
     kinds: tuple[str, ...] = ("drama.canvas", "drama.canvas_video_erase"),
+    include_edit_sources: bool = False,
 ) -> int | None:
     keys = [f"drama.canvas_node:{nid}" for nid in node_ids]
+    clauses = [
+        Task.resource_key.in_(keys),
+        and_(
+            Task.kind == "drama.canvas_video_erase",
+            Task.input["request"]["node_id"].as_string().in_(node_ids),
+        ),
+    ]
+    if include_edit_sources:
+        clauses.append(
+            and_(
+                Task.kind == "drama.canvas",
+                or_(
+                    Task.input["edit_spec"]["from_node_id"].as_string().in_(node_ids),
+                    Task.input["edit_spec"]["source_media_node_id"].as_string().in_(node_ids),
+                ),
+            )
+        )
     return await db.scalar(
         select(Task.id)
         .where(
             Task.project_id == project_id,
             Task.kind.in_(kinds),
             Task.status.in_(("queued", "running", "paused")),
-            or_(
-                Task.resource_key.in_(keys),
-                and_(
-                    Task.kind == "drama.canvas_video_erase",
-                    Task.input["request"]["node_id"].as_string().in_(node_ids),
-                ),
-            ),
+            or_(*clauses),
         )
         .limit(1)
     )
 
 
-async def require_nodes_idle(db: AsyncSession, project_id: int, node_ids: list[str]) -> None:
+async def require_nodes_idle(
+    db: AsyncSession,
+    project_id: int,
+    node_ids: list[str],
+    *,
+    include_edit_sources: bool = False,
+) -> None:
     if not node_ids:
         return
     active_result = await db.scalar(
@@ -238,9 +256,13 @@ async def require_nodes_idle(db: AsyncSession, project_id: int, node_ids: list[s
     )
     if active_result is not None:
         raise ConflictError("画布节点正在生成，请先取消任务后再删除", extra={"code": "canvas_node_busy"})
-    active_task = await _active_node_task(db, project_id, node_ids)
+    active_task = await _active_node_task(
+        db, project_id, node_ids, include_edit_sources=include_edit_sources
+    )
     if active_task is not None:
-        raise ConflictError("画布节点正在生成，请先取消任务后再删除", extra={"code": "canvas_node_busy"})
+        raise ConflictError(
+            "画布节点正在生成或被精修任务引用，请先取消任务后再删除", extra={"code": "canvas_node_busy"}
+        )
 
 
 async def discard_result_media(db: AsyncSession, project_id: int, rows: list[DramaCanvasResult]) -> None:
@@ -324,7 +346,7 @@ async def discard_series_canvases(db: AsyncSession, series: DramaSeries) -> None
     if not canvas_ids:
         return
     node_ids = list(await db.scalars(select(DramaCanvasNode.id).where(DramaCanvasNode.canvas_id.in_(canvas_ids))))
-    await require_nodes_idle(db, series.project_id, node_ids)
+    await require_nodes_idle(db, series.project_id, node_ids, include_edit_sources=True)
     await discard_canvas_exports(db, series.project_id, canvas_ids)
     if node_ids:
         rows = list(await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.node_id.in_(node_ids))))
@@ -413,7 +435,7 @@ async def update_canvas(db: AsyncSession, actor: int, canvas_id: int, body: Canv
 async def delete_canvas(db: AsyncSession, actor: int, canvas_id: int) -> None:
     series, canvas = await get_canvas(db, actor, canvas_id, write=True)
     node_ids = list(await db.scalars(select(DramaCanvasNode.id).where(DramaCanvasNode.canvas_id == canvas.id)))
-    await require_nodes_idle(db, series.project_id, node_ids)
+    await require_nodes_idle(db, series.project_id, node_ids, include_edit_sources=True)
     await _delete_canvas_comments(db, canvas.id)
     await discard_canvas_exports(db, series.project_id, [canvas.id])
     await db.execute(delete(DramaCanvasExport).where(DramaCanvasExport.canvas_id == canvas.id))
@@ -727,7 +749,7 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                 node = nodes_by_id.get(op.id)
                 if node is None:
                     raise NotFoundError("画布节点不存在")
-                await require_nodes_idle(db, series.project_id, [node.id])
+                await require_nodes_idle(db, series.project_id, [node.id], include_edit_sources=True)
                 await _delete_canvas_comments(db, canvas.id, node_id=node.id)
                 node_results = list(
                     await db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.node_id == node.id))
@@ -863,9 +885,35 @@ async def delete_result(db: AsyncSession, actor: int, result_id: int) -> None:
         raise NotFoundError("画布结果不存在")
     if row.status in ACTIVE_RESULT_STATUSES:
         raise ConflictError("结果正在生成，请先取消任务后再删除")
-    # 擦除的派生目标和被冻结的源节点都不可删历史；其他生成任务沿用既有行为。
+    # 擦除的派生目标和被冻结的源节点都不可删历史；排队/运行中的图像精修与设定表任务引用的源结果同样不可删除。
     if await _active_node_task(db, series.project_id, [node.id], kinds=("drama.canvas_video_erase",)) is not None:
         raise ConflictError("视频正在擦除，请先取消任务后再删除", extra={"code": "canvas_node_busy"})
+    active_edit_tasks = list(
+        await db.scalars(
+            select(Task).where(
+                Task.project_id == series.project_id,
+                Task.kind == "drama.canvas",
+                Task.status.in_(("queued", "running", "paused")),
+                or_(
+                    Task.input["edit_spec"]["from_node_id"].as_string() == node.id,
+                    Task.input["edit_spec"]["source_media_node_id"].as_string() == node.id,
+                ),
+            )
+        )
+    )
+    for active_task in active_edit_tasks:
+        spec = active_task.input.get("edit_spec") if isinstance(active_task.input, dict) else None
+        if not isinstance(spec, dict):
+            continue
+        from_rid = spec.get("from_result_id")
+        from_oid = spec.get("source_object_id")
+        if (from_rid is not None and from_rid == row.id) or (
+            from_rid is None and row.media_object_id and from_oid == row.media_object_id
+        ):
+            raise ConflictError(
+                "该图片结果正被图像精修或设定表任务引用，请先取消任务后再删除",
+                extra={"code": "canvas_node_busy"},
+            )
     was_current = node.current_result_id == row.id
     if was_current:
         node.current_result_id = None

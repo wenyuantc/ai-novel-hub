@@ -25,7 +25,9 @@ from app.plugins.drama.canvas_models import (
 )
 from app.plugins.drama.canvas_schemas import (
     CANVAS_TEXT_MAX,
+    CanvasLightingSettings,
     CanvasOpsRequest,
+    CharacterSheetMode,
     EdgeRole,
     GroupColor,
     ImageAspectRatio,
@@ -352,8 +354,14 @@ class AgentNodeSettings(EmptyArgs):
     ai_config_id: int | None = Field(default=None, gt=0, description="可选：指定模型配置 ID")
     candidate_count: int | None = Field(default=None, ge=1, le=4, description="图片并发候选张数：1、2 或 4")
     shot_count: int | None = Field(default=None, ge=4, le=12, description="脚本拆解镜头数：4、6、9 或 12")
-    grid_cols: int | None = Field(default=None, ge=2, le=3, description="分镜宫格列数：2 或 3")
-    grid_rows: int | None = Field(default=None, ge=2, le=3, description="分镜宫格行数：2 或 3")
+    grid_cols: int | None = Field(default=None, ge=2, le=3, description="宫格/设定表列数：2 或 3")
+    grid_rows: int | None = Field(default=None, ge=1, le=3, description="宫格/设定表行数：1（三视图）、2 或 3")
+    sheet_mode: CharacterSheetMode | None = Field(
+        default=None, description="仅图片节点：角色设定表规格 turnaround_3view | expression_2x2"
+    )
+    lighting: CanvasLightingSettings | None = Field(
+        default=None, description="仅图片节点：电影三点布光结构化参数"
+    )
     voice: str | None = Field(default=None, max_length=64, description="音频音色标识")
     speed: float | None = Field(default=None, ge=0.5, le=2.0, description="音频语速：0.5 到 2.0")
     emotion: str | None = Field(default=None, max_length=32, description="音频情绪标签")

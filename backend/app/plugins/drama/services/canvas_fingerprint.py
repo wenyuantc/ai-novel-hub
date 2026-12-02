@@ -17,7 +17,32 @@ _STALE_RELEVANT_SETTINGS = (
     "speed",
     "emotion",
     "generate_audio",
+    "lighting",
 )
+
+
+def canonical_json(value: Any) -> str:
+    """递归键排序序列化，用于嵌套参数（如 lighting）的稳定比对与指纹计算。"""
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def compute_edit_lighting_fingerprint(
+    source_object_id: str | None,
+    lighting: dict[str, Any] | None,
+    *,
+    include_source: bool,
+) -> str:
+    """计算重打光结果的依赖指纹（new_version 仅依赖布光参数，派生节点同时依赖源图 UUID）。"""
+    payload: dict[str, Any] = {"kind": "edit_lighting", "lighting": lighting or None}
+    if include_source:
+        payload["source_object_id"] = source_object_id or ""
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()[:24]
+
+
+def compute_character_sheet_fingerprint(source_object_id: str | None) -> str:
+    """计算角色三视图/设定表结果的依赖指纹。"""
+    payload = {"kind": "edit_character_sheet", "source_object_id": source_object_id or ""}
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()[:24]
 
 
 @dataclass(frozen=True)
@@ -141,16 +166,56 @@ def compute_canvas_stale_map(
             stale_map[nid] = (False, "")
             continue
         cur = current_results_by_id.get(node.current_result_id) if node.current_result_id is not None else None
-        if cur is None or cur.status != "ready" or cur.source != "generated":
+        if cur is None or cur.status != "ready":
             stale_map[nid] = (False, "")
             continue
 
-        stored_fp = cur.params.get("input_fingerprint") if isinstance(cur.params, dict) else None
+        params = cur.params if isinstance(cur.params, dict) else {}
+        incoming_edges = incoming.get(nid, ())
+        any_upstream_stale = any(stale_map.get(src_id, (False, ""))[0] for src_id, _ in incoming_edges)
+
+        if cur.source == "edited":
+            fp_kind = params.get("fingerprint_kind")
+            from_node_id = params.get("from_node_id")
+            from_object_id = params.get("from_object_id")
+            incoming_ids = {src_id for src_id, _ in incoming_edges}
+            if fp_kind == "edit_lighting":
+                cur_lighting = (node.settings or {}).get("lighting")
+                if canonical_json(params.get("lighting")) != canonical_json(cur_lighting):
+                    stale_map[nid] = (True, "电影布光参数已变更，建议重新打光")
+                    continue
+                if isinstance(from_node_id, str) and from_node_id != nid and from_node_id in incoming_ids:
+                    _, ref_deleted, _, media_id = outputs[from_node_id]
+                    if ref_deleted or media_id != from_object_id:
+                        stale_map[nid] = (True, "上游参考图已变更，建议重新打光")
+                        continue
+                if any_upstream_stale:
+                    stale_map[nid] = (True, "上游链路存在过期节点，建议按序重跑")
+                    continue
+            elif fp_kind == "edit_character_sheet":
+                if isinstance(from_node_id, str) and from_node_id != nid and from_node_id in incoming_ids:
+                    _, ref_deleted, _, media_id = outputs[from_node_id]
+                    used_fallback = bool(params.get("used_default_look_fallback"))
+                    if used_fallback:
+                        media_changed = media_id is not None and media_id != from_object_id
+                    else:
+                        media_changed = media_id != from_object_id
+                    if ref_deleted or media_changed:
+                        stale_map[nid] = (True, "角色参考造型图已更新，建议重新生成设定表")
+                        continue
+                if any_upstream_stale:
+                    stale_map[nid] = (True, "上游链路存在过期节点，建议按序重跑")
+                    continue
+            stale_map[nid] = (False, "")
+            continue
+
+        if cur.source != "generated":
+            stale_map[nid] = (False, "")
+            continue
+
+        stored_fp = params.get("input_fingerprint")
         upstreams: list[FingerprintUpstream] = []
-        any_upstream_stale = False
-        for src_id, role in incoming.get(nid, ()):
-            if stale_map.get(src_id, (False, ""))[0]:
-                any_upstream_stale = True
+        for src_id, role in incoming_edges:
             out_kind, ref_deleted, eff_text, media_id = outputs[src_id]
             upstreams.append(
                 FingerprintUpstream(

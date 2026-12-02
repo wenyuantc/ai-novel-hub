@@ -16,7 +16,7 @@ from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasEdge, DramaC
 from app.plugins.drama.canvas_schemas import CanvasRefOut, CanvasRunRequest
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import canvas_refs
+from app.plugins.drama.services import canvas_lighting, canvas_refs
 from app.plugins.drama.services.canvas_fingerprint import FingerprintUpstream, compute_input_fingerprint
 from app.services import authorization_service as authz
 from app.services import project_access, project_ai_config, task_service
@@ -73,6 +73,44 @@ def image_model_max_references(provider: str, model: str) -> int:
     if provider == "gemini" and "imagen" in lowered:
         return 0
     return MAX_IMAGE_REFERENCES
+
+
+def validate_image_model_capability(
+    provider: str,
+    model: str,
+    *,
+    has_references: bool = False,
+    has_mask: bool = False,
+    aspect_ratio: str | None = None,
+) -> None:
+    """受理前校验“图片模型 × 参考图/蒙版 × 画幅”能力矩阵，避免不兼容请求进入队列或静默裁图。"""
+    lowered = (model or "").strip().lower()
+    if provider == "openai_compat":
+        if has_mask and lowered == "dall-e-3":
+            raise BadRequestError(
+                "当前图片模型不支持蒙版精修编辑，请换用支持参考图与蒙版编辑的图片模型",
+                extra={"code": "image_model_capability"},
+            )
+        if has_references and not has_mask and lowered in ("dall-e-2", "dall-e-3"):
+            raise BadRequestError(
+                f"当前图片模型（{model}）不支持参考图输入，请换用支持参考图的图片模型",
+                extra={"code": "image_model_capability"},
+            )
+        if aspect_ratio not in (None, "1:1") and lowered.startswith(("gpt-image-1", "dall-e-")):
+            raise BadRequestError(
+                f"当前图片模型（{model}）仅支持 1:1 画幅，无法按 {aspect_ratio} 生成；"
+                "请将画幅切换为 1:1 或换用支持多画幅的参考图模型（如 Gemini 原生生图模型）",
+                extra={"code": "image_model_capability"},
+            )
+    elif provider == "gemini":
+        if (has_references or has_mask) and "imagen" in lowered:
+            raise BadRequestError(
+                f"当前图片模型（{model}）不支持参考图或蒙版精修，请换用 Gemini 原生生图模型",
+                extra={"code": "image_model_capability"},
+            )
+    elif provider not in ("openai_compat", "gemini"):
+        # 允许自定义/测试适配器自行处理
+        return
 
 
 def assemble_inputs(
@@ -197,6 +235,8 @@ def assemble_inputs(
     parts = [*upstream_texts]
     if instruction:
         parts.append(instruction)
+    if target_type == "image" and parts and isinstance((target_settings or {}).get("lighting"), dict):
+        parts.append(canvas_lighting.build_lighting_prompt(target_settings["lighting"], relight=False))
     prompt = "\n\n".join(parts)
 
     fingerprint = compute_input_fingerprint(target_type, target_text, target_settings, fp_upstreams)
