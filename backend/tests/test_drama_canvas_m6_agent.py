@@ -33,7 +33,7 @@ async def test_drama_agent_tools_hidden_when_plugin_disabled(app, client, system
             assert "drama_canvas_id" not in cleaned
             assert "drama_series_id" not in cleaned
 
-    # 启用 drama 插件后 7 个白名单工具立即可见
+    # 启用 drama 插件后 10 个白名单工具立即可见
     await _enable_drama(system_admin)
     with use_registry(app.state.task_engine.feature_plugins):
         async with app.state.sessionmaker() as db:
@@ -46,9 +46,15 @@ async def test_drama_agent_tools_hidden_when_plugin_disabled(app, client, system
                 "drama_canvas_apply_workflow",
                 "drama_canvas_delete_elements",
                 "drama_canvas_run_nodes",
+                "drama_canvas_set_timeline",
+                "drama_canvas_export",
+                "drama_canvas_sync_assets",
             }
             assert expected.issubset(names)
             assert await get_tool_for_db(db, "drama_canvas_build_graph") is not None
+            assert await get_tool_for_db(db, "drama_canvas_set_timeline") is not None
+            assert await get_tool_for_db(db, "drama_canvas_export") is not None
+            assert await get_tool_for_db(db, "drama_canvas_sync_assets") is not None
 
 
 async def test_agent_page_context_blocks_cross_project_canvas_and_end_to_end_proposals(
@@ -293,7 +299,7 @@ def test_drama_agent_tool_schemas_accepted_by_gemini_sdk():
     from app.ai.providers.gemini import _gemini_schema
     from app.plugins.drama.agent_tools import DRAMA_AGENT_TOOLS
 
-    assert len(DRAMA_AGENT_TOOLS) == 7
+    assert len(DRAMA_AGENT_TOOLS) == 10
     for tool in DRAMA_AGENT_TOOLS:
         decl = gtypes.FunctionDeclaration(
             name=tool.name,

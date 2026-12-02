@@ -4,7 +4,15 @@ import { renderToString } from 'react-dom/server'
 import { StaticRouter } from 'react-router-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuthStore } from '../../stores/auth'
-import { AGENT_RETRY_REJECTED_HINT, AGENT_MODEL_CHANGED_HINT, AGENT_VOIDED_ERROR, canUndoChange, toolLabel } from '../../utils/agent'
+import { snapshotAgentTurn } from '../../api/agent'
+import {
+  AGENT_RETRY_REJECTED_HINT,
+  AGENT_MODEL_CHANGED_HINT,
+  AGENT_VOIDED_ERROR,
+  canUndoChange,
+  extractCanvasExportTask,
+  toolLabel,
+} from '../../utils/agent'
 import { AGENT_OWNER_MODEL_COST, AGENT_OWNER_MODEL_VECTOR_COST, AGENT_OWNER_VECTOR_COST } from '../../utils/kb'
 import AgentTimeline from './AgentTimeline'
 import { changeFixture } from '../../utils/agent.test'
@@ -274,43 +282,135 @@ describe('智能体 UI', () => {
     expect(desktop).toContain('tabindex="0"')
     expect(renderToString(createElement(AgentDock, { ...props, open: false, mobile: false }))).toBe('')
   })
-  it('短剧画布上下文：显示当前画布标签、导演快捷指令、拓扑运行确认文案，且画布提案不走核心撤销', () => {
-    view.conversation = conversation({
+  it('短剧画布上下文：显示当前画布标签、导演快捷指令、拓扑运行/导出/入库文案、混合轮次撤销与只读/封存门控', () => {
+    const renderCanvasView = (over: Record<string, unknown> = {}) => {
+      view.conversation = conversation(over)
+      return renderToString(
+        createElement(
+          App,
+          null,
+          createElement(
+            StaticRouter,
+            { location: '/projects/3/drama/11/canvas/22' },
+            createElement(AgentConversationView, { pid: 3, cid: 2, onUpdated: () => {}, onCreate: () => {}, creating: false }),
+          ),
+        ),
+      ).replaceAll('<!-- -->', '')
+    }
+
+    // 1. 空白可写画布会话：展示全量四阶段导演快捷按钮
+    const emptyHtml = renderCanvasView({
       detail: { auto_execute: false, mcp_plugin_ids: [], active_task: null, messages: [], changes: [] },
     })
-    const html = renderToString(
-      createElement(
-        App,
-        null,
-        createElement(
-          StaticRouter,
-          { location: '/projects/3/drama/11/canvas/22' },
-          createElement(AgentConversationView, { pid: 3, cid: 2, onUpdated: () => {}, onCreate: () => {}, creating: false }),
-        ),
-      ),
-    ).replaceAll('<!-- -->', '')
-    expect(html).toContain('当前短剧画布 #22')
-    expect(html).toContain('按当前短剧设定搭建 6 镜分镜生图转视频流')
+    expect(emptyHtml).toContain('当前短剧画布 #22')
+    expect(emptyHtml).toContain('按导演四阶段模式：先基于当前短剧设定拆解分镜并搭建画布节点流')
+    expect(emptyHtml).toContain('将当前画布已编排好的时间线导出为 720p 成片 MP4')
+    expect(emptyHtml).not.toContain('导演快捷指令</')
 
-    const runCard = renderToString(
-      createElement(
-        App,
-        null,
-        createElement(AgentChangeCard, {
-          change: changeFixture({
-            kind: 'task',
-            tool_name: 'drama_canvas_run_nodes',
-            status: 'executed',
-            result: { ok: true, canvas_id: 22, node_ids: ['n1', 'n2'], node_count: 2 },
-          }),
-          onAction: () => {},
-        }),
-      ),
-    ).replaceAll('<!-- -->', '')
+    // 2. 进行中可写画布会话：展示紧凑「导演快捷指令」下拉入口
+    const ongoingHtml = renderCanvasView({
+      detail: {
+        auto_execute: false,
+        mcp_plugin_ids: [],
+        active_task: null,
+        messages: [{ id: 1, conversation_id: 2, turn_task_id: 8, turn_task_key: TURN_KEY, role: 'user', content: '第一步已完成' }],
+        changes: [],
+      },
+    })
+    expect(ongoingHtml).toContain('导演快捷指令')
+
+    // 3. 只读 / 封存画布会话：严禁展示快捷指令
+    const readonlyEmpty = renderCanvasView({
+      writable: false,
+      detail: { auto_execute: false, mcp_plugin_ids: [], active_task: null, messages: [], changes: [] },
+    })
+    expect(readonlyEmpty).not.toContain('按导演四阶段模式')
+    expect(readonlyEmpty).not.toContain('导演快捷指令')
+    const sealedOngoing = renderCanvasView({
+      historySealed: true,
+      detail: {
+        auto_execute: false,
+        mcp_plugin_ids: [],
+        active_task: null,
+        messages: [{ id: 1, conversation_id: 2, turn_task_id: 8, turn_task_key: TURN_KEY, role: 'user', content: '旧消息' }],
+        changes: [],
+      },
+    })
+    expect(sealedOngoing).not.toContain('按导演四阶段模式')
+    expect(sealedOngoing).not.toContain('导演快捷指令')
+
+    // 4. 卡片渲染：run_nodes、export（本地 FFmpeg 非 AI 说明 + 中性可追踪回执 + 缺身份兜底）、set_timeline、sync_assets
+    const renderCustomCard = (over: Partial<ReturnType<typeof changeFixture>>) =>
+      renderToString(
+        createElement(App, null, createElement(AgentChangeCard, { change: changeFixture(over), onAction: () => {} })),
+      ).replaceAll('<!-- -->', '')
+
+    const runCard = renderCustomCard({
+      kind: 'task',
+      tool_name: 'drama_canvas_run_nodes',
+      status: 'executed',
+      result: { ok: true, canvas_id: 22, node_ids: ['n1', 'n2'], node_count: 2 },
+    })
     expect(runCard).toContain('已确认画布拓扑运行计划（2 个节点）')
     expect(runCard).not.toContain('此记录未保存可验证的子任务身份')
+
+    const exportTaskObj = {
+      id: 99,
+      task_key: '22222222-2222-4222-8222-222222222222',
+      kind: 'drama.canvas_export',
+      status: 'queued',
+      project_id: 3,
+    }
+    const exportChange = changeFixture({
+      kind: 'task',
+      tool_name: 'drama_canvas_export',
+      status: 'executed',
+      result: { ok: true, action: 'export_canvas', canvas_id: 22, export_id: 5, task_id: 99, task_key: exportTaskObj.task_key, task: exportTaskObj },
+    })
+    expect(extractCanvasExportTask(exportChange)?.id).toBe(99)
+    expect(extractCanvasExportTask({ ...exportChange, result: { task: { ...exportTaskObj, project_id: 999 } } })).toBeNull()
+    const exportCard = renderCustomCard(exportChange)
+    expect(exportCard).toContain('本地 FFmpeg 渲染，不消耗 AI 调用')
+    expect(exportCard).toContain('已受理画布成片导出任务（#99），可在对应画布底部时间线或任务列表查看进度与成片。')
+
+    const exportNoTaskCard = renderCustomCard({
+      kind: 'task',
+      tool_name: 'drama_canvas_export',
+      status: 'executed',
+      result: { ok: true, canvas_id: 22, task_id: 99 },
+    })
+    expect(exportNoTaskCard).toContain('此记录未保存可验证的子任务身份')
+
+    const timelineCard = renderCustomCard({
+      kind: 'small',
+      tool_name: 'drama_canvas_set_timeline',
+      status: 'executed',
+      result: { ok: true, clip_count: 3, audio_track_count: 2, subtitle_count: 4, estimated_duration_ms: 12500 },
+    })
+    expect(timelineCard).toContain('已写入画布时间线（3 段视频 · 2 条音轨 · 4 条字幕 · 预计 12.5s）。')
+
+    const syncCard = renderCustomCard({
+      kind: 'small',
+      tool_name: 'drama_canvas_sync_assets',
+      status: 'executed',
+      result: { ok: true, synced_count: 4 },
+    })
+    expect(syncCard).toContain('已同步 4 项画布结果至短剧资产库与分镜表。')
+
+    // 5. toolLabel、canUndoChange 与混合轮次 snapshotAgentTurn（2 核心 + 1 画布只快照 2 核心）
     expect(toolLabel('drama_canvas_build_graph')).toBe('编排画布节点流')
     expect(toolLabel('drama_canvas_run_nodes')).toBe('按拓扑运行画布节点')
+    expect(toolLabel('drama_canvas_set_timeline')).toBe('编排画布多轨时间线')
+    expect(toolLabel('drama_canvas_export')).toBe('导出画布成片 MP4')
+    expect(toolLabel('drama_canvas_sync_assets')).toBe('同步画布资产至短剧库')
     expect(canUndoChange(changeFixture({ tool_name: 'drama_canvas_build_graph', status: 'executed' }))).toBe(false)
+    expect(canUndoChange(changeFixture({ tool_name: 'drama_canvas_set_timeline', status: 'executed' }))).toBe(false)
+    expect(canUndoChange(changeFixture({ tool_name: 'drama_canvas_sync_assets', status: 'executed' }))).toBe(false)
+
+    const core1 = changeFixture({ id: 101, seq: 1, turn_task_id: 8, turn_task_key: TURN_KEY, tool_name: 'update_character', status: 'executed' })
+    const core2 = changeFixture({ id: 102, seq: 2, turn_task_id: 8, turn_task_key: TURN_KEY, tool_name: 'create_character', status: 'executed' })
+    const canvasCh = changeFixture({ id: 103, seq: 3, turn_task_id: 8, turn_task_key: TURN_KEY, tool_name: 'drama_canvas_set_timeline', status: 'executed' })
+    const undoSnap = snapshotAgentTurn({ id: 8, task_key: TURN_KEY }, 'undo', [core1, core2, canvasCh])
+    expect(undoSnap.map((item) => item.id)).toEqual([101, 102])
   })
 })

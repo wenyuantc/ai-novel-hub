@@ -23,7 +23,7 @@ def test_drama_registers_text_image_video_and_merge_tasks():
     assert {
         "drama_asset_images", "drama_shot_videos", "drama_exports", "drama_canvas_exports",
     } <= manifest.not_exported.keys()
-    assert len(manifest.agent_tools) == 7
+    assert len(manifest.agent_tools) == 10
 
 
 async def test_drama_switch_preserves_series(client, system_admin):

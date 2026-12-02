@@ -6,8 +6,10 @@ import {
   bindTaskToNodeStates,
   clearTaskNodeStates,
   canvasCapabilities,
+  canFollowCanvasExportTask,
   canFollowCanvasTask,
   findPromoteTarget,
+  isCurrentCanvasExportTask,
   isCurrentCanvasTask,
   matchTaskToNodeId,
   matchTaskToNodeIds,
@@ -238,5 +240,16 @@ describe('派生视频擦除的双节点恢复与清理', () => {
     expect(changed.source.task).toEqual(newTask)
     expect(changed.target.task.stage).toBe('旧事件')
     expect(clearTaskNodeStates(changed, oldTask)).toEqual({ source: changed.source })
+  })
+
+  it('画布成片导出任务按 plugin_scope 精准匹配，且仅编辑者可恢复与追踪', () => {
+    const exp = makeTask({ kind: 'drama.canvas_export', plugin_scope: { series_id: 5, canvas_id: 9 } })
+    expect(isCurrentCanvasExportTask(exp, 5, 9)).toBe(true)
+    expect(isCurrentCanvasExportTask(exp, 5, 8)).toBe(false)
+    expect(isCurrentCanvasExportTask(exp, 6, 9)).toBe(false)
+    expect(isCurrentCanvasExportTask(makeTask({ kind: 'drama.canvas' }), 5, 9)).toBe(false)
+    expect(isCurrentCanvasExportTask({ kind: 'drama.canvas_export', plugin_scope: null }, 5, 9)).toBe(false)
+    expect(canFollowCanvasExportTask({ canEdit: true })).toBe(true)
+    expect(canFollowCanvasExportTask({ canEdit: false })).toBe(false)
   })
 })

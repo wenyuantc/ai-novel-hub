@@ -464,3 +464,64 @@ describe('画布动态节点与分组限额', () => {
     expect(server.nodes).toHaveLength(12)
   })
 })
+
+describe('严格全序时间线视频收集（6 排列不变性）', () => {
+  const readyVideo = (id: string, x: number, y: number): CanvasNode =>
+    makeNode(id, 'video', {
+      x,
+      y,
+      current_result_id: 1,
+      current_result: {
+        id: 1,
+        node_id: id,
+        kind: 'video',
+        text: '',
+        media_object_id: `media-${id}`,
+        poster_object_id: null,
+        duration_ms: 3000,
+        job_id: null,
+        task_id: null,
+        status: 'ready',
+        params: {},
+        error_message: '',
+        source: 'generated',
+        created_at: '2026-11-29T00:00:00Z',
+        updated_at: '2026-11-29T00:00:00Z',
+      },
+    })
+
+  it('跨行与同行边界节点在 6 种输入排列下返回完全一致的视频轨顺序', () => {
+    // 刻意构造曾导致 |Δy|>40 失去传递性的三节点：(x=300,y=0), (x=100,y=30), (x=0,y=60)
+    // 在 80px 行带全序 (rank, floor(y/80), x, y, id) 下，三者同行带且按 x 严格递增：c -> b -> a
+    const a = readyVideo('v-a', 300, 0)
+    const b = readyVideo('v-b', 100, 30)
+    const c = readyVideo('v-c', 0, 60)
+    const perms = [
+      [a, b, c],
+      [a, c, b],
+      [b, a, c],
+      [b, c, a],
+      [c, a, b],
+      [c, b, a],
+    ]
+    for (const perm of perms) {
+      expect(collectReadyVideoClips(perm, []).map((clip) => clip.node_id)).toEqual(['v-c', 'v-b', 'v-a'])
+    }
+
+    // 跨行带边界 (y=79 行带 0 vs y=80 行带 1 vs y=159 行带 1)
+    const n1 = readyVideo('n-1', 400, 79)
+    const n2 = readyVideo('n-2', 50, 80)
+    const n3 = readyVideo('n-3', 200, 159)
+    const crossPerms = [
+      [n1, n2, n3],
+      [n1, n3, n2],
+      [n2, n1, n3],
+      [n2, n3, n1],
+      [n3, n1, n2],
+      [n3, n2, n1],
+    ]
+    for (const perm of crossPerms) {
+      expect(collectReadyVideoClips(perm, []).map((clip) => clip.node_id)).toEqual(['n-1', 'n-2', 'n-3'])
+    }
+  })
+})
