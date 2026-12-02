@@ -321,3 +321,48 @@
 ### 7. 错误写法与正确方式
 
 错误：在 `create_task` 之前就提交派生新节点并递增 `revision`（失败后留孤儿节点）、用 `auto_trim_border=True` 切 `3×1` 角色三视图导致白底被裁穿串栏、把 `relight=True` 提示词混入普通文生图、用 `ShallowCopy` 复制 `node.settings` 导致撤销栈串改 `lighting`、或在组件中手写十六进制色温颜色。正确：在 `CanvasHandler.validate_and_claim` 锁内原子建节点与结果；设定表切图固定无边框直切；区分 `relight=True/False` 提示词；全链路深拷贝 `settings` 与 `reconcileServerCanvas` 三方合并；颜色全部经 `palette.ts` 读取。
+
+## 场景：无限创作画布顶部四类模型动态切换
+
+### 1. 范围与触发
+
+数据库迁移 `0093` 新增 `drama_canvas_model_preferences` 表，按「画布 × 操作账号」持久化**文本（`text`）、图片（`image`）、视频（`video`）、音频 / 配音（`audio`）**四类模型偏好（不含短剧画布无调用场景的 `embedding`），与 `drama_canvases.revision` 解耦，单书备份保持 v24 并整表排除私人偏好（`MANIFEST.not_exported`）。
+
+### 2. 接口与签名
+
+| 操作 | 契约 |
+| --- | --- |
+| 读取本人画布模型 | `GET /api/v1/plugins/drama/canvases/{cid}/models`（`EditorUser`，`Cache-Control: private, no-store`）→ `{text, image, video, audio, instances}` |
+| 更新本人画布模型 | `PATCH /api/v1/plugins/drama/canvases/{cid}/models`（`EditorUser` + `content.edit` 写锁 + `lock_config_owner`），支持按字段部分更新、`null` 清空与 `expected_instances` UUID 校验 |
+| 数据库迁移与快照 | `0093_drama_canvas_model_preferences.py`（PK `(canvas_id, user_id)`，`canvas_id/user_id CASCADE`，4 列 `*_config_id -> ai_configs.id SET NULL`）；`sqlite_restore.py` 在 `revision >= 93` 校验表与 6 列完整性 |
+
+### 3. 数据、权限与执行契约
+
+- **优先级与不固化原则**：全链路严格遵循 `节点/弹窗单独指定` > `画布顶部模型` > `账号/作者默认模型`。节点未绑定 `settings.ai_config_id` 或在图像编辑/三视图弹窗显式传 `ai_config_id: null` 时，后端通过 `services/canvas_models.resolve_canvas_model_id` 解析当前账号有效画布偏好执行，且**不**把画布偏好写死进新建/源节点的 `settings.ai_config_id`，确保后续切换顶部模型继续动态生效。
+- **三态解析与防误扣费**：`canvas_run.start_run` 区分 `"ai_config_id" in body.model_fields_set`（显式 `int` 用指定配置、显式 `null` 强制走默认避免多端未同步静默切模、省略时依次回退节点绑定与画布偏好）；`generate_grid_node` 省略 `ai_config_id` 时不写死宫格节点设置；`canvas_image_edit` / `canvas_character_sheet` 显式传 `null` 清除原节点绑定并回退画布图片偏好；所有任务入口统一核验 `expected_config_instance_key`，不匹配返回 409 `drama_model_changed`。
+- **输入预览与擦除联动**：`canvas_run.preview_node_inputs` 在 `access.can_use_ai` 且未传 query 与节点绑定时回退画布偏好计算 `max_reference_images`（查看者不读偏好）；前端 `NodeDetails` 传入有效配置 ID 实时刷新预览，`CanvasVideoEraseModal` 外部 API 自动选模遵循 `节点绑定 > 画布视频模型(openai_compat) > 默认 > 首个`。
+- **前端隔离与守卫**：仅 `canEdit && canUseAI` 渲染 `CanvasModelBar` 并请求 `/models`；经 `dramaActorRequest`/`dramaWrite` 附带身份头；`canvasModels.ts` 校验 `(id, model_type, instance_key)`，偏好未就绪、保存中或目录失配时阻断未独立绑定节点的任务发起并提示重读或清除，防止静默切换计费账号；样式仅使用主题 CSS 变量。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| 选他人配置或不存在 ID / 错误 `model_type` / 布尔 ID 或非法 `expected_instances` UUID | 分别返回 404 / 400 / 422 |
+| `expected_instances` 或 `expected_config_instance_key` 实例不匹配 | 409 `drama_model_changed` |
+| 跨标签页 `X-Editor-Actor-Id` 不匹配 | `GET`/`PATCH` 均返回 409 |
+| 查看者 `PATCH` / 陌生人读写 | 403 / 404 |
+| 配置被改类或删除 | 读出自动投影 `null`，下次更新清理旧列，删配置外键 `SET NULL`，全空删除偏好行 |
+| `0093` 降级存在非空偏好 / `0093` 快照缺表或少列 | 分别拒绝降级（`RuntimeError`）与拒绝恢复（`ValueError`） |
+
+### 5. 正常、基本与异常示例
+
+正常：创作者在画布顶栏把文本、图片、视频、音频分别切到备选配置，直接运行节点、展开宫格分镜、打开重打光/三视图弹窗或擦除视频均立即采用顶部所选模型，再次切回其他模型后新建和派生节点自动跟随。基本：某张图片节点在右侧详情单独指定模型 A，顶部切到模型 B 时该节点仍用 A，清空节点绑定后立即跟随 B。异常：原偏好模型被删除后复用数值 ID 时前端标记「配置待确认」并拦截提交，后端亦按 `instance_key` 409 拒绝，不误扣费。
+
+### 6. 必需测试
+
+- 后端：`test_drama_canvas_models.py` 覆盖四类偏好读写、同账号多设备并发局部更新、画布/协作者/查看者/陌生人隔离、400/404/409/422、改类与删除清理、单书备份排除、`0092 <-> 0093` 迁移/快照恢复/非空拒绝降级，以及 `inputs`/`run`/`generate-grid`/`edit-image`/`character-sheet` 全链路优先级与不固化验证；联跑 `test_drama_canvas_*`、`test_drama_episode_models.py` 与 `test_project_transfer.py`。
+- 前端：`canvasModels.test.ts`、`CanvasModelBar.test.ts`、`lighting.test.ts`、`api.test.ts`、`noHardcodedColors.test.ts`，以及 `npm run lint && npm run build && npm test`。
+
+### 7. 错误写法与正确方式
+
+错误：把顶部画布图片模型直接写入 `grid_node` 或派生编辑节点的 `settings.ai_config_id`（导致后续再切换顶部模型失效）、或偏好加载/失配期间静默回退账号默认模型发往 AI。正确：仅在用户显式指定单节点模型时写入节点 `settings`，跟随画布模型时通过 `resolve_canvas_model_id` 动态解析并以 `expected_config_instance_key` 双端锁死实例；前端未就绪或失配时显式拦截提示。
