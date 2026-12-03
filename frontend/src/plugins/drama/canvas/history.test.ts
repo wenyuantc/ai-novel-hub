@@ -224,4 +224,22 @@ describe('便签正文和底色撤销重做', () => {
     const restored = applyOpsLocally(undone, history.popRedo()!.redoOps)
     expect(restored.nodes[0]).toMatchObject({ text: '改镜头\n补情绪', settings: { title: '导演笔记', color: 'rose' } })
   })
+
+  it('3D 导演台节点修改骨骼姿态后可完整撤销与重做，不共享嵌套对象引用', () => {
+    const init = applyOpsLocally(makeCanvas([]), [{ op: 'add_node', id: 's3d', type: 'stage3d', x: 0, y: 0 }])
+    const beforeYaw = init.nodes[0].settings.stage3d!.actors[0].joints.l_shoulder_yaw
+    const nextStage = structuredClone(init.nodes[0].settings.stage3d!)
+    nextStage.actors[0].joints.l_shoulder_yaw = 45
+    const ops: CanvasOp[] = [{ op: 'update_node', id: 's3d', settings: { stage3d: nextStage } }]
+    const history = new CanvasUndoRedoHistory()
+    history.record(init, ops, { label: '更新 3D 导演台舞台' })
+    const after = applyOpsLocally(init, ops)
+    nextStage.actors[0].joints.l_shoulder_yaw = -60
+    expect(after.nodes[0].settings.stage3d!.actors[0].joints.l_shoulder_yaw).toBe(45)
+
+    const undone = applyOpsLocally(after, history.popUndo()!.undoOps)
+    expect(undone.nodes[0].settings.stage3d!.actors[0].joints.l_shoulder_yaw).toBe(beforeYaw)
+    const redone = applyOpsLocally(undone, history.popRedo()!.redoOps)
+    expect(redone.nodes[0].settings.stage3d!.actors[0].joints.l_shoulder_yaw).toBe(45)
+  })
 })

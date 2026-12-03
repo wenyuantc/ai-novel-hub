@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest'
 import type { AgentChange, AgentMessage } from '../api/types'
-import { AGENT_TOOL_STOPPED, agentToolStepState, buildAgentTimeline, canUndoChange, changedResources, externalCall, externalResult, mergeToolStep, toolLabel, upsertAgentChange } from './agent'
+import { AGENT_TOOL_STOPPED, agentToolStepState, buildAgentTimeline, buildDramaCanvasQuickPrompts, canUndoChange, changedResources, externalCall, externalResult, mergeToolStep, toolLabel, upsertAgentChange } from './agent'
 import { clampAgentWidth, readAgentPreferences, writeAgentPreferences } from './agentPreferences'
 import { invalidateProject, subscribeProjectRefresh } from './projectRefresh'
 
@@ -111,5 +111,14 @@ describe('工具步骤状态（E4i-h）', () => {
   it('历史工具步骤带所属轮次身份，供状态判定', () => {
     const messages = [messageFixture({ tool_calls: [{ id: 'call_1', name: 'update_chapter_meta', arguments: '{}' }] })]
     expect(buildAgentTimeline(messages, [], [])[0]).toMatchObject({ type: 'tool', step: { turn_task_id: 4, turn_task_key: key } })
+  })
+  it('短剧画布导演快捷指令包含 3D 空间导演构图流，并在有选中节点时追加按序运行提示', () => {
+    expect(buildDramaCanvasQuickPrompts({})).toEqual([])
+    const base = buildDramaCanvasQuickPrompts({ drama_canvas_id: 12 })
+    expect(base.some((item) => item.includes('3D 空间导演构图流'))).toBe(true)
+    expect(base.some((item) => item.includes('当前选中'))).toBe(false)
+    const withSel = buildDramaCanvasQuickPrompts({ drama_canvas_id: 12, selected_node_ids: ['n1'] })
+    expect(withSel).toHaveLength(base.length + 1)
+    expect(withSel.at(-1)).toContain('当前选中')
   })
 })

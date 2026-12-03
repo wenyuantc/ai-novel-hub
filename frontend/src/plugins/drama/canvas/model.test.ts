@@ -524,4 +524,17 @@ describe('严格全序时间线视频收集（6 排列不变性）', () => {
       expect(collectReadyVideoClips(perm, []).map((clip) => clip.node_id)).toEqual(['n-1', 'n-2', 'n-3'])
     }
   })
+
+  it('stage3d 节点输出类型、标题、连入限制与深拷贝隔离正确', () => {
+    expect(outputKind({ type: 'stage3d', ref_type: null })).toBe('image')
+    expect(canAcceptIncoming({ type: 'stage3d', ref_type: null })).toBe(false)
+    expect(nodeTypeLabel('stage3d')).toBe('3D 导演台')
+    const base = makeCanvas([])
+    const after = applyOpsLocally(base, [{ op: 'add_node', id: 's3d', type: 'stage3d', x: 10, y: 20 }])
+    expect(after.nodes[0].settings.stage3d?.cameras.length).toBeGreaterThan(0)
+    expect(nodeDisplayTitle(after.nodes[0])).toContain('3D 导演台')
+    const cloned = cloneCanvas(after)
+    cloned.nodes[0].settings.stage3d!.actors[0].name = '外部修改'
+    expect(after.nodes[0].settings.stage3d!.actors[0].name).not.toBe('外部修改')
+  })
 })

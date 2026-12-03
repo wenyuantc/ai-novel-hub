@@ -194,4 +194,32 @@ describe('画布四类模型偏好API与身份守卫', () => {
     await expect(canvasApi.setModel(9, 'text', 1, () => false)).rejects.toMatchObject({ name: 'AbortError' })
     expect(fetch).not.toHaveBeenCalled()
   })
+
+  it('uploadStage3DRender 通过 FormData 上传 PNG 与 meta 并遵守作用域守卫', async () => {
+    const mockOut = { canvas: { id: 9, revision: 2 }, node: { id: 's3d' }, result: { id: 10, source: 'rendered' } }
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json(mockOut, { status: 201 }))
+    vi.stubGlobal('fetch', fetch)
+    const meta = {
+      camera_id: 'cam-ots',
+      channel: 'clay' as const,
+      output_mode: 'current_node' as const,
+      rendered_scene_fingerprint: 'be32e70c1d87d0762836aace',
+      expected_revision: 1,
+      spatial_summary: { camera_angle_hint: 'eye_level' as const, visible_actors: [], prop_count: 2 },
+    }
+    const blob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+    await expect(canvasApi.uploadStage3DRender(9, 's3d', blob, meta, () => false)).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(fetch).not.toHaveBeenCalled()
+
+    const out = await canvasApi.uploadStage3DRender(9, 's3d', blob, meta, () => true)
+    expect(out).toEqual(mockOut)
+    const [url, init] = fetch.mock.calls[0]
+    expect(url).toBe('/api/v1/plugins/drama/canvases/9/nodes/s3d/stage3d-render')
+    expect(init?.method).toBe('POST')
+    const sentForm = init?.body as FormData
+    expect(sentForm).toBeInstanceOf(FormData)
+    expect(JSON.parse(String(sentForm.get('meta')))).toEqual(meta)
+  })
 })

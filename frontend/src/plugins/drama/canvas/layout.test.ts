@@ -87,13 +87,16 @@ describe('画布排版、端口规则、对齐与工作流抽取纯逻辑', () =
     expect(allowedTypesForPort({ type: 'text', ref_type: null }, 'target')).toEqual(['text', 'script'])
     expect(allowedTypesForPort({ type: 'script', ref_type: null }, 'target')).toEqual(['text', 'script'])
     expect(allowedTypesForPort({ type: 'audio', ref_type: null }, 'target')).toEqual(['text', 'script'])
-    expect(allowedTypesForPort({ type: 'image', ref_type: null }, 'target')).toEqual(['text', 'image', 'script'])
+    expect(allowedTypesForPort({ type: 'image', ref_type: null }, 'target')).toEqual(['text', 'image', 'stage3d', 'script'])
     expect(allowedTypesForPort({ type: 'video', ref_type: null }, 'target')).toEqual([
       'text',
       'image',
+      'stage3d',
       'script',
       'audio',
     ])
+    expect(allowedTypesForPort({ type: 'stage3d', ref_type: null }, 'source')).toEqual(['video', 'image'])
+    expect(allowedTypesForPort({ type: 'stage3d', ref_type: null }, 'target')).toEqual([])
     expect(allowedTypesForPort({ type: 'image', ref_type: 'scene' }, 'target')).toEqual([])
   })
 
@@ -372,5 +375,48 @@ describe('粘贴与工作流插入动态限额', () => {
     expect(result.createdGroupIds).toHaveLength(1)
     expect(result.truncatedNodes).toBe(1)
     expect(result.ops.find((op) => op.op === 'add_node')).toMatchObject({ group_id: result.createdGroupIds[0] })
+  })
+
+  it('Stage3D 工作流抽取自动剥离 character_id，且拓扑运行自动跳过 stage3d 与派生 rendered 快照', () => {
+    const preset3d = BUILTIN_WORKFLOW_PRESETS.find((p) => p.id === 'preset-stage3d-director')
+    expect(preset3d).toBeDefined()
+    const baseScene = preset3d!.graph.nodes[0].settings.stage3d!
+    const boundScene = {
+      ...baseScene,
+      actors: baseScene.actors.map((a, idx) => (idx === 0 ? { ...a, character_id: 99 } : a)),
+    }
+    const stageNode = makeNode('s1', { type: 'stage3d', settings: { stage3d: boundScene } })
+    const derivedSnap = makeNode('img-snap', {
+      type: 'image',
+      settings: { inject_spatial_prompt: false },
+      current_result_id: 5,
+      current_result: {
+        id: 5, node_id: 'img-snap', kind: 'image', text: '', media_object_id: 'm1', poster_object_id: null,
+        duration_ms: null, job_id: null, task_id: null, status: 'ready', params: {}, error_message: '',
+        source: 'rendered', created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z',
+      },
+    })
+    const genImg = makeNode('img-gen', { type: 'image', text: '写实成图' })
+    const wf = extractWorkflowGraph(
+      [stageNode, derivedSnap, genImg],
+      [
+        { source_id: 's1', target_id: 'img-snap', role: 'reference' },
+        { source_id: 'img-snap', target_id: 'img-gen', role: 'reference' },
+      ],
+      [],
+      new Set(['s1', 'img-snap', 'img-gen']),
+    )!
+    expect(wf.graph.nodes[0].settings.stage3d?.actors[0].character_id).toBeNull()
+    expect(wf.graph.nodes[1].settings.inject_spatial_prompt).toBe(false)
+
+    const levels = computeTopologicalLevels(
+      new Set(['s1', 'img-snap', 'img-gen']),
+      [stageNode, derivedSnap, genImg],
+      [
+        { source_id: 's1', target_id: 'img-snap', role: 'reference' },
+        { source_id: 'img-snap', target_id: 'img-gen', role: 'reference' },
+      ],
+    )
+    expect(levels).toEqual([['img-gen']])
   })
 })

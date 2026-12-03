@@ -153,7 +153,7 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
 
     # 2. 导出 v21 备份：含分组、结构与文本结果，不含图片结果和 current_result_id
     exported = await _backup(client, pid)
-    assert (exported["version"], exported["app_schema"]) == (24, "0092")
+    assert (exported["version"], exported["app_schema"]) == (25, "0094")
     tables = exported["tables"]
     assert len(tables["drama_canvases"]) == 1
     assert len(tables["drama_canvas_groups"]) == 1
@@ -354,7 +354,7 @@ def _normalized_comments(rows, nodes):
 async def test_v23_note_and_all_comment_anchors_roundtrip_preserves_threads_and_timestamps(app, client, system_admin):
     _, pid, cid, old_nodes, _ = await _review_project(app, client, system_admin)
     exported = await _backup(client, pid)
-    assert (exported["version"], exported["app_schema"]) == (24, "0092")
+    assert (exported["version"], exported["app_schema"]) == (25, "0094")
     comments = exported["tables"]["drama_canvas_comments"]
     assert len(comments) == 8
     assert {row["target_type"] for row in comments} == {"canvas", "image", "video", "audio", "node"}
