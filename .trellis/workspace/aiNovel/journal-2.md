@@ -1088,3 +1088,29 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 102: 完成画布独立对口型（Lip-sync）与后配音口型同步
+<!-- trellis-session: v=2 fp=1acdffc696b36bd9 -->
+
+**Date**: 2026-12-04
+**Task**: 完成画布独立对口型（Lip-sync）与后配音口型同步
+**Branch**: `main`
+
+### Summary
+
+完成 TODO #40：新增独立 lip_sync 模型类型与迁移 0095/按秒计费、4 套 LipSyncProvider 适配器与受控流式暂存回收、画布原地与下游 DAG 双模式对口型/指纹过期/时间线去重/运行取消/单书备份 v26、前端配置页与懒加载对口型弹窗（零硬编码色），同步 code-spec/README/TODOS 并通过全量前后端自动化回归。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `75f2abf` | feat(ai): add lip_sync model type, migration 0095 and per-second billing |
+| `deabbdf` | feat(ai): implement LipSyncProvider adapters and external job staging |
+| `161c415` | feat(drama): add canvas lip-sync pipeline, DAG support and backup v26 |
+| `8c19511` | feat(frontend): add lip-sync model config, canvas modal and tests |
+| `666522c` | docs(drama): sync lip-sync code-specs, README and TODOS |
+
+### Status
+
+[OK] **Completed**

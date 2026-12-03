@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 101
-- **Last Active**: 2026-12-03
+- **Total Sessions**: 102
+- **Last Active**: 2026-12-04
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1090 | Active |
+| `journal-2.md` | ~1116 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 102 | 2026-12-04 | 完成画布独立对口型（Lip-sync）与后配音口型同步 | `75f2abf`, `deabbdf`, `161c415`, `8c19511`, `666522c` | `main` |
 | 101 | 2026-12-03 | 3D 导演台关键帧打斗动画、FFmpeg 预演 MP4、悬浮 AI 搭景与双模式全屏 | `7c1b755`, `3012246`, `7c6ae24`, `a4c51fd` | `main` |
 | 100 | 2026-12-03 | 3D 导演台节点（3D-BOX 空间布景与人体骨骼摆姿）全链路交付 | `d296138`, `2dd02e2`, `b87a322`, `1e5509b` | `main` |
 | 99 | 2026-12-03 | AI 导演全链路闭环升级（TODOS #38）与 PG 插件工具并发冲突修复 | `e576ad7`, `26e39d7`, `17d2a24`, `830dacf` | `main` |
