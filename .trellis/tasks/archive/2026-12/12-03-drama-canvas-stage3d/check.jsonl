@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/drama.md", "reason": "校验短剧画布契约、迁移与回归测试要求"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "校验后端 ruff/pytest、迁移冻结与 README 同步"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "校验前端 lint/build/vitest、分包隔离与零硬编码色守卫"}
+{"file": ".trellis/spec/backend/deployment-migrations.md", "reason": "核对迁移 0094 双库约束、锁序与防有损降级契约"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "核对单书备份 v25 版本迁移与角色 ID 单次重映射契约"}
+{"file": ".trellis/spec/backend/media-storage.md", "reason": "核对两阶段暂存上传与崩溃零孤儿清理契约"}
+{"file": ".trellis/spec/backend/admin-backups.md", "reason": "核对 SQLite 原生快照恢复 0094 约束双向校验契约"}
