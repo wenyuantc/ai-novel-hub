@@ -200,6 +200,11 @@ export const Stage3DCanvasNode = memo(function Stage3DCanvasNode({
               {activeCamera.name} · {Math.round(activeCamera.focal_mm)}mm
             </span>
           )}
+          {stage.animation && (
+            <Tag color="cyan" style={{ marginInlineEnd: 0, fontSize: 11, lineHeight: '16px' }}>
+              动画 {(stage.animation.duration_ms / 1000).toFixed(1)}s · {stage.animation.fps}fps
+            </Tag>
+          )}
         </div>
 
         <div className="drama-canvas-stage3d-actions nodrag nopan">

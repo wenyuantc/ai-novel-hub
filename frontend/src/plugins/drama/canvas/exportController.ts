@@ -101,6 +101,7 @@ export function coalesceCanvasAgentChanges(
     if (
       ch.tool_name === 'drama_canvas_build_graph' ||
       ch.tool_name === 'drama_canvas_update_nodes' ||
+      ch.tool_name === 'drama_canvas_design_stage3d' ||
       ch.tool_name === 'drama_canvas_apply_workflow' ||
       ch.tool_name === 'drama_canvas_delete_elements'
     ) {

@@ -49,7 +49,7 @@ import {
   type AlignMode,
   type MeasuredSizeMap,
 } from './layout'
-import { buildNoteSettings, edgeKey, isStage3DRenderedSnapshot, outputKind, validateConnection } from './model'
+import { buildNoteSettings, edgeKey, isStage3DRenderedDerived, outputKind, validateConnection } from './model'
 import {
   CanvasNodeActionContext,
   type CanvasFlowEdge,
@@ -362,7 +362,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
       if (n.group_id && groupMemberCount.has(n.group_id)) {
         const stat = groupMemberCount.get(n.group_id)!
         stat.total += 1
-        if (n.ref_type == null && n.type !== 'note' && n.type !== 'stage3d' && !isStage3DRenderedSnapshot(n)) {
+        if (n.ref_type == null && n.type !== 'note' && n.type !== 'stage3d' && !isStage3DRenderedDerived(n)) {
           stat.runnable += 1
         }
       }
@@ -1065,7 +1065,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           selectedNodeIds.has(n.id) &&
           n.type !== 'note' &&
           n.type !== 'stage3d' &&
-          !isStage3DRenderedSnapshot(n) &&
+          !isStage3DRenderedDerived(n) &&
           n.ref_type == null &&
           !runningNodeIds.has(n.id),
       ).length,

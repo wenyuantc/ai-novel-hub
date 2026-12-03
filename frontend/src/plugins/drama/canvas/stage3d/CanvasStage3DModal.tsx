@@ -1,15 +1,23 @@
 /**
  * 轻量 WebGL 3D 导演台全功能编辑弹窗（由 CanvasPage 条件懒加载挂载，不进入主包）。
- * 支持角色人偶绑定与 16 关节摆姿、9 种 3D-BOX 道具、多机位焦段景别控制、
- * Clay/Depth 双通道离屏渲染、单机位与批量多机位派生图片节点及并发版本冲突保护。
+ * - 角色人偶绑定与 16 关节摆姿、9 种 3D-BOX 道具、多机位焦段景别控制；
+ * - 关键帧动画时间轴（60fps 零几何体分配播放、10 套武打动作片段、6 套运镜曲线与 2 套动画打斗舞台预设）；
+ * - 双轨渲染闭环：本地 FFmpeg 合成 3D 预演 MP4 节点（S3DF 帧包 + 断连取消 + 幂等）+ 多时刻关键帧采样与能力感知自动建链；
+ * - LibTV 风格悬浮 AI 搭景对话面板（内置模型选择、draftEpoch 三态草稿隔离、一次性版本绑定自动确认与可验证单步撤回）。
  */
 
 import {
   CameraOutlined,
+  CloseOutlined,
+  CompressOutlined,
   CopyOutlined,
   DeleteOutlined,
   DownOutlined,
+  ExpandOutlined,
   EyeOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
+  PictureOutlined,
   PlusOutlined,
   ReloadOutlined,
   SaveOutlined,
@@ -17,17 +25,20 @@ import {
   TableOutlined,
   ThunderboltOutlined,
   UserOutlined,
+  VideoCameraOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
   App,
   Button,
+  Checkbox,
   Collapse,
   Dropdown,
   Input,
   InputNumber,
   Modal,
   Popconfirm,
+  Progress,
   Segmented,
   Select,
   Slider,
@@ -40,11 +51,34 @@ import {
 } from 'antd'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, errorMessage } from '../../../../api/client'
+import type { AgentChange } from '../../../../api/types'
 import { usePalette } from '../../../../theme/usePalette'
 import { canvasApi, isStaleRevisionError } from '../api'
 import type { CanvasDetail, CanvasNode, CanvasSources } from '../types'
 import './CanvasStage3DModal.css'
-import { renderStage3DOffscreen } from './offscreenRender'
+import type { Stage3DAppliedUndoRecord } from './agentDockState'
+import {
+  STAGE3D_ACTION_CLIPS,
+  applyCameraMotionToTrack,
+  buildStage3DKeyframeLinkOps,
+  createStage3DSceneByPreset,
+  ensureStage3DAnimation,
+  evaluateStage3DAtTime,
+  insertActionClipIntoTrack,
+  pruneOrphanAnimationTracks,
+  removeActorKeyframe,
+  removeCameraKeyframe,
+  retimeKeyframe,
+  setAnimationDurationAndFps,
+  upsertActorKeyframe,
+  upsertCameraKeyframe,
+  type SampledKeyframeNodeRef,
+} from './animation'
+import {
+  renderStage3DAnimationFrames,
+  renderStage3DOffscreen,
+  type Stage3DVideoResolutionPreset,
+} from './offscreenRender'
 import {
   DEFAULT_STAGE3D_JOINTS,
   POSE_PRESET_LABELS,
@@ -55,7 +89,6 @@ import {
   STAGE3D_POSE_PRESETS,
   STAGE3D_PROP_CATALOG,
   STAGE3D_SCENE_PRESETS,
-  createDefaultStage3DSettings,
   getPosePresetJoints,
   mirrorPoseJoints,
 } from './presets'
@@ -66,15 +99,20 @@ import {
   sanitizeStage3DSettings,
 } from './schema'
 import { computeStage3DSpatialSummary } from './spatialSummary'
+import Stage3DAgentDock from './Stage3DAgentDock'
+import Stage3DTimeline, { type SelectedStage3DKeyframe } from './Stage3DTimeline'
 import Stage3DViewport from './Stage3DViewport'
 import {
   STAGE3D_MAX_ACTORS,
   STAGE3D_MAX_CAMERAS,
   STAGE3D_MAX_PROPS,
+  type Stage3DActionClipKey,
   type Stage3DActor,
   type Stage3DAspectRatio,
   type Stage3DCamera,
+  type Stage3DCameraMotionKey,
   type Stage3DChannel,
+  type Stage3DEasing,
   type Stage3DGizmoMode,
   type Stage3DJointKey,
   type Stage3DPresetKey,
@@ -82,6 +120,7 @@ import {
   type Stage3DPropKind,
   type Stage3DSelection,
   type Stage3DSettings,
+  type Stage3DVideoCapabilities,
   type Stage3DViewMode,
   type Vec3,
 } from './types'
@@ -90,6 +129,43 @@ const FOCAL_QUICK_STOPS = [24, 35, 50, 85, 135]
 const ANGLE_LABELS = { eye_level: '平视', low_angle: '低机位仰拍', high_angle: '高机位俯拍' } as const
 const HORIZ_LABELS = { left: '左', center: '中', right: '右' } as const
 const DEPTH_LABELS = { foreground: '前景', midground: '中景', background: '后景' } as const
+
+interface FullscreenDoc extends Document {
+  webkitFullscreenElement?: Element | null
+  webkitExitFullscreen?: () => Promise<void> | void
+}
+
+interface FullscreenEl extends HTMLElement {
+  webkitRequestFullscreen?: () => Promise<void> | void
+}
+
+function getActiveFullscreenElement(): Element | null {
+  const doc = document as FullscreenDoc
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null
+}
+
+async function enterDisplayFullscreen(): Promise<boolean> {
+  const el = document.documentElement as FullscreenEl
+  if (typeof el.requestFullscreen === 'function') {
+    await el.requestFullscreen()
+    return true
+  }
+  if (typeof el.webkitRequestFullscreen === 'function') {
+    await el.webkitRequestFullscreen()
+    return true
+  }
+  return false
+}
+
+async function leaveDisplayFullscreen(): Promise<void> {
+  const doc = document as FullscreenDoc
+  if (!getActiveFullscreenElement()) return
+  if (typeof doc.exitFullscreen === 'function') {
+    await doc.exitFullscreen()
+  } else if (typeof doc.webkitExitFullscreen === 'function') {
+    await doc.webkitExitFullscreen()
+  }
+}
 
 function makeUniqueId(prefix: string, existingIds: readonly string[]): string {
   const used = new Set(existingIds)
@@ -100,13 +176,53 @@ function makeUniqueId(prefix: string, existingIds: readonly string[]): string {
   return `${prefix}-${Date.now().toString(36)}`
 }
 
+function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const rand = () => Math.floor(Math.random() * 0x10000).toString(16).padStart(4, '0')
+  return `${rand()}${rand()}-${rand()}-4${rand().slice(1)}-8${rand().slice(1)}-${rand()}${rand()}${rand()}`
+}
+
+function generateClientRequestId(): string {
+  return generateUuid().replace(/-/g, '')
+}
+
+function buildKeyframeSamplePlan(durationMs: number, count: 2 | 3 | 4): Array<{ timeMs: number; label: string }> {
+  const safeDur = Math.max(500, Math.round(durationMs))
+  if (count === 2) {
+    return [
+      { timeMs: 0, label: '起势帧' },
+      { timeMs: safeDur, label: '收势帧' },
+    ]
+  }
+  if (count === 3) {
+    return [
+      { timeMs: 0, label: '起势帧' },
+      { timeMs: Math.round(safeDur / 2), label: '交锋帧' },
+      { timeMs: safeDur, label: '收势帧' },
+    ]
+  }
+  return [
+    { timeMs: 0, label: '起势帧' },
+    { timeMs: Math.round(safeDur / 3), label: '推进帧' },
+    { timeMs: Math.round((safeDur * 2) / 3), label: '交锋帧' },
+    { timeMs: safeDur, label: '收势帧' },
+  ]
+}
+
 export interface CanvasStage3DModalProps {
+  projectId: number
+  seriesId: number
   canvasId: number
   canvas: CanvasDetail
   node: CanvasNode
   initialCameraId?: string | null
   sources: CanvasSources | null
   readOnly: boolean
+  canUseAI: boolean
+  maxNodesPerCanvas: number
+  canvasVideoConfigId?: number | null
   onSaveScene: (
     nodeId: string,
     nextStage3d: Stage3DSettings,
@@ -117,12 +233,16 @@ export interface CanvasStage3DModalProps {
 }
 
 export default function CanvasStage3DModal({
+  projectId,
+  seriesId,
   canvasId,
   canvas,
   node,
   initialCameraId,
   sources,
   readOnly,
+  canUseAI,
+  maxNodesPerCanvas,
   onSaveScene,
   onReconcileCanvas,
   onClose,
@@ -139,8 +259,13 @@ export default function CanvasStage3DModal({
     return parsed
   })
 
+  // 三态草稿隔离：draft（可编辑 + draftEpoch）、savedBaseline（已落库基线）、previewProposal（AI 只读预览）
   const [draft, setDraft] = useState<Stage3DSettings>(() => cloneStage3DSettings(initialScene))
+  const [draftEpoch, setDraftEpoch] = useState(0)
+  const [savedBaseline, setSavedBaseline] = useState<Stage3DSettings>(() => cloneStage3DSettings(initialScene))
   const [savedHash, setSavedHash] = useState<string>(() => canonicalJsonForHash(initialScene))
+  const [previewProposal, setPreviewProposal] = useState<{ changeId: number; draft: Stage3DSettings } | null>(null)
+
   const [selection, setSelection] = useState<Stage3DSelection>(() =>
     initialScene.actors[0]
       ? { kind: 'actor', id: initialScene.actors[0].id }
@@ -153,26 +278,117 @@ export default function CanvasStage3DModal({
   const [channel, setChannel] = useState<Stage3DChannel>('clay')
   const [saving, setSaving] = useState(false)
   const [renderingText, setRenderingText] = useState<string | null>(null)
+  const [renderProgress, setRenderProgress] = useState<number | null>(null)
   const [conflictNotice, setConflictNotice] = useState<string | null>(null)
 
+  // 双模式全屏状态：当前浏览器内全屏（viewportFullscreen）与显示器原生全屏（displayFullscreen）
+  const [viewportFullscreen, setViewportFullscreen] = useState(false)
+  const [displayFullscreen, setDisplayFullscreen] = useState(() => Boolean(getActiveFullscreenElement()))
+  const ownedDisplayFullscreenRef = useRef(false)
+  const isAnyFullscreen = viewportFullscreen || displayFullscreen
+
+  // 动画播放与时间轴状态
+  const [isPlaying, setIsPlaying] = useState(false)
+  const [loopPlayback, setLoopPlayback] = useState(true)
+  const [autoKey, setAutoKey] = useState(true)
+  const [playheadMs, setPlayheadMs] = useState(0)
+  const [timelineCollapsed, setTimelineCollapsed] = useState(() => !initialScene.animation)
+  const [selectedKeyframe, setSelectedKeyframe] = useState<SelectedStage3DKeyframe | null>(null)
+  const [defaultEasing, setDefaultEasing] = useState<Stage3DEasing>('ease_in_out')
+
+  // 导出 MP4 与关键帧采样子弹窗状态
+  const [videoExportModalOpen, setVideoExportModalOpen] = useState(false)
+  const [videoResPreset, setVideoResPreset] = useState<Stage3DVideoResolutionPreset>('720p')
+  const [sampleModalOpen, setSampleModalOpen] = useState(false)
+  const [sampleCount, setSampleCount] = useState<2 | 3 | 4>(2)
+  const [autoLinkDownstream, setAutoLinkDownstream] = useState(true)
+  const [forceFirstFrameFallback, setForceFirstFrameFallback] = useState(false)
+  const [videoCaps, setVideoCaps] = useState<Stage3DVideoCapabilities | null>(null)
+  const [videoCapsLoading, setVideoCapsLoading] = useState(false)
+
+  const playheadRef = useRef(0)
+  const draftEpochRef = useRef(0)
   const baseRevisionRef = useRef<number>(canvas.revision)
   const baseCanvasRef = useRef<CanvasDetail>(canvas)
   const renderAbortRef = useRef<AbortController | null>(null)
   const mountedRef = useRef(true)
+  const sampledNodeLedgerRef = useRef<{ signature: string; map: Map<number, string> }>({
+    signature: '',
+    map: new Map(),
+  })
 
   useEffect(() => {
     mountedRef.current = true
+    const syncFullscreen = () => {
+      const active = Boolean(getActiveFullscreenElement())
+      setDisplayFullscreen(active)
+      if (!active) {
+        ownedDisplayFullscreenRef.current = false
+      }
+    }
+    document.addEventListener('fullscreenchange', syncFullscreen)
+    document.addEventListener('webkitfullscreenchange', syncFullscreen)
     return () => {
       mountedRef.current = false
       renderAbortRef.current?.abort()
+      document.removeEventListener('fullscreenchange', syncFullscreen)
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen)
+      if (ownedDisplayFullscreenRef.current) {
+        ownedDisplayFullscreenRef.current = false
+        void leaveDisplayFullscreen().catch(() => {})
+      }
     }
   }, [])
 
-  // 同步最新服务端画布基准，并用纯派生值感知外部并发修改（不在 effect 中 setState）
+  const handleToggleViewportFullscreen = useCallback(() => {
+    if (displayFullscreen) {
+      ownedDisplayFullscreenRef.current = false
+      void leaveDisplayFullscreen().catch(() => {})
+      setDisplayFullscreen(false)
+      setViewportFullscreen(true)
+      return
+    }
+    setViewportFullscreen((prev) => !prev)
+  }, [displayFullscreen])
+
+  const handleToggleDisplayFullscreen = useCallback(async () => {
+    if (displayFullscreen) {
+      ownedDisplayFullscreenRef.current = false
+      try {
+        await leaveDisplayFullscreen()
+      } catch {
+        // 忽略退出异常并恢复状态
+      }
+      setDisplayFullscreen(false)
+      return
+    }
+    try {
+      const ok = await enterDisplayFullscreen()
+      if (ok) {
+        ownedDisplayFullscreenRef.current = true
+        setDisplayFullscreen(true)
+      } else {
+        setViewportFullscreen(true)
+        message.info('当前浏览器不支持原生显示器全屏，已切换为浏览器内全屏')
+      }
+    } catch {
+      setViewportFullscreen(true)
+      message.warning('浏览器拦截了显示器全屏请求，已切换为浏览器内全屏')
+    }
+  }, [displayFullscreen, message])
+
+  // 同步最新服务端画布基准与草稿代次 ref（不在渲染期读取或修改 ref）
   useEffect(() => {
     baseRevisionRef.current = canvas.revision
     baseCanvasRef.current = canvas
   }, [canvas])
+
+  useEffect(() => {
+    draftEpochRef.current = draftEpoch
+  }, [draftEpoch])
+
+  const effectiveScene = previewProposal?.draft ?? draft
+  const effectiveReadOnly = readOnly || Boolean(previewProposal)
 
   const externalDiverged = useMemo(() => {
     const serverHash = canonicalJsonForHash(sanitizeStage3DSettings(node.settings.stage3d))
@@ -188,38 +404,49 @@ export default function CanvasStage3DModal({
   const draftHash = useMemo(() => canonicalJsonForHash(draft), [draft])
   const isDirty = draftHash !== savedHash
 
+  // 当前播放头时刻的插值舞台快照（供右侧检查器与空间构图预览显示）
+  const evaluatedScene = useMemo(
+    () => (effectiveScene.animation ? evaluateStage3DAtTime(effectiveScene, playheadMs) : effectiveScene),
+    [effectiveScene, playheadMs],
+  )
+
   const activeCamera = useMemo(
-    () => draft.cameras.find((c) => c.id === draft.active_camera_id) ?? draft.cameras[0],
-    [draft.cameras, draft.active_camera_id],
+    () =>
+      evaluatedScene.cameras.find((c) => c.id === evaluatedScene.active_camera_id) ??
+      evaluatedScene.cameras[0],
+    [evaluatedScene.cameras, evaluatedScene.active_camera_id],
   )
 
   const selectedActor = useMemo(
-    () => (selection?.kind === 'actor' ? draft.actors.find((a) => a.id === selection.id) ?? null : null),
-    [draft.actors, selection],
+    () => (selection?.kind === 'actor' ? evaluatedScene.actors.find((a) => a.id === selection.id) ?? null : null),
+    [evaluatedScene.actors, selection],
   )
   const selectedProp = useMemo(
-    () => (selection?.kind === 'prop' ? draft.props.find((p) => p.id === selection.id) ?? null : null),
-    [draft.props, selection],
+    () => (selection?.kind === 'prop' ? evaluatedScene.props.find((p) => p.id === selection.id) ?? null : null),
+    [evaluatedScene.props, selection],
   )
   const selectedCamera = useMemo(
-    () => (selection?.kind === 'camera' ? draft.cameras.find((c) => c.id === selection.id) ?? null : null),
-    [draft.cameras, selection],
+    () =>
+      selection?.kind === 'camera' ? evaluatedScene.cameras.find((c) => c.id === selection.id) ?? null : null,
+    [evaluatedScene.cameras, selection],
   )
 
   const spatialPreview = useMemo(
-    () => computeStage3DSpatialSummary(draft, activeCamera?.id ?? ''),
-    [draft, activeCamera?.id],
+    () => computeStage3DSpatialSummary(evaluatedScene, activeCamera?.id ?? ''),
+    [evaluatedScene, activeCamera?.id],
   )
 
   const updateDraft = useCallback(
     (updater: (prev: Stage3DSettings) => Stage3DSettings) => {
-      if (readOnly) return
+      if (effectiveReadOnly) return
+      setDraftEpoch((e) => e + 1)
       setDraft((prev) => updater(prev))
     },
-    [readOnly],
+    [effectiveReadOnly],
   )
 
-  const updateActor = useCallback(
+  // 更新角色基础属性（名称/绑定/颜色/身高/手持物）
+  const updateActorBase = useCallback(
     (actorId: string, updater: (actor: Stage3DActor) => Stage3DActor) => {
       updateDraft((prev) => ({
         ...prev,
@@ -227,6 +454,46 @@ export default function CanvasStage3DModal({
       }))
     },
     [updateDraft],
+  )
+
+  // 更新角色可动画属性（位置/朝向/动作预设/骨骼关节）：开启自动打帧且存在动画时写入当前播放头关键帧
+  const updateActorPose = useCallback(
+    (actorId: string, updater: (actor: Stage3DActor) => Stage3DActor) => {
+      updateDraft((prev) => {
+        if (prev.animation && autoKey) {
+          const curTime = Math.round(playheadMs)
+          const evalNow = evaluateStage3DAtTime(prev, curTime)
+          const curActor = evalNow.actors.find((a) => a.id === actorId)
+          if (!curActor) return prev
+          const updated = updater(curActor)
+          const next =
+            curTime === 0
+              ? {
+                  ...prev,
+                  actors: prev.actors.map((a) => (a.id === actorId ? { ...a, ...updated } : a)),
+                }
+              : {
+                  ...prev,
+                  actors: prev.actors.map((a) =>
+                    a.id === actorId ? { ...a, pose_preset: updated.pose_preset } : a,
+                  ),
+                }
+          return upsertActorKeyframe(next, actorId, {
+            time_ms: curTime,
+            position: [...updated.position] as Vec3,
+            rotation_y: updated.rotation_y,
+            pose_preset: updated.pose_preset,
+            joints: { ...updated.joints },
+            easing: defaultEasing,
+          })
+        }
+        return {
+          ...prev,
+          actors: prev.actors.map((a) => (a.id === actorId ? updater(a) : a)),
+        }
+      })
+    },
+    [updateDraft, autoKey, playheadMs, defaultEasing],
   )
 
   const updateProp = useCallback(
@@ -239,7 +506,7 @@ export default function CanvasStage3DModal({
     [updateDraft],
   )
 
-  const updateCamera = useCallback(
+  const updateCameraBase = useCallback(
     (cameraId: string, updater: (cam: Stage3DCamera) => Stage3DCamera) => {
       updateDraft((prev) => ({
         ...prev,
@@ -249,11 +516,103 @@ export default function CanvasStage3DModal({
     [updateDraft],
   )
 
-  const handleDeleteSelection = useCallback(() => {
-    if (readOnly || !selection) return
+  const updateCameraPose = useCallback(
+    (cameraId: string, updater: (cam: Stage3DCamera) => Stage3DCamera) => {
+      updateDraft((prev) => {
+        if (prev.animation && autoKey) {
+          const curTime = Math.round(playheadMs)
+          const evalNow = evaluateStage3DAtTime(prev, curTime)
+          const curCam = evalNow.cameras.find((c) => c.id === cameraId)
+          if (!curCam) return prev
+          const updated = updater(curCam)
+          const next =
+            curTime === 0
+              ? {
+                  ...prev,
+                  cameras: prev.cameras.map((c) => (c.id === cameraId ? { ...c, ...updated } : c)),
+                }
+              : prev
+          return upsertCameraKeyframe(next, cameraId, {
+            time_ms: curTime,
+            position: [...updated.position] as Vec3,
+            target: [...updated.target] as Vec3,
+            focal_mm: updated.focal_mm,
+            easing: defaultEasing,
+          })
+        }
+        return {
+          ...prev,
+          cameras: prev.cameras.map((c) => (c.id === cameraId ? updater(c) : c)),
+        }
+      })
+    },
+    [updateDraft, autoKey, playheadMs, defaultEasing],
+  )
+
+  const handleScrub = useCallback((ms: number) => {
+    setIsPlaying(false)
+    const clamped = Math.max(0, Math.round(ms))
+    playheadRef.current = clamped
+    setPlayheadMs(clamped)
+  }, [])
+
+  const handleTogglePlay = useCallback(() => {
+    const anim = effectiveScene.animation
+    if (!anim) return
+    setIsPlaying((prev) => {
+      if (!prev && playheadRef.current >= anim.duration_ms) {
+        playheadRef.current = 0
+        setPlayheadMs(0)
+      }
+      return !prev
+    })
+  }, [effectiveScene.animation])
+
+  const handleUpsertCurrentKeyframe = useCallback(() => {
+    if (effectiveReadOnly || isPlaying || !draft.animation || !selection) return
+    const curTime = Math.round(playheadMs)
+    const evalNow = evaluateStage3DAtTime(draft, curTime)
     if (selection.kind === 'actor') {
-      updateDraft((prev) => ({ ...prev, actors: prev.actors.filter((a) => a.id !== selection.id) }))
+      const act = evalNow.actors.find((a) => a.id === selection.id)
+      if (!act) return
+      updateDraft((prev) =>
+        upsertActorKeyframe(prev, act.id, {
+          time_ms: curTime,
+          position: [...act.position] as Vec3,
+          rotation_y: act.rotation_y,
+          pose_preset: act.pose_preset,
+          joints: { ...act.joints },
+          easing: defaultEasing,
+        }),
+      )
+      setSelectedKeyframe({ kind: 'actor', targetId: act.id, timeMs: curTime })
+      message.success(`已在 ${(curTime / 1000).toFixed(2)}s 为「${act.name}」写入动作关键帧`)
+    } else if (selection.kind === 'camera') {
+      const cam = evalNow.cameras.find((c) => c.id === selection.id)
+      if (!cam) return
+      updateDraft((prev) =>
+        upsertCameraKeyframe(prev, cam.id, {
+          time_ms: curTime,
+          position: [...cam.position] as Vec3,
+          target: [...cam.target] as Vec3,
+          focal_mm: cam.focal_mm,
+          easing: defaultEasing,
+        }),
+      )
+      setSelectedKeyframe({ kind: 'camera', targetId: cam.id, timeMs: curTime })
+      message.success(`已在 ${(curTime / 1000).toFixed(2)}s 为机位「${cam.name}」写入关键帧`)
+    }
+  }, [effectiveReadOnly, isPlaying, draft, selection, playheadMs, updateDraft, defaultEasing, message])
+
+  const handleDeleteSelection = useCallback(() => {
+    if (effectiveReadOnly || !selection) return
+    setIsPlaying(false)
+    if (selection.kind === 'actor') {
+      updateDraft((prev) =>
+        pruneOrphanAnimationTracks({ ...prev, actors: prev.actors.filter((a) => a.id !== selection.id) }),
+      )
       setSelection(null)
+      setSelectedKeyframe(null)
     } else if (selection.kind === 'prop') {
       updateDraft((prev) => ({ ...prev, props: prev.props.filter((p) => p.id !== selection.id) }))
       setSelection(null)
@@ -264,47 +623,81 @@ export default function CanvasStage3DModal({
       }
       updateDraft((prev) => {
         const nextCams = prev.cameras.filter((c) => c.id !== selection.id)
-        return {
+        return pruneOrphanAnimationTracks({
           ...prev,
           cameras: nextCams,
           active_camera_id:
             prev.active_camera_id === selection.id ? (nextCams[0]?.id ?? null) : prev.active_camera_id,
-        }
+        })
       })
       setSelection(null)
+      setSelectedKeyframe(null)
     }
-  }, [readOnly, selection, draft.cameras.length, updateDraft, message])
+  }, [effectiveReadOnly, selection, draft.cameras.length, updateDraft, message])
 
-  // 视口快捷键：W/E/R 变换、G 网格吸附、C 切换机位视图、Delete 删除选中对象
+  // 视口快捷键：Space 播放/暂停、K 打关键帧、W/E/R 变换、G 网格吸附、C 切换机位视图、Delete 删除
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
         return
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key === 'Escape' && viewportFullscreen && !displayFullscreen && !videoExportModalOpen && !sampleModalOpen) {
+        e.preventDefault()
+        setViewportFullscreen(false)
+        return
+      }
+      if (e.code === 'Space' && effectiveScene.animation) {
+        e.preventDefault()
+        handleTogglePlay()
+        return
+      }
       const key = e.key.toLowerCase()
-      if (key === 'w') {
+      if (key === 'k' && !effectiveReadOnly && draft.animation && !isPlaying) {
+        e.preventDefault()
+        handleUpsertCurrentKeyframe()
+      } else if (key === 'w') {
         setGizmoMode('translate')
       } else if (key === 'e') {
         setGizmoMode('rotate')
       } else if (key === 'r') {
         setGizmoMode('scale')
-      } else if (key === 'g' && !readOnly) {
+      } else if (key === 'g' && !effectiveReadOnly) {
         updateDraft((prev) => ({ ...prev, grid_snap: !prev.grid_snap }))
       } else if (key === 'c') {
         setViewMode((prev) => (prev === 'free' ? 'camera' : 'free'))
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection && !readOnly) {
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection && !effectiveReadOnly) {
         e.preventDefault()
         handleDeleteSelection()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [readOnly, selection, updateDraft, handleDeleteSelection])
+  }, [
+    effectiveScene.animation,
+    effectiveReadOnly,
+    draft.animation,
+    isPlaying,
+    selection,
+    handleTogglePlay,
+    handleUpsertCurrentKeyframe,
+    updateDraft,
+    handleDeleteSelection,
+    viewportFullscreen,
+    displayFullscreen,
+    videoExportModalOpen,
+    sampleModalOpen,
+  ])
 
   const handleAddActor = () => {
-    if (readOnly) return
+    if (effectiveReadOnly) return
     if (draft.actors.length >= STAGE3D_MAX_ACTORS) {
       message.warning(`单舞台最多放置 ${STAGE3D_MAX_ACTORS} 名角色人偶`)
       return
@@ -333,7 +726,7 @@ export default function CanvasStage3DModal({
   }
 
   const handleAddProp = (kind: Stage3DPropKind) => {
-    if (readOnly) return
+    if (effectiveReadOnly) return
     if (draft.props.length >= STAGE3D_MAX_PROPS) {
       message.warning(`单舞台最多放置 ${STAGE3D_MAX_PROPS} 件场景道具`)
       return
@@ -354,7 +747,7 @@ export default function CanvasStage3DModal({
   }
 
   const handleAddCameraPreset = (presetKey: string) => {
-    if (readOnly) return
+    if (effectiveReadOnly) return
     if (draft.cameras.length >= STAGE3D_MAX_CAMERAS) {
       message.warning(`单舞台最多配置 ${STAGE3D_MAX_CAMERAS} 个虚拟机位`)
       return
@@ -378,17 +771,24 @@ export default function CanvasStage3DModal({
   }
 
   const handleApplyScenePreset = (presetKey: Stage3DPresetKey) => {
-    if (readOnly) return
+    if (effectiveReadOnly) return
     const apply = () => {
-      const next = createDefaultStage3DSettings(presetKey)
-      setDraft(next)
-      setSelection(next.actors[0] ? { kind: 'actor', id: next.actors[0].id } : { kind: 'camera', id: next.cameras[0].id })
+      setIsPlaying(false)
+      playheadRef.current = 0
+      setPlayheadMs(0)
+      setSelectedKeyframe(null)
+      const next = createStage3DSceneByPreset(presetKey)
+      updateDraft(() => next)
+      setSelection(
+        next.actors[0] ? { kind: 'actor', id: next.actors[0].id } : { kind: 'camera', id: next.cameras[0].id },
+      )
       setViewMode('free')
+      if (next.animation) setTimelineCollapsed(false)
     }
     if (draft.actors.length > 0 || draft.props.length > 0) {
       modal.confirm({
         title: '切换舞台预设？',
-        content: '将替换当前舞台中的角色人偶、道具与机位配置（保存前不会写入服务端）。',
+        content: '将替换当前舞台中的角色人偶、道具、机位与动画轨道配置（保存前不会写入服务端）。',
         okText: '确认替换',
         cancelText: '取消',
         onOk: apply,
@@ -398,9 +798,11 @@ export default function CanvasStage3DModal({
     }
   }
 
+  // 严格按 draftEpoch 隔离保存基线，绝不回写覆盖保存期间的新手工修改
   const handleSave = useCallback(
     async (forceOverwrite = false): Promise<{ ok: boolean; canvas?: CanvasDetail }> => {
       if (readOnly) return { ok: false }
+      const saveEpoch = draftEpoch
       const sanitized = sanitizeStage3DSettings(draft)
       setSaving(true)
       try {
@@ -414,8 +816,11 @@ export default function CanvasStage3DModal({
           }
           return { ok: false }
         }
-        setDraft(sanitized)
+        setSavedBaseline(cloneStage3DSettings(sanitized))
         setSavedHash(canonicalJsonForHash(sanitized))
+        if (draftEpochRef.current === saveEpoch) {
+          setDraft(sanitized)
+        }
         setConflictNotice(null)
         if (res.canvas) {
           baseRevisionRef.current = res.canvas.revision
@@ -426,25 +831,120 @@ export default function CanvasStage3DModal({
         if (mountedRef.current) setSaving(false)
       }
     },
-    [readOnly, draft, onSaveScene, node.id, message],
+    [readOnly, draftEpoch, draft, onSaveScene, node.id, message],
   )
 
   const handlePullLatest = () => {
+    setIsPlaying(false)
+    playheadRef.current = 0
+    setPlayheadMs(0)
+    setSelectedKeyframe(null)
+    setPreviewProposal(null)
     const latestStage = sanitizeStage3DSettings(node.settings.stage3d)
+    setDraftEpoch((e) => e + 1)
     setDraft(cloneStage3DSettings(latestStage))
+    setSavedBaseline(cloneStage3DSettings(latestStage))
     setSavedHash(canonicalJsonForHash(latestStage))
     setConflictNotice(null)
+    if (latestStage.animation) setTimelineCollapsed(false)
     message.success('已同步服务端最新 3D 舞台配置')
   }
 
+  // 智能体确认 3D 搭景提案后的权威画布同步与单步撤回凭据登记
+  const handleStage3DAppliedFromAgent = useCallback(
+    (
+      freshCanvas: CanvasDetail,
+      beforeScene: Stage3DSettings,
+      change: AgentChange,
+      sentDraftEpoch: number | null,
+    ): Stage3DAppliedUndoRecord | null => {
+      const baseBefore = baseCanvasRef.current
+      baseRevisionRef.current = freshCanvas.revision
+      baseCanvasRef.current = freshCanvas
+      onReconcileCanvas(freshCanvas, baseBefore)
+
+      const updatedNode = freshCanvas.nodes.find((n) => n.id === node.id)
+      if (!updatedNode || updatedNode.type !== 'stage3d') return null
+      const freshStage = sanitizeStage3DSettings(updatedNode.settings.stage3d)
+      const freshHash = canonicalJsonForHash(freshStage)
+      setSavedBaseline(cloneStage3DSettings(freshStage))
+      setSavedHash(freshHash)
+      setConflictNotice(null)
+      setPreviewProposal(null)
+
+      if (sentDraftEpoch === null || draftEpochRef.current === sentDraftEpoch) {
+        setIsPlaying(false)
+        playheadRef.current = 0
+        setPlayheadMs(0)
+        setSelectedKeyframe(null)
+        setDraft(cloneStage3DSettings(freshStage))
+        if (freshStage.animation) setTimelineCollapsed(false)
+        setSelection((prev) => {
+          if (prev?.kind === 'actor' && freshStage.actors.some((a) => a.id === prev.id)) return prev
+          if (prev?.kind === 'prop' && freshStage.props.some((p) => p.id === prev.id)) return prev
+          if (prev?.kind === 'camera' && freshStage.cameras.some((c) => c.id === prev.id)) return prev
+          return freshStage.actors[0]
+            ? { kind: 'actor', id: freshStage.actors[0].id }
+            : freshStage.cameras[0]
+              ? { kind: 'camera', id: freshStage.cameras[0].id }
+              : null
+        })
+      }
+
+      return {
+        changeId: change.id,
+        changeKey: change.change_key ?? '',
+        before: cloneStage3DSettings(beforeScene),
+        after: cloneStage3DSettings(freshStage),
+        afterHash: freshHash,
+        appliedRevision: freshCanvas.revision,
+      }
+    },
+    [node.id, onReconcileCanvas],
+  )
+
+  const handleUndoAgentStage3D = useCallback(
+    async (beforeScene: Stage3DSettings): Promise<boolean> => {
+      if (readOnly) return false
+      setIsPlaying(false)
+      const sanitized = sanitizeStage3DSettings(beforeScene)
+      setSaving(true)
+      try {
+        const res = await onSaveScene(node.id, sanitized, { forceOverwrite: false })
+        if (!mountedRef.current || !res.ok) {
+          message.error(res.error || '撤回此步 AI 搭景修改失败')
+          return false
+        }
+        setDraftEpoch((e) => e + 1)
+        setDraft(cloneStage3DSettings(sanitized))
+        setSavedBaseline(cloneStage3DSettings(sanitized))
+        setSavedHash(canonicalJsonForHash(sanitized))
+        setConflictNotice(null)
+        playheadRef.current = 0
+        setPlayheadMs(0)
+        setSelectedKeyframe(null)
+        if (res.canvas) {
+          baseRevisionRef.current = res.canvas.revision
+          baseCanvasRef.current = res.canvas
+        }
+        return true
+      } finally {
+        if (mountedRef.current) setSaving(false)
+      }
+    },
+    [readOnly, node.id, onSaveScene, message],
+  )
+
+  // 单帧 / 多机位离屏 PNG 渲染
   const runOffscreenRenderBatch = async (
     camerasToRender: Stage3DCamera[],
     outputMode: 'current_node' | 'new_node',
+    options?: { timeMs?: number | null; frameLabel?: string | null },
   ) => {
-    if (readOnly || renderingText || saving) return
+    if (effectiveReadOnly || renderingText || saving) return
     if (camerasToRender.length === 0) return
+    setIsPlaying(false)
 
-    // 先确保最新舞台草稿已权威落库，保证后端指纹校验 100% 命中
     let workingCanvas = baseCanvasRef.current
     const sanitized = sanitizeStage3DSettings(draft)
     if (isDirty || activeConflictNotice) {
@@ -466,8 +966,12 @@ export default function CanvasStage3DModal({
             ? `正在离屏渲染机位 ${i + 1}/${camerasToRender.length}（${cam.name}）…`
             : `正在离屏渲染「${cam.name}」…`,
         )
+        setRenderProgress(Math.round(((i + 0.5) / camerasToRender.length) * 100))
 
-        const rendered = await renderStage3DOffscreen(sanitized, cam.id, channel, stagePalette, abort.signal)
+        const rendered = await renderStage3DOffscreen(sanitized, cam.id, channel, stagePalette, {
+          signal: abort.signal,
+          timeMs: options?.timeMs ?? null,
+        })
         if (abort.signal.aborted || !mountedRef.current) break
 
         const baseBeforeRequest = workingCanvas
@@ -485,9 +989,12 @@ export default function CanvasStage3DModal({
             rendered_scene_fingerprint: rendered.fingerprint,
             expected_revision: baseBeforeRequest.revision,
             spatial_summary: rendered.spatialSummary,
+            ...(options?.timeMs != null ? { time_ms: Math.round(options.timeMs) } : {}),
+            ...(options?.frameLabel ? { frame_label: options.frameLabel } : {}),
             ...(targetX !== undefined ? { target_x: targetX, target_y: targetY } : {}),
           },
           () => mountedRef.current && !abort.signal.aborted,
+          abort.signal,
         )
 
         workingCanvas = out.canvas
@@ -524,7 +1031,310 @@ export default function CanvasStage3DModal({
       }
     } finally {
       renderAbortRef.current = null
-      if (mountedRef.current) setRenderingText(null)
+      if (mountedRef.current) {
+        setRenderingText(null)
+        setRenderProgress(null)
+      }
+    }
+  }
+
+  // 轨 1：确定性逐帧 WebGL 抓取 → S3DF 帧包 → 后端 FFmpeg 合成 MP4 预演视频节点
+  const runAnimationVideoExport = async () => {
+    if (effectiveReadOnly || renderingText || saving) return
+    if (!draft.animation || !activeCamera) {
+      message.warning('请先启用并编排关键帧动画后再导出 3D 动画视频')
+      return
+    }
+    setVideoExportModalOpen(false)
+    setIsPlaying(false)
+
+    let workingCanvas = baseCanvasRef.current
+    const sanitized = sanitizeStage3DSettings(draft)
+    if (isDirty || activeConflictNotice) {
+      const saved = await handleSave(Boolean(activeConflictNotice))
+      if (!saved.ok) return
+      if (saved.canvas) workingCanvas = saved.canvas
+    }
+
+    if (workingCanvas.nodes.length + 1 > maxNodesPerCanvas) {
+      message.warning(`画布节点数已达上限（${maxNodesPerCanvas} 个），请先清理节点后再导出 3D 视频`)
+      return
+    }
+
+    const abort = new AbortController()
+    renderAbortRef.current = abort
+    const clientRequestId = generateClientRequestId()
+
+    try {
+      setRenderingText(`正在准备 3D 动画渲染（${videoResPreset} · ${sanitized.animation!.fps}fps）…`)
+      setRenderProgress(5)
+
+      const rendered = await renderStage3DAnimationFrames(
+        sanitized,
+        activeCamera.id,
+        channel,
+        videoResPreset,
+        stagePalette,
+        {
+          signal: abort.signal,
+          onProgress: (cur, total, phase) => {
+            if (!mountedRef.current) return
+            if (phase === 'depth_scan') {
+              setRenderingText(`阶段 1/3：预扫全局深度范围 (${cur}/${total})…`)
+              setRenderProgress(Math.round((cur / Math.max(1, total)) * 20))
+            } else if (phase === 'render') {
+              setRenderingText(`阶段 2/3：逐帧渲染 3D 画面 (${cur}/${total})…`)
+              setRenderProgress(20 + Math.round((cur / Math.max(1, total)) * 55))
+            } else {
+              setRenderingText('阶段 3/3：打包帧序列并调用 FFmpeg 合成 H.264 MP4…')
+              setRenderProgress(80)
+            }
+          },
+        },
+      )
+      if (abort.signal.aborted || !mountedRef.current) return
+
+      setRenderingText('阶段 3/3：正在上传 S3DF 帧包并由后端 FFmpeg 合成 MP4…')
+      setRenderProgress(88)
+
+      const baseBeforeRequest = workingCanvas
+      const out = await canvasApi.uploadStage3DVideoRender(
+        canvasId,
+        node.id,
+        rendered.bundle,
+        {
+          camera_id: activeCamera.id,
+          channel,
+          duration_ms: rendered.durationMs,
+          fps: rendered.fps,
+          rendered_animation_fingerprint: rendered.animationFingerprint,
+          expected_revision: baseBeforeRequest.revision,
+          client_request_id: clientRequestId,
+          target_x: Math.round(node.x + (node.width ?? 310) + 96),
+          target_y: Math.round(node.y),
+        },
+        () => mountedRef.current && !abort.signal.aborted,
+        abort.signal,
+      )
+
+      workingCanvas = out.canvas
+      baseRevisionRef.current = out.canvas.revision
+      baseCanvasRef.current = out.canvas
+      onReconcileCanvas(out.canvas, baseBeforeRequest)
+      setRenderProgress(100)
+      message.success(`已合成 3D 动画 MP4 视频节点（${(rendered.durationMs / 1000).toFixed(1)}s · ${rendered.fps}fps），可直接拖入多轨时间线`)
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        message.info('已取消 3D 动画 MP4 渲染')
+        // 温和核对服务端最新画布，避免断连边界已落盘的节点产生版本漂移
+        void canvasApi
+          .get(canvasId)
+          .then((fresh) => {
+            if (!mountedRef.current) return
+            baseRevisionRef.current = fresh.revision
+            baseCanvasRef.current = fresh
+            onReconcileCanvas(fresh, workingCanvas)
+          })
+          .catch(() => {})
+      } else if (isStaleRevisionError(err)) {
+        const fresh = err.body.canvas
+        onReconcileCanvas(fresh, workingCanvas)
+        baseRevisionRef.current = fresh.revision
+        baseCanvasRef.current = fresh
+        setConflictNotice('画布版本已更新，请重新保存舞台后再导出动画视频。')
+      } else if (err instanceof ApiError && err.status === 409) {
+        setConflictNotice(errorMessage(err))
+      } else {
+        message.error(errorMessage(err))
+      }
+    } finally {
+      renderAbortRef.current = null
+      if (mountedRef.current) {
+        setRenderingText(null)
+        setRenderProgress(null)
+      }
+    }
+  }
+
+  // 打开关键帧采样子弹窗时拉取当前画布视频模型真实能力
+  const openSampleModal = () => {
+    if (!draft.animation || !activeCamera) {
+      message.warning('请先启用并编排关键帧动画后再执行多时刻采样')
+      return
+    }
+    setSampleModalOpen(true)
+    setVideoCapsLoading(true)
+    void canvasApi
+      .stage3dVideoCapabilities(canvasId)
+      .then((caps) => {
+        if (!mountedRef.current) return
+        setVideoCaps(caps)
+        setForceFirstFrameFallback(caps.available && !caps.supports_last_frame)
+      })
+      .catch(() => {
+        if (mountedRef.current) setVideoCaps(null)
+      })
+      .finally(() => {
+        if (mountedRef.current) setVideoCapsLoading(false)
+      })
+  }
+
+  // 轨 2：多时刻关键帧采样 + 能力感知下游精绘图片/首尾帧视频自动建链
+  const runKeyframeSamplingBatch = async () => {
+    if (effectiveReadOnly || renderingText || saving) return
+    if (!draft.animation || !activeCamera) return
+    setSampleModalOpen(false)
+    setIsPlaying(false)
+
+    let workingCanvas = baseCanvasRef.current
+    const sanitized = sanitizeStage3DSettings(draft)
+    if (isDirty || activeConflictNotice) {
+      const saved = await handleSave(Boolean(activeConflictNotice))
+      if (!saved.ok) return
+      if (saved.canvas) workingCanvas = saved.canvas
+    }
+
+    const planPoints = buildKeyframeSamplePlan(sanitized.animation!.duration_ms, sampleCount)
+    const k = planPoints.length
+    const useFirstFrameOnly =
+      forceFirstFrameFallback || Boolean(videoCaps?.available && !videoCaps.supports_last_frame)
+    const extraDownstreamNodes = autoLinkDownstream ? (useFirstFrameOnly ? k + 1 : 2 * k - 1) : 0
+
+    // 同一采样批次签名下复用已创建快照节点（防中断重试重复建节点）
+    const ledgerSig = `${node.id}:${activeCamera.id}:${channel}:${sanitized.animation!.duration_ms}:${sampleCount}`
+    if (sampledNodeLedgerRef.current.signature !== ledgerSig) {
+      sampledNodeLedgerRef.current = { signature: ledgerSig, map: new Map() }
+    }
+    const existingReusableCount = planPoints.filter((pt) => {
+      const existingId = sampledNodeLedgerRef.current.map.get(pt.timeMs)
+      return Boolean(existingId && workingCanvas.nodes.some((n) => n.id === existingId))
+    }).length
+    const neededNewNodes = Math.max(0, k - existingReusableCount) + extraDownstreamNodes
+
+    if (workingCanvas.nodes.length + neededNewNodes > maxNodesPerCanvas) {
+      message.warning(
+        `本次采样与建链预计新增 ${neededNewNodes} 个节点，将超出画布上限（${workingCanvas.nodes.length}/${maxNodesPerCanvas}），请先减少采样帧数或清理画布节点`,
+      )
+      return
+    }
+
+    const abort = new AbortController()
+    renderAbortRef.current = abort
+    const sampledRefs: SampledKeyframeNodeRef[] = []
+
+    try {
+      for (let i = 0; i < planPoints.length; i += 1) {
+        if (abort.signal.aborted || !mountedRef.current) break
+        const pt = planPoints[i]
+        setRenderingText(`正在采样关键帧 ${i + 1}/${k}：${pt.label} (${(pt.timeMs / 1000).toFixed(2)}s)…`)
+        setRenderProgress(Math.round(((i + 0.5) / (k + (autoLinkDownstream ? 1 : 0))) * 100))
+
+        const rendered = await renderStage3DOffscreen(sanitized, activeCamera.id, channel, stagePalette, {
+          signal: abort.signal,
+          timeMs: pt.timeMs,
+        })
+        if (abort.signal.aborted || !mountedRef.current) break
+
+        const baseBeforeRequest = workingCanvas
+        const targetX = Math.round(node.x + (node.width ?? 310) + 96)
+        const targetY = Math.round(node.y + i * 270)
+        const reuseId = sampledNodeLedgerRef.current.map.get(pt.timeMs)
+        const validReuseId =
+          reuseId && workingCanvas.nodes.some((n) => n.id === reuseId) ? reuseId : undefined
+
+        const out = await canvasApi.uploadStage3DRender(
+          canvasId,
+          node.id,
+          rendered.blob,
+          {
+            camera_id: activeCamera.id,
+            channel,
+            output_mode: 'new_node',
+            rendered_scene_fingerprint: rendered.fingerprint,
+            expected_revision: baseBeforeRequest.revision,
+            spatial_summary: rendered.spatialSummary,
+            time_ms: pt.timeMs,
+            frame_label: pt.label,
+            ...(validReuseId ? { target_node_id: validReuseId } : { target_x: targetX, target_y: targetY }),
+          },
+          () => mountedRef.current && !abort.signal.aborted,
+          abort.signal,
+        )
+
+        workingCanvas = out.canvas
+        baseRevisionRef.current = out.canvas.revision
+        baseCanvasRef.current = out.canvas
+        onReconcileCanvas(out.canvas, baseBeforeRequest)
+
+        sampledNodeLedgerRef.current.map.set(pt.timeMs, out.node.id)
+        const createdNode = out.canvas.nodes.find((n) => n.id === out.node.id) ?? out.node
+        sampledRefs.push({
+          nodeId: out.node.id,
+          timeMs: pt.timeMs,
+          label: pt.label,
+          x: createdNode?.x ?? targetX,
+          y: createdNode?.y ?? targetY,
+        })
+      }
+
+      if (abort.signal.aborted || !mountedRef.current) return
+
+      if (autoLinkDownstream && sampledRefs.length === planPoints.length) {
+        setRenderingText('正在按视频模型能力自动串联下游精绘图片与视频节点…')
+        setRenderProgress(92)
+        const linkPlan = buildStage3DKeyframeLinkOps({
+          sourceNode: node,
+          snapshots: sampledRefs,
+          aspectRatio: activeCamera.aspect_ratio,
+          videoCapabilities: videoCaps,
+          createUuid: generateUuid,
+          forceFirstFrameOnly: forceFirstFrameFallback,
+        })
+        if (linkPlan.ops.length > 0) {
+          const baseBeforeOps = workingCanvas
+          const linked = await canvasApi.applyOps(
+            canvasId,
+            baseBeforeOps.revision,
+            linkPlan.ops,
+            () => mountedRef.current && !abort.signal.aborted,
+          )
+          workingCanvas = linked
+          baseRevisionRef.current = linked.revision
+          baseCanvasRef.current = linked
+          onReconcileCanvas(linked, baseBeforeOps)
+        }
+        sampledNodeLedgerRef.current = { signature: '', map: new Map() }
+        if (linkPlan.warning) {
+          message.warning(linkPlan.warning)
+        } else {
+          message.success(
+            `已采样 ${sampledRefs.length} 个关键帧并自动串联下游精绘图片与首尾帧视频节点`,
+          )
+        }
+      } else if (sampledRefs.length > 0) {
+        sampledNodeLedgerRef.current = { signature: '', map: new Map() }
+        message.success(`已采样并派生 ${sampledRefs.length} 张动作关键帧快照到画布`)
+      }
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') {
+        message.info('已取消关键帧采样（已完成的快照将在重试时自动复用）')
+      } else if (isStaleRevisionError(err)) {
+        const fresh = err.body.canvas
+        onReconcileCanvas(fresh, workingCanvas)
+        baseRevisionRef.current = fresh.revision
+        baseCanvasRef.current = fresh
+        setConflictNotice('画布版本已更新，请重新保存舞台后继续采样（已建帧将自动复用）。')
+      } else if (err instanceof ApiError && err.status === 409) {
+        setConflictNotice(errorMessage(err))
+      } else {
+        message.error(errorMessage(err))
+      }
+    } finally {
+      renderAbortRef.current = null
+      if (mountedRef.current) {
+        setRenderingText(null)
+        setRenderProgress(null)
+      }
     }
   }
 
@@ -532,18 +1342,26 @@ export default function CanvasStage3DModal({
     if (renderingText) {
       renderAbortRef.current?.abort()
     }
+    setIsPlaying(false)
+    const finishClose = () => {
+      if (ownedDisplayFullscreenRef.current) {
+        ownedDisplayFullscreenRef.current = false
+        void leaveDisplayFullscreen().catch(() => {})
+      }
+      onClose()
+    }
     if (isDirty && !readOnly) {
       modal.confirm({
         title: '有未保存的 3D 舞台修改',
-        content: '直接关闭将丢弃未保存的摆姿与机位调整，确定关闭吗？',
+        content: '直接关闭将丢弃未保存的摆姿、机位与动画轨道调整，确定关闭吗？',
         okText: '放弃修改并关闭',
         okType: 'danger',
         cancelText: '继续编辑',
-        onOk: onClose,
+        onOk: finishClose,
       })
       return
     }
-    onClose()
+    finishClose()
   }
 
   const propAddMenu: MenuProps['items'] = STAGE3D_PROP_CATALOG.map((item) => ({
@@ -562,7 +1380,14 @@ export default function CanvasStage3DModal({
     key: p.key,
     label: (
       <div>
-        <div style={{ fontWeight: 500 }}>{p.label}</div>
+        <div style={{ fontWeight: 500 }}>
+          {p.label}
+          {p.key.endsWith('_anim') && (
+            <Tag color="processing" style={{ marginInlineStart: 6, fontSize: 10 }}>
+              含动画
+            </Tag>
+          )}
+        </div>
         <Typography.Text type="secondary" style={{ fontSize: 11 }}>{p.description}</Typography.Text>
       </div>
     ),
@@ -574,13 +1399,36 @@ export default function CanvasStage3DModal({
       key: 'single',
       label: `派生当前机位（${activeCamera?.name ?? '主位'}）`,
       disabled: !activeCamera,
-      onClick: () => activeCamera && void runOffscreenRenderBatch([activeCamera], 'new_node'),
+      onClick: () =>
+        activeCamera &&
+        void runOffscreenRenderBatch([activeCamera], 'new_node', {
+          timeMs: draft.animation ? Math.round(playheadRef.current) : null,
+          frameLabel: draft.animation ? `${(playheadRef.current / 1000).toFixed(1)}s帧` : null,
+        }),
     },
     {
       key: 'batch',
       label: `批量派生全部机位（${draft.cameras.length} 个）`,
       disabled: draft.cameras.length === 0,
-      onClick: () => void runOffscreenRenderBatch(draft.cameras, 'new_node'),
+      onClick: () =>
+        void runOffscreenRenderBatch(draft.cameras, 'new_node', {
+          timeMs: draft.animation ? Math.round(playheadRef.current) : null,
+        }),
+    },
+    { type: 'divider' },
+    {
+      key: 'sample-keyframes',
+      icon: <PictureOutlined />,
+      label: '采样 2~4 动作关键帧（可自动串联精绘+视频）',
+      disabled: !draft.animation || !activeCamera,
+      onClick: openSampleModal,
+    },
+    {
+      key: 'render-video',
+      icon: <VideoCameraOutlined />,
+      label: '渲染 3D 动画预演视频 (MP4)',
+      disabled: !draft.animation || !activeCamera,
+      onClick: () => setVideoExportModalOpen(true),
     },
   ]
 
@@ -593,42 +1441,91 @@ export default function CanvasStage3DModal({
   )
 
   const activeInspectorCamera = selectedCamera ?? (!selectedActor && !selectedProp ? activeCamera : null)
+  const samplePreviewPoints = useMemo(
+    () => buildKeyframeSamplePlan(draft.animation?.duration_ms ?? 3600, sampleCount),
+    [draft.animation?.duration_ms, sampleCount],
+  )
 
   return (
     <Modal
       open
-      centered
-      width="min(1320px, 96vw)"
-      className="drama-stage3d-modal"
+      centered={!isAnyFullscreen}
+      width={isAnyFullscreen ? '100vw' : 'min(1380px, 97vw)'}
+      className={`drama-stage3d-modal${isAnyFullscreen ? ' is-fullscreen' : ''}`}
+      styles={isAnyFullscreen ? { wrapper: { padding: 0, overflow: 'hidden' } } : undefined}
       footer={null}
+      closable={false}
       destroyOnClose
+      keyboard={!isAnyFullscreen}
       maskClosable={false}
       onCancel={handleRequestClose}
       title={
-        <Space size={8} wrap>
-          <span>3D 空间导演台</span>
-          <Tag
-            style={{
-              background: stagePalette.badgeBg,
-              color: stagePalette.badgeText,
-              borderColor: stagePalette.badgeBorder,
-              marginInlineEnd: 0,
-            }}
-          >
-            3D-BOX · 程序化骨骼
-          </Tag>
-          {readOnly && <Tag color="default">只读预览</Tag>}
-          {isDirty && !readOnly && <Tag color="warning">未保存修改</Tag>}
-        </Space>
+        <div className="drama-stage3d-modal-title-row">
+          <Space size={8} wrap>
+            <span>3D 空间导演台</span>
+            <Tag
+              style={{
+                background: stagePalette.badgeBg,
+                color: stagePalette.badgeText,
+                borderColor: stagePalette.badgeBorder,
+                marginInlineEnd: 0,
+              }}
+            >
+              3D-BOX · 关键帧骨骼 · AI 搭景
+            </Tag>
+            {effectiveScene.animation && (
+              <Tag color="processing" style={{ marginInlineEnd: 0 }}>
+                {(effectiveScene.animation.duration_ms / 1000).toFixed(1)}s · {effectiveScene.animation.fps}fps
+              </Tag>
+            )}
+            {readOnly && <Tag color="default">只读预览</Tag>}
+            {previewProposal && <Tag color="purple">AI 提案预览中</Tag>}
+            {isDirty && !readOnly && !previewProposal && <Tag color="warning">未保存修改</Tag>}
+          </Space>
+          <div className="drama-stage3d-modal-title-actions">
+            <Tooltip title={viewportFullscreen && !displayFullscreen ? '退出浏览器内全屏 (Esc)' : '当前浏览器内全屏'}>
+              <Button
+                size="small"
+                type={viewportFullscreen && !displayFullscreen ? 'primary' : 'text'}
+                ghost={viewportFullscreen && !displayFullscreen}
+                className="drama-stage3d-title-icon-btn"
+                icon={viewportFullscreen && !displayFullscreen ? <CompressOutlined /> : <ExpandOutlined />}
+                aria-label={viewportFullscreen && !displayFullscreen ? '退出浏览器内全屏' : '当前浏览器内全屏'}
+                onClick={handleToggleViewportFullscreen}
+              />
+            </Tooltip>
+            <Tooltip title={displayFullscreen ? '退出显示器全屏 (Esc)' : '显示器全屏'}>
+              <Button
+                size="small"
+                type={displayFullscreen ? 'primary' : 'text'}
+                ghost={displayFullscreen}
+                className="drama-stage3d-title-icon-btn"
+                icon={displayFullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                aria-label={displayFullscreen ? '退出显示器全屏' : '显示器全屏'}
+                onClick={() => void handleToggleDisplayFullscreen()}
+              />
+            </Tooltip>
+            <Tooltip title="关闭 3D 空间导演台">
+              <Button
+                size="small"
+                type="text"
+                className="drama-stage3d-title-icon-btn"
+                icon={<CloseOutlined />}
+                aria-label="关闭 3D 空间导演台"
+                onClick={handleRequestClose}
+              />
+            </Tooltip>
+          </div>
+        </div>
       }
     >
       <div className="drama-stage3d-shell">
         {/* 顶部工具栏 */}
         <div className="drama-stage3d-toolbar">
           <div className="drama-stage3d-toolbar-group">
-            {!readOnly && (
+            {!effectiveReadOnly && (
               <Dropdown menu={{ items: scenePresetMenu }} trigger={['click']}>
-                <Button size="small">
+                <Button size="small" disabled={isPlaying}>
                   舞台预设 <DownOutlined />
                 </Button>
               </Dropdown>
@@ -642,10 +1539,11 @@ export default function CanvasStage3DModal({
               ]}
               onChange={(v) => setViewMode(v as Stage3DViewMode)}
             />
-            {!readOnly && viewMode === 'free' && (
+            {!effectiveReadOnly && viewMode === 'free' && (
               <>
                 <Segmented
                   size="small"
+                  disabled={isPlaying}
                   value={gizmoMode}
                   options={[
                     { label: '移动 W', value: 'translate' },
@@ -684,13 +1582,13 @@ export default function CanvasStage3DModal({
                 <Typography.Text type="secondary" style={{ fontSize: 12 }}>空间词</Typography.Text>
                 <Switch
                   size="small"
-                  disabled={readOnly}
-                  checked={draft.inject_spatial_prompt}
+                  disabled={effectiveReadOnly}
+                  checked={effectiveScene.inject_spatial_prompt}
                   onChange={(checked) => updateDraft((p) => ({ ...p, inject_spatial_prompt: checked }))}
                 />
               </Space>
             </Tooltip>
-            {!readOnly && (
+            {!effectiveReadOnly && (
               <>
                 <Button
                   size="small"
@@ -706,13 +1604,30 @@ export default function CanvasStage3DModal({
                   type="primary"
                   icon={<ThunderboltOutlined />}
                   disabled={Boolean(renderingText) || saving || !activeCamera}
-                  onClick={() => activeCamera && void runOffscreenRenderBatch([activeCamera], 'current_node')}
+                  onClick={() =>
+                    activeCamera &&
+                    void runOffscreenRenderBatch([activeCamera], 'current_node', {
+                      timeMs: draft.animation ? Math.round(playheadRef.current) : null,
+                    })
+                  }
                 >
                   渲染到本节点
                 </Button>
+                {draft.animation && (
+                  <Tooltip title="逐帧离屏渲染并通过后端 FFmpeg 合成 3D 预演 MP4 视频节点">
+                    <Button
+                      size="small"
+                      icon={<VideoCameraOutlined />}
+                      disabled={Boolean(renderingText) || saving || !activeCamera}
+                      onClick={() => setVideoExportModalOpen(true)}
+                    >
+                      导出 MP4
+                    </Button>
+                  </Tooltip>
+                )}
                 <Dropdown menu={{ items: deriveMenu }} trigger={['click']} disabled={Boolean(renderingText) || saving}>
                   <Button size="small">
-                    派生图片节点 <DownOutlined />
+                    派生/采样 <DownOutlined />
                   </Button>
                 </Dropdown>
               </>
@@ -720,7 +1635,21 @@ export default function CanvasStage3DModal({
           </div>
         </div>
 
-        {activeConflictNotice && (
+        {previewProposal && (
+          <Alert
+            type="info"
+            showIcon
+            banner
+            message="正在只读预览 AI 生成的 3D 场景提案（可自由旋转视口与播放动画预览，不会覆盖当前草稿或触发保存）。"
+            action={
+              <Button size="small" onClick={() => setPreviewProposal(null)}>
+                退出预览
+              </Button>
+            }
+          />
+        )}
+
+        {activeConflictNotice && !previewProposal && (
           <Alert
             type="warning"
             showIcon
@@ -746,14 +1675,14 @@ export default function CanvasStage3DModal({
             <div>
               <div className="drama-stage3d-section-head">
                 <span>
-                  <UserOutlined /> 角色人偶 ({draft.actors.length}/{STAGE3D_MAX_ACTORS})
+                  <UserOutlined /> 角色人偶 ({effectiveScene.actors.length}/{STAGE3D_MAX_ACTORS})
                 </span>
-                {!readOnly && (
+                {!effectiveReadOnly && (
                   <Button
                     size="small"
                     type="text"
                     icon={<PlusOutlined />}
-                    disabled={draft.actors.length >= STAGE3D_MAX_ACTORS}
+                    disabled={draft.actors.length >= STAGE3D_MAX_ACTORS || isPlaying}
                     onClick={handleAddActor}
                   >
                     添加
@@ -761,7 +1690,7 @@ export default function CanvasStage3DModal({
                 )}
               </div>
               <div className="drama-stage3d-list">
-                {draft.actors.map((actor) => {
+                {effectiveScene.actors.map((actor) => {
                   const selected = selection?.kind === 'actor' && selection.id === actor.id
                   return (
                     <div
@@ -782,7 +1711,7 @@ export default function CanvasStage3DModal({
                     </div>
                   )
                 })}
-                {draft.actors.length === 0 && (
+                {effectiveScene.actors.length === 0 && (
                   <Typography.Text type="secondary" style={{ fontSize: 11 }}>暂无角色，点击右上角添加</Typography.Text>
                 )}
               </div>
@@ -790,15 +1719,19 @@ export default function CanvasStage3DModal({
 
             <div>
               <div className="drama-stage3d-section-head">
-                <span>3D-BOX 道具 ({draft.props.length}/{STAGE3D_MAX_PROPS})</span>
-                {!readOnly && (
-                  <Dropdown menu={{ items: propAddMenu }} trigger={['click']} disabled={draft.props.length >= STAGE3D_MAX_PROPS}>
+                <span>3D-BOX 道具 ({effectiveScene.props.length}/{STAGE3D_MAX_PROPS})</span>
+                {!effectiveReadOnly && (
+                  <Dropdown
+                    menu={{ items: propAddMenu }}
+                    trigger={['click']}
+                    disabled={draft.props.length >= STAGE3D_MAX_PROPS || isPlaying}
+                  >
                     <Button size="small" type="text" icon={<PlusOutlined />}>添加</Button>
                   </Dropdown>
                 )}
               </div>
               <div className="drama-stage3d-list">
-                {draft.props.map((prop) => {
+                {effectiveScene.props.map((prop) => {
                   const selected = selection?.kind === 'prop' && selection.id === prop.id
                   return (
                     <div
@@ -815,7 +1748,7 @@ export default function CanvasStage3DModal({
                     </div>
                   )
                 })}
-                {draft.props.length === 0 && (
+                {effectiveScene.props.length === 0 && (
                   <Typography.Text type="secondary" style={{ fontSize: 11 }}>暂无建筑道具</Typography.Text>
                 )}
               </div>
@@ -824,25 +1757,33 @@ export default function CanvasStage3DModal({
             <div>
               <div className="drama-stage3d-section-head">
                 <span>
-                  <CameraOutlined /> 虚拟机位 ({draft.cameras.length}/{STAGE3D_MAX_CAMERAS})
+                  <CameraOutlined /> 虚拟机位 ({effectiveScene.cameras.length}/{STAGE3D_MAX_CAMERAS})
                 </span>
-                {!readOnly && (
-                  <Dropdown menu={{ items: camAddMenu }} trigger={['click']} disabled={draft.cameras.length >= STAGE3D_MAX_CAMERAS}>
+                {!effectiveReadOnly && (
+                  <Dropdown
+                    menu={{ items: camAddMenu }}
+                    trigger={['click']}
+                    disabled={draft.cameras.length >= STAGE3D_MAX_CAMERAS || isPlaying}
+                  >
                     <Button size="small" type="text" icon={<PlusOutlined />}>添加</Button>
                   </Dropdown>
                 )}
               </div>
               <div className="drama-stage3d-list">
-                {draft.cameras.map((cam) => {
-                  const isActive = cam.id === draft.active_camera_id
+                {effectiveScene.cameras.map((cam) => {
+                  const isActive = cam.id === effectiveScene.active_camera_id
                   const selected = selection?.kind === 'camera' && selection.id === cam.id
                   return (
                     <div
                       key={cam.id}
                       className={`drama-stage3d-list-item${selected || isActive ? ' is-selected' : ''}`}
                       onClick={() => {
-                        if (!readOnly) {
+                        if (!effectiveReadOnly) {
                           updateDraft((p) => ({ ...p, active_camera_id: cam.id }))
+                        } else if (previewProposal) {
+                          setPreviewProposal((prev) =>
+                            prev ? { ...prev, draft: { ...prev.draft, active_camera_id: cam.id } } : prev,
+                          )
                         } else {
                           setDraft((p) => ({ ...p, active_camera_id: cam.id }))
                         }
@@ -863,7 +1804,9 @@ export default function CanvasStage3DModal({
                             icon={<EyeOutlined />}
                             onClick={(e) => {
                               e.stopPropagation()
-                              setDraft((p) => ({ ...p, active_camera_id: cam.id }))
+                              if (!effectiveReadOnly) {
+                                updateDraft((p) => ({ ...p, active_camera_id: cam.id }))
+                              }
                               setSelection({ kind: 'camera', id: cam.id })
                               setViewMode('camera')
                             }}
@@ -877,43 +1820,202 @@ export default function CanvasStage3DModal({
             </div>
           </div>
 
-          {/* 中央实时 WebGL 3D 视口 */}
+          {/* 中央区域：3D WebGL 视口 + 悬浮 AI 搭景面板 + 底部关键帧时间轴 */}
           <div className="drama-stage3d-center">
-            <Stage3DViewport
-              settings={draft}
+            <div className="drama-stage3d-viewport-stage">
+              <Stage3DViewport
+                settings={effectiveScene}
+                selection={selection}
+                viewMode={viewMode}
+                gizmoMode={gizmoMode}
+                readOnly={effectiveReadOnly}
+                palette={stagePalette}
+                isPlaying={isPlaying}
+                loopPlayback={loopPlayback}
+                playheadMs={playheadMs}
+                playheadRef={playheadRef}
+                onPlayheadUiSync={setPlayheadMs}
+                onPlaybackEnded={() => setIsPlaying(false)}
+                onSelect={setSelection}
+                onCommitTransform={(target, patch) => {
+                  if (target.kind === 'actor') {
+                    updateActorPose(target.id, (a) => ({
+                      ...a,
+                      ...(patch.position ? { position: patch.position } : {}),
+                      ...(patch.rotationY !== undefined ? { rotation_y: patch.rotationY } : {}),
+                    }))
+                  } else if (target.kind === 'prop') {
+                    updateProp(target.id, (p) => ({
+                      ...p,
+                      ...(patch.position ? { position: patch.position } : {}),
+                      ...(patch.rotation ? { rotation: patch.rotation } : {}),
+                      ...(patch.scale ? { scale: patch.scale } : {}),
+                    }))
+                  } else if (target.kind === 'camera' && patch.position) {
+                    updateCameraPose(target.id, (c) => ({ ...c, position: patch.position! }))
+                  }
+                }}
+                onCommitCameraOrbit={(camId, position, target) => {
+                  updateCameraPose(camId, (c) => ({ ...c, position, target }))
+                }}
+              />
+              <div className="drama-stage3d-viewport-hint">
+                {viewMode === 'camera'
+                  ? '机位取景：拖拽旋转/右键平移/滚轮微调 · Space 播停 · C 自由视角'
+                  : '自由视角：左键拾取 · W/E/R 变换 · G 吸附 · K 打帧 · Space 播停 · C 机位视图'}
+              </div>
+
+              {/* LibTV 风格内嵌悬浮 AI 对话搭景面板（位于视口正下方、时间轴正上方） */}
+              <Stage3DAgentDock
+                projectId={projectId}
+                seriesId={seriesId}
+                canvasId={canvasId}
+                nodeId={node.id}
+                palette={stagePalette}
+                readOnly={readOnly}
+                canUseAI={canUseAI}
+                draftEpoch={draftEpoch}
+                isDirty={isDirty}
+                savedBaseline={savedBaseline}
+                previewingChangeId={previewProposal?.changeId ?? null}
+                onFlushBeforeAgentSend={async () => {
+                  const res = await handleSave(false)
+                  return res.ok
+                }}
+                onStage3DAppliedFromAgent={handleStage3DAppliedFromAgent}
+                onUndoAgentStage3D={handleUndoAgentStage3D}
+                onTogglePreviewProposal={(changeId, previewDraft) => {
+                  setIsPlaying(false)
+                  if (changeId !== null && previewDraft) {
+                    playheadRef.current = 0
+                    setPlayheadMs(0)
+                    setPreviewProposal({ changeId, draft: previewDraft })
+                    if (previewDraft.animation) setTimelineCollapsed(false)
+                  } else {
+                    setPreviewProposal(null)
+                  }
+                }}
+              />
+            </div>
+
+            {/* 底部可折叠关键帧动作时间轴 */}
+            <Stage3DTimeline
+              settings={effectiveScene}
               selection={selection}
-              viewMode={viewMode}
-              gizmoMode={gizmoMode}
-              readOnly={readOnly}
               palette={stagePalette}
-              onSelect={setSelection}
-              onCommitTransform={(target, patch) => {
-                if (target.kind === 'actor') {
-                  updateActor(target.id, (a) => ({
-                    ...a,
-                    ...(patch.position ? { position: patch.position } : {}),
-                    ...(patch.rotationY !== undefined ? { rotation_y: patch.rotationY } : {}),
-                  }))
-                } else if (target.kind === 'prop') {
-                  updateProp(target.id, (p) => ({
-                    ...p,
-                    ...(patch.position ? { position: patch.position } : {}),
-                    ...(patch.rotation ? { rotation: patch.rotation } : {}),
-                    ...(patch.scale ? { scale: patch.scale } : {}),
-                  }))
-                } else if (target.kind === 'camera' && patch.position) {
-                  updateCamera(target.id, (c) => ({ ...c, position: patch.position! }))
+              readOnly={effectiveReadOnly}
+              collapsed={timelineCollapsed}
+              onToggleCollapse={() => setTimelineCollapsed((v) => !v)}
+              isPlaying={isPlaying}
+              loopPlayback={loopPlayback}
+              autoKey={autoKey}
+              playheadMs={playheadMs}
+              selectedKeyframe={selectedKeyframe}
+              defaultEasing={defaultEasing}
+              onTogglePlay={handleTogglePlay}
+              onStopToStart={() => handleScrub(0)}
+              onToggleLoop={() => setLoopPlayback((v) => !v)}
+              onToggleAutoKey={setAutoKey}
+              onScrub={handleScrub}
+              onSelectTarget={setSelection}
+              onSelectKeyframe={setSelectedKeyframe}
+              onChangeEasing={(easing) => {
+                setDefaultEasing(easing)
+                if (!effectiveReadOnly && selectedKeyframe && draft.animation) {
+                  updateDraft((prev) => {
+                    if (!prev.animation) return prev
+                    if (selectedKeyframe.kind === 'actor') {
+                      return {
+                        ...prev,
+                        animation: {
+                          ...prev.animation,
+                          actor_tracks: prev.animation.actor_tracks.map((tr) =>
+                            tr.actor_id === selectedKeyframe.targetId
+                              ? {
+                                  ...tr,
+                                  keyframes: tr.keyframes.map((k) =>
+                                    k.time_ms === selectedKeyframe.timeMs ? { ...k, easing } : k,
+                                  ),
+                                }
+                              : tr,
+                          ),
+                        },
+                      }
+                    }
+                    return {
+                      ...prev,
+                      animation: {
+                        ...prev.animation,
+                        camera_tracks: prev.animation.camera_tracks.map((tr) =>
+                          tr.camera_id === selectedKeyframe.targetId
+                            ? {
+                                ...tr,
+                                keyframes: tr.keyframes.map((k) =>
+                                  k.time_ms === selectedKeyframe.timeMs ? { ...k, easing } : k,
+                                ),
+                              }
+                            : tr,
+                        ),
+                      },
+                    }
+                  })
                 }
               }}
-              onCommitCameraOrbit={(camId, position, target) => {
-                updateCamera(camId, (c) => ({ ...c, position, target }))
+              onEnableAnimation={() => {
+                updateDraft((prev) => ensureStage3DAnimation(prev, 3600, 24))
+                setTimelineCollapsed(false)
+              }}
+              onClearAnimation={() => {
+                setIsPlaying(false)
+                playheadRef.current = 0
+                setPlayheadMs(0)
+                setSelectedKeyframe(null)
+                updateDraft((prev) => {
+                  const next = { ...prev }
+                  delete next.animation
+                  return next
+                })
+              }}
+              onChangeDurationFps={(durMs, fps) => {
+                updateDraft((prev) => setAnimationDurationAndFps(prev, durMs, fps))
+                if (playheadRef.current > durMs) {
+                  playheadRef.current = durMs
+                  setPlayheadMs(durMs)
+                }
+              }}
+              onUpsertKeyframe={handleUpsertCurrentKeyframe}
+              onDeleteKeyframe={(kf) => {
+                updateDraft((prev) =>
+                  kf.kind === 'actor'
+                    ? removeActorKeyframe(prev, kf.targetId, kf.timeMs)
+                    : removeCameraKeyframe(prev, kf.targetId, kf.timeMs),
+                )
+                setSelectedKeyframe(null)
+              }}
+              onRetimeKeyframe={(kind, targetId, oldMs, newMs) => {
+                updateDraft((prev) => retimeKeyframe(prev, kind, targetId, oldMs, newMs))
+              }}
+              onInsertActionClip={(actorId: string, clipKey: Stage3DActionClipKey) => {
+                const clipMeta = STAGE3D_ACTION_CLIPS.find((c) => c.key === clipKey) ?? STAGE3D_ACTION_CLIPS[0]
+                updateDraft((prev) =>
+                  insertActionClipIntoTrack(
+                    prev,
+                    actorId,
+                    clipKey,
+                    Math.round(playheadMs),
+                    clipMeta.defaultDurationMs,
+                    clipMeta.defaultMoveForward,
+                  ),
+                )
+                setTimelineCollapsed(false)
+                message.success(`已插入「${clipMeta.label}」动作关键帧片段`)
+              }}
+              onApplyCameraMotion={(cameraId: string, motionKey: Stage3DCameraMotionKey) => {
+                updateDraft((prev) => applyCameraMotionToTrack(prev, cameraId, motionKey, 1))
+                setTimelineCollapsed(false)
+                message.success('已为当前机位套用运镜曲线')
               }}
             />
-            <div className="drama-stage3d-viewport-hint">
-              {viewMode === 'camera'
-                ? '机位取景模式：拖拽旋转/右键平移/滚轮推进直接微调当前机位 · 按 C 返回自由视角'
-                : '自由视角：左键拾取 · 拖拽旋转 · 右键平移 · W/E/R 变换 · G 吸附 · C 机位取景'}
-            </div>
           </div>
 
           {/* 右栏：属性与骨骼摆姿检查器 */}
@@ -921,10 +2023,17 @@ export default function CanvasStage3DModal({
             {selectedActor && (
               <>
                 <div className="drama-stage3d-section-head">
-                  <span>角色人偶属性</span>
-                  {!readOnly && (
-                    <Popconfirm title="删除该角色人偶？" onConfirm={handleDeleteSelection}>
-                      <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                  <span>
+                    角色人偶属性
+                    {effectiveScene.animation && (
+                      <Typography.Text type="secondary" style={{ fontSize: 11, marginInlineStart: 6 }}>
+                        @ {(playheadMs / 1000).toFixed(2)}s
+                      </Typography.Text>
+                    )}
+                  </span>
+                  {!effectiveReadOnly && (
+                    <Popconfirm title="删除该角色人偶及其动画轨？" onConfirm={handleDeleteSelection}>
+                      <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={isPlaying} />
                     </Popconfirm>
                   )}
                 </div>
@@ -933,16 +2042,16 @@ export default function CanvasStage3DModal({
                   <span className="drama-stage3d-field-label">人偶名称</span>
                   <Input
                     size="small"
-                    disabled={readOnly}
+                    disabled={effectiveReadOnly}
                     maxLength={40}
                     value={selectedActor.name}
                     onChange={(e) => {
                       const val = e.target.value
-                      updateActor(selectedActor.id, (a) => ({ ...a, name: val }))
+                      updateActorBase(selectedActor.id, (a) => ({ ...a, name: val }))
                     }}
                     onBlur={() => {
                       if (!selectedActor.name.trim()) {
-                        updateActor(selectedActor.id, (a) => ({ ...a, name: '未命名角色' }))
+                        updateActorBase(selectedActor.id, (a) => ({ ...a, name: '未命名角色' }))
                       }
                     }}
                   />
@@ -953,13 +2062,13 @@ export default function CanvasStage3DModal({
                   <Select
                     size="small"
                     style={{ width: '100%' }}
-                    disabled={readOnly}
+                    disabled={effectiveReadOnly}
                     value={selectedActor.character_id ?? 0}
                     options={characterOptions}
                     onChange={(val) => {
                       const charId = val > 0 ? val : null
                       const matched = sources?.characters?.find((c) => c.id === charId)
-                      updateActor(selectedActor.id, (a) => ({
+                      updateActorBase(selectedActor.id, (a) => ({
                         ...a,
                         character_id: charId,
                         name: matched && (a.name.startsWith('角色') || a.name === '未命名角色') ? matched.name : a.name,
@@ -975,11 +2084,11 @@ export default function CanvasStage3DModal({
                       <Tooltip key={c.key} title={c.label}>
                         <button
                           type="button"
-                          disabled={readOnly}
+                          disabled={effectiveReadOnly}
                           aria-label={c.label}
                           className={`drama-stage3d-swatch${selectedActor.color === c.key ? ' is-active' : ''}`}
                           style={{ background: stagePalette.actorColors[c.key] }}
-                          onClick={() => updateActor(selectedActor.id, (a) => ({ ...a, color: c.key }))}
+                          onClick={() => updateActorBase(selectedActor.id, (a) => ({ ...a, color: c.key }))}
                         />
                       </Tooltip>
                     ))}
@@ -997,9 +2106,9 @@ export default function CanvasStage3DModal({
                     min={0.6}
                     max={1.4}
                     step={0.02}
-                    disabled={readOnly}
+                    disabled={effectiveReadOnly}
                     value={selectedActor.height_scale}
-                    onChange={(v) => updateActor(selectedActor.id, (a) => ({ ...a, height_scale: v }))}
+                    onChange={(v) => updateActorBase(selectedActor.id, (a) => ({ ...a, height_scale: v }))}
                   />
                 </div>
 
@@ -1010,7 +2119,7 @@ export default function CanvasStage3DModal({
                       <InputNumber
                         key={axis}
                         size="small"
-                        disabled={readOnly}
+                        disabled={effectiveReadOnly || isPlaying}
                         step={0.25}
                         min={idx === 1 ? -5 : -50}
                         max={idx === 1 ? 20 : 50}
@@ -1018,7 +2127,7 @@ export default function CanvasStage3DModal({
                         value={selectedActor.position[idx]}
                         onChange={(val) => {
                           if (typeof val !== 'number') return
-                          updateActor(selectedActor.id, (a) => {
+                          updateActorPose(selectedActor.id, (a) => {
                             const next: Vec3 = [...a.position]
                             next[idx] = val
                             return { ...a, position: next }
@@ -1036,9 +2145,9 @@ export default function CanvasStage3DModal({
                       min={-180}
                       max={180}
                       step={5}
-                      disabled={readOnly}
+                      disabled={effectiveReadOnly || isPlaying}
                       value={selectedActor.rotation_y}
-                      onChange={(v) => updateActor(selectedActor.id, (a) => ({ ...a, rotation_y: v }))}
+                      onChange={(v) => updateActorPose(selectedActor.id, (a) => ({ ...a, rotation_y: v }))}
                     />
                   </div>
                 </div>
@@ -1049,10 +2158,10 @@ export default function CanvasStage3DModal({
                     <Select
                       size="small"
                       style={{ width: '100%' }}
-                      disabled={readOnly}
+                      disabled={effectiveReadOnly}
                       value={selectedActor.left_hand_prop}
                       options={STAGE3D_HAND_PROP_OPTIONS.map((o) => ({ value: o.key, label: o.label }))}
-                      onChange={(v) => updateActor(selectedActor.id, (a) => ({ ...a, left_hand_prop: v }))}
+                      onChange={(v) => updateActorBase(selectedActor.id, (a) => ({ ...a, left_hand_prop: v }))}
                     />
                   </div>
                   <div>
@@ -1060,10 +2169,10 @@ export default function CanvasStage3DModal({
                     <Select
                       size="small"
                       style={{ width: '100%' }}
-                      disabled={readOnly}
+                      disabled={effectiveReadOnly}
                       value={selectedActor.right_hand_prop}
                       options={STAGE3D_HAND_PROP_OPTIONS.map((o) => ({ value: o.key, label: o.label }))}
-                      onChange={(v) => updateActor(selectedActor.id, (a) => ({ ...a, right_hand_prop: v }))}
+                      onChange={(v) => updateActorBase(selectedActor.id, (a) => ({ ...a, right_hand_prop: v }))}
                     />
                   </div>
                 </div>
@@ -1071,22 +2180,26 @@ export default function CanvasStage3DModal({
                 <div>
                   <div className="drama-stage3d-section-head" style={{ marginBottom: 6 }}>
                     <span>电影动作预设</span>
-                    {!readOnly && (
+                    {!effectiveReadOnly && (
                       <Space size={2}>
                         <Tooltip title="左右镜像当前姿态（同步互换左右手持物）">
                           <Button
                             size="small"
                             type="text"
+                            disabled={isPlaying}
                             icon={<SwapOutlined />}
-                            onClick={() =>
-                              updateActor(selectedActor.id, (a) => ({
+                            onClick={() => {
+                              updateActorBase(selectedActor.id, (a) => ({
                                 ...a,
-                                pose_preset: 'custom',
-                                joints: mirrorPoseJoints(a.joints),
                                 left_hand_prop: a.right_hand_prop,
                                 right_hand_prop: a.left_hand_prop,
                               }))
-                            }
+                              updateActorPose(selectedActor.id, (a) => ({
+                                ...a,
+                                pose_preset: 'custom',
+                                joints: mirrorPoseJoints(a.joints),
+                              }))
+                            }}
                           >
                             镜像
                           </Button>
@@ -1095,9 +2208,10 @@ export default function CanvasStage3DModal({
                           <Button
                             size="small"
                             type="text"
+                            disabled={isPlaying}
                             icon={<ReloadOutlined />}
                             onClick={() =>
-                              updateActor(selectedActor.id, (a) => ({
+                              updateActorPose(selectedActor.id, (a) => ({
                                 ...a,
                                 pose_preset: 'idle',
                                 joints: getPosePresetJoints('idle'),
@@ -1113,10 +2227,10 @@ export default function CanvasStage3DModal({
                       <Button
                         key={preset.key}
                         size="small"
-                        disabled={readOnly}
+                        disabled={effectiveReadOnly || isPlaying}
                         type={selectedActor.pose_preset === preset.key ? 'primary' : 'default'}
                         onClick={() =>
-                          updateActor(selectedActor.id, (a) => ({
+                          updateActorPose(selectedActor.id, (a) => ({
                             ...a,
                             pose_preset: preset.key,
                             joints: { ...preset.joints },
@@ -1152,10 +2266,10 @@ export default function CanvasStage3DModal({
                           min={c.min}
                           max={c.max}
                           step={1}
-                          disabled={readOnly}
+                          disabled={effectiveReadOnly || isPlaying}
                           value={selectedActor.joints[c.key]}
                           onChange={(val) =>
-                            updateActor(selectedActor.id, (a) => ({
+                            updateActorPose(selectedActor.id, (a) => ({
                               ...a,
                               pose_preset: 'custom',
                               joints: { ...a.joints, [c.key as Stage3DJointKey]: val },
@@ -1173,14 +2287,14 @@ export default function CanvasStage3DModal({
               <>
                 <div className="drama-stage3d-section-head">
                   <span>3D-BOX 道具属性</span>
-                  {!readOnly && (
+                  {!effectiveReadOnly && (
                     <Space size={2}>
                       <Tooltip title="复制道具">
                         <Button
                           size="small"
                           type="text"
                           icon={<CopyOutlined />}
-                          disabled={draft.props.length >= STAGE3D_MAX_PROPS}
+                          disabled={draft.props.length >= STAGE3D_MAX_PROPS || isPlaying}
                           onClick={() => {
                             const id = makeUniqueId(`prop-${selectedProp.kind}`, draft.props.map((p) => p.id))
                             const copy: Stage3DProp = {
@@ -1197,7 +2311,7 @@ export default function CanvasStage3DModal({
                         />
                       </Tooltip>
                       <Popconfirm title="删除该道具？" onConfirm={handleDeleteSelection}>
-                        <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                        <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={isPlaying} />
                       </Popconfirm>
                     </Space>
                   )}
@@ -1207,7 +2321,7 @@ export default function CanvasStage3DModal({
                   <span className="drama-stage3d-field-label">名称</span>
                   <Input
                     size="small"
-                    disabled={readOnly}
+                    disabled={effectiveReadOnly}
                     maxLength={40}
                     value={selectedProp.name}
                     onChange={(e) => updateProp(selectedProp.id, (p) => ({ ...p, name: e.target.value }))}
@@ -1219,7 +2333,7 @@ export default function CanvasStage3DModal({
                   <Select
                     size="small"
                     style={{ width: '100%' }}
-                    disabled={readOnly}
+                    disabled={effectiveReadOnly}
                     value={selectedProp.kind}
                     options={STAGE3D_PROP_CATALOG.map((c) => ({ value: c.kind, label: c.label }))}
                     onChange={(kind) => updateProp(selectedProp.id, (p) => ({ ...p, kind }))}
@@ -1240,7 +2354,7 @@ export default function CanvasStage3DModal({
                         <InputNumber
                           key={axis}
                           size="small"
-                          disabled={readOnly}
+                          disabled={effectiveReadOnly || isPlaying}
                           min={row.min}
                           max={row.max}
                           step={row.step}
@@ -1265,10 +2379,17 @@ export default function CanvasStage3DModal({
             {activeInspectorCamera && (
               <>
                 <div className="drama-stage3d-section-head">
-                  <span>虚拟机位参数</span>
-                  {!readOnly && draft.cameras.length > 1 && (
-                    <Popconfirm title="删除该虚拟机位？" onConfirm={handleDeleteSelection}>
-                      <Button size="small" type="text" danger icon={<DeleteOutlined />} />
+                  <span>
+                    虚拟机位参数
+                    {effectiveScene.animation && (
+                      <Typography.Text type="secondary" style={{ fontSize: 11, marginInlineStart: 6 }}>
+                        @ {(playheadMs / 1000).toFixed(2)}s
+                      </Typography.Text>
+                    )}
+                  </span>
+                  {!effectiveReadOnly && draft.cameras.length > 1 && (
+                    <Popconfirm title="删除该虚拟机位及其运镜轨？" onConfirm={handleDeleteSelection}>
+                      <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={isPlaying} />
                     </Popconfirm>
                   )}
                 </div>
@@ -1277,10 +2398,12 @@ export default function CanvasStage3DModal({
                   <span className="drama-stage3d-field-label">机位名称</span>
                   <Input
                     size="small"
-                    disabled={readOnly}
+                    disabled={effectiveReadOnly}
                     maxLength={40}
                     value={activeInspectorCamera.name}
-                    onChange={(e) => updateCamera(activeInspectorCamera.id, (c) => ({ ...c, name: e.target.value }))}
+                    onChange={(e) =>
+                      updateCameraBase(activeInspectorCamera.id, (c) => ({ ...c, name: e.target.value }))
+                    }
                   />
                 </div>
 
@@ -1289,7 +2412,7 @@ export default function CanvasStage3DModal({
                   <Segmented
                     size="small"
                     block
-                    disabled={readOnly}
+                    disabled={effectiveReadOnly}
                     value={activeInspectorCamera.aspect_ratio}
                     options={[
                       { label: '16:9 横屏', value: '16:9' },
@@ -1297,7 +2420,7 @@ export default function CanvasStage3DModal({
                       { label: '1:1 方图', value: '1:1' },
                     ]}
                     onChange={(v) =>
-                      updateCamera(activeInspectorCamera.id, (c) => ({
+                      updateCameraBase(activeInspectorCamera.id, (c) => ({
                         ...c,
                         aspect_ratio: v as Stage3DAspectRatio,
                       }))
@@ -1317,18 +2440,22 @@ export default function CanvasStage3DModal({
                     min={16}
                     max={200}
                     step={1}
-                    disabled={readOnly}
+                    disabled={effectiveReadOnly || isPlaying}
                     value={activeInspectorCamera.focal_mm}
-                    onChange={(v) => updateCamera(activeInspectorCamera.id, (c) => ({ ...c, focal_mm: v }))}
+                    onChange={(v) =>
+                      updateCameraPose(activeInspectorCamera.id, (c) => ({ ...c, focal_mm: v }))
+                    }
                   />
                   <Space size={4} wrap>
                     {FOCAL_QUICK_STOPS.map((mm) => (
                       <Button
                         key={mm}
                         size="small"
-                        disabled={readOnly}
+                        disabled={effectiveReadOnly || isPlaying}
                         type={Math.round(activeInspectorCamera.focal_mm) === mm ? 'primary' : 'default'}
-                        onClick={() => updateCamera(activeInspectorCamera.id, (c) => ({ ...c, focal_mm: mm }))}
+                        onClick={() =>
+                          updateCameraPose(activeInspectorCamera.id, (c) => ({ ...c, focal_mm: mm }))
+                        }
                       >
                         {mm}mm
                       </Button>
@@ -1341,7 +2468,7 @@ export default function CanvasStage3DModal({
                   <Select
                     size="small"
                     style={{ width: '100%' }}
-                    disabled={readOnly}
+                    disabled={effectiveReadOnly || isPlaying}
                     placeholder="一键套用常用机位角度"
                     value={undefined}
                     options={STAGE3D_CAMERA_PRESETS.map((p) => ({
@@ -1351,12 +2478,15 @@ export default function CanvasStage3DModal({
                     onChange={(presetKey) => {
                       const preset = STAGE3D_CAMERA_PRESETS.find((p) => p.key === presetKey)
                       if (!preset) return
-                      updateCamera(activeInspectorCamera.id, (c) => ({
+                      updateCameraBase(activeInspectorCamera.id, (c) => ({
+                        ...c,
+                        aspect_ratio: preset.aspect_ratio,
+                      }))
+                      updateCameraPose(activeInspectorCamera.id, (c) => ({
                         ...c,
                         position: [...preset.position] as Vec3,
                         target: [...preset.target] as Vec3,
                         focal_mm: preset.focal_mm,
-                        aspect_ratio: preset.aspect_ratio,
                       }))
                     }}
                   />
@@ -1375,7 +2505,7 @@ export default function CanvasStage3DModal({
                         <InputNumber
                           key={axis}
                           size="small"
-                          disabled={readOnly}
+                          disabled={effectiveReadOnly || isPlaying}
                           min={-80}
                           max={80}
                           step={0.25}
@@ -1383,7 +2513,7 @@ export default function CanvasStage3DModal({
                           value={activeInspectorCamera[row.field][idx]}
                           onChange={(val) => {
                             if (typeof val !== 'number') return
-                            updateCamera(activeInspectorCamera.id, (c) => {
+                            updateCameraPose(activeInspectorCamera.id, (c) => {
                               const next: Vec3 = [...c[row.field]]
                               next[idx] = val
                               return { ...c, [row.field]: next }
@@ -1402,7 +2532,7 @@ export default function CanvasStage3DModal({
               <div className="drama-stage3d-section-head" style={{ marginBottom: 4 }}>
                 <span>下游空间构图预览</span>
                 <Tag style={{ marginInlineEnd: 0 }}>
-                  {draft.inject_spatial_prompt ? '已开启注入' : '已关闭注入'}
+                  {effectiveScene.inject_spatial_prompt ? '已开启注入' : '已关闭注入'}
                 </Tag>
               </div>
               <div className="drama-stage3d-summary-card">
@@ -1427,11 +2557,16 @@ export default function CanvasStage3DModal({
 
         {/* 底部状态条 */}
         <div className="drama-stage3d-status-bar">
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            {renderingText
-              ? renderingText
-              : `当前激活机位：${activeCamera?.name ?? '-'}（${Math.round(activeCamera?.focal_mm ?? 50)}mm · ${activeCamera?.aspect_ratio ?? '16:9'}） · 输出通道：${channel === 'depth' ? '线性深度图 Depth' : '柔和素模 Clay'}`}
-          </Typography.Text>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+            <Typography.Text type="secondary" ellipsis style={{ fontSize: 12 }}>
+              {renderingText
+                ? renderingText
+                : `当前激活机位：${activeCamera?.name ?? '-'}（${Math.round(activeCamera?.focal_mm ?? 50)}mm · ${activeCamera?.aspect_ratio ?? '16:9'}） · 输出通道：${channel === 'depth' ? '线性深度图 Depth' : '柔和素模 Clay'}`}
+            </Typography.Text>
+            {renderProgress !== null && (
+              <Progress percent={renderProgress} size="small" style={{ width: 140, margin: 0 }} />
+            )}
+          </div>
           <Space size={8}>
             {renderingText && (
               <Button size="small" danger onClick={() => renderAbortRef.current?.abort()}>
@@ -1444,6 +2579,117 @@ export default function CanvasStage3DModal({
           </Space>
         </div>
       </div>
+
+      {/* 子弹窗 1：3D 动画 MP4 渲染配置 */}
+      <Modal
+        open={videoExportModalOpen}
+        title="渲染 3D 动画预演视频 (MP4)"
+        okText="开始渲染 MP4"
+        cancelText="取消"
+        onCancel={() => setVideoExportModalOpen(false)}
+        onOk={() => void runAnimationVideoExport()}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <Alert
+            type="info"
+            showIcon
+            message="本地 WebGL 确定性逐帧抓取并由后端 FFmpeg 合成为标准 H.264 MP4，零 AI 视频生图费用；派生视频节点可直接拖入多轨时间线。"
+          />
+          <div>
+            <span className="drama-stage3d-field-label">当前渲染参数</span>
+            <Typography.Text>
+              机位：{activeCamera?.name ?? '-'}（{activeCamera?.aspect_ratio ?? '16:9'}） · 时长：
+              {((draft.animation?.duration_ms ?? 3600) / 1000).toFixed(1)}s · 帧率：
+              {draft.animation?.fps ?? 24}fps · 通道：{channel === 'depth' ? 'Depth 深度图' : 'Clay 素模图'}
+            </Typography.Text>
+          </div>
+          <div>
+            <span className="drama-stage3d-field-label">视频分辨率</span>
+            <Segmented
+              block
+              value={videoResPreset}
+              options={[
+                { label: '720p（推荐 · 体积轻快）', value: '720p' },
+                { label: '1080p（高清 · 体积较大）', value: '1080p' },
+              ]}
+              onChange={(v) => setVideoResPreset(v as Stage3DVideoResolutionPreset)}
+            />
+          </div>
+        </Space>
+      </Modal>
+
+      {/* 子弹窗 2：多时刻关键帧采样 + 能力感知下游自动建链 */}
+      <Modal
+        open={sampleModalOpen}
+        title="采样动作关键帧并联动下游精绘/视频"
+        okText="开始采样"
+        cancelText="取消"
+        confirmLoading={videoCapsLoading}
+        onCancel={() => setSampleModalOpen(false)}
+        onOk={() => void runKeyframeSamplingBatch()}
+      >
+        <Space direction="vertical" style={{ width: '100%' }} size={12}>
+          <div>
+            <span className="drama-stage3d-field-label">采样关键帧数量</span>
+            <Segmented
+              block
+              value={sampleCount}
+              options={[
+                { label: '2 帧（起势 + 收势）', value: 2 },
+                { label: '3 帧（起势 + 交锋 + 收势）', value: 3 },
+                { label: '4 帧（起势 + 推进 + 交锋 + 收势）', value: 4 },
+              ]}
+              onChange={(v) => setSampleCount(v as 2 | 3 | 4)}
+            />
+            <div style={{ marginTop: 6, fontSize: 12 }}>
+              采样时刻：
+              {samplePreviewPoints
+                .map((p) => `${p.label}(${(p.timeMs / 1000).toFixed(2)}s)`)
+                .join(' → ')}
+            </div>
+          </div>
+
+          <Checkbox
+            checked={autoLinkDownstream}
+            onChange={(e) => setAutoLinkDownstream(e.target.checked)}
+          >
+            自动串联下游「精绘图片」与「视频」节点（按画布当前视频模型能力适配）
+          </Checkbox>
+
+          {autoLinkDownstream && videoCaps && (
+            videoCaps.available && !videoCaps.supports_last_frame ? (
+              <Alert
+                type="warning"
+                showIcon
+                message="当前画布视频模型不支持尾帧约束"
+                description={
+                  <Space direction="vertical" size={4}>
+                    <span>
+                      为避免静默丢弃尾帧或建出不可运行连线，本次将按「首帧起势链路」串联（仅首帧连入视频节点，其余采样帧与精绘节点保留供参考）；你也可以先在画布顶部切换支持首尾帧的视频模型。
+                    </span>
+                    <Checkbox
+                      checked={forceFirstFrameFallback}
+                      onChange={(e) => setForceFirstFrameFallback(e.target.checked)}
+                    >
+                      确认按首帧起势链路建链
+                    </Checkbox>
+                  </Space>
+                }
+              />
+            ) : (
+              <Alert
+                type="info"
+                showIcon
+                message={
+                  videoCaps.available
+                    ? `当前画布视频模型支持首尾帧约束（合法时长：${videoCaps.allowed_durations.join('/')}s），将自动串联 ${sampleCount - 1} 段首尾衔接视频节点。`
+                    : '画布尚未绑定视频模型，将按标准首尾帧结构建链（运行前请在画布顶部选择支持首尾帧的视频模型）。'
+                }
+              />
+            )
+          )}
+        </Space>
+      </Modal>
     </Modal>
   )
 }

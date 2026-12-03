@@ -38,7 +38,11 @@ import type {
   RefType,
   ScriptShotItem,
 } from './types'
-import type { Stage3DRenderMeta } from './stage3d/types'
+import type {
+  Stage3DRenderMeta,
+  Stage3DVideoCapabilities,
+  Stage3DVideoRenderMeta,
+} from './stage3d/types'
 
 const BASE = '/plugins/drama'
 
@@ -213,6 +217,7 @@ export const canvasApi = {
     file: Blob,
     meta: Stage3DRenderMeta,
     isCurrent?: () => boolean,
+    signal?: AbortSignal,
   ) => {
     const form = new FormData()
     form.append('file', file, `stage3d-${meta.camera_id}-${meta.channel}.png`)
@@ -221,8 +226,31 @@ export const canvasApi = {
       method: 'POST',
       body: form,
       isCurrent,
+      signal,
     })
   },
+
+  uploadStage3DVideoRender: (
+    canvasId: number,
+    nodeId: string,
+    bundle: Blob,
+    meta: Stage3DVideoRenderMeta,
+    isCurrent?: () => boolean,
+    signal?: AbortSignal,
+  ) => {
+    const form = new FormData()
+    form.append('file', bundle, `stage3d-${meta.camera_id}-${meta.channel}.s3df`)
+    form.append('meta', JSON.stringify(meta))
+    return dramaWrite<CanvasStage3DRenderOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/stage3d-render-video`, {
+      method: 'POST',
+      body: form,
+      isCurrent,
+      signal,
+    })
+  },
+
+  stage3dVideoCapabilities: (canvasId: number) =>
+    api.get<Stage3DVideoCapabilities>(`${BASE}/canvases/${canvasId}/stage3d/video-capabilities`),
 
   promoteResult: (
     canvasId: number,

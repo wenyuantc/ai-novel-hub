@@ -24,6 +24,27 @@ export interface Stage3DPickTarget {
   id: string
 }
 
+export interface ActorRigRefs {
+  root: THREE.Group
+  torsoPivot: THREE.Group
+  headPivot: THREE.Group
+  lShoulderPivot: THREE.Group
+  lElbowPivot: THREE.Group
+  rShoulderPivot: THREE.Group
+  rElbowPivot: THREE.Group
+  lHipPivot: THREE.Group
+  lKneePivot: THREE.Group
+  rHipPivot: THREE.Group
+  rKneePivot: THREE.Group
+}
+
+export interface CameraMarkerRefs {
+  root: THREE.Group
+  frustumLine: THREE.LineSegments
+  aspectRatio: Stage3DCamera['aspect_ratio']
+  lastFocalMm: number
+}
+
 export interface Stage3DSceneHandle {
   scene: THREE.Scene
   floorMesh: THREE.Mesh
@@ -39,8 +60,10 @@ export interface Stage3DSceneHandle {
     rim: THREE.DirectionalLight
   }
   actorObjects: Map<string, THREE.Group>
+  actorRigs: Map<string, ActorRigRefs>
   propObjects: Map<string, THREE.Group>
   cameraObjects: Map<string, THREE.Group>
+  cameraMarkers: Map<string, CameraMarkerRefs>
 }
 
 export function disposeObject3D(root: THREE.Object3D): void {
@@ -287,10 +310,11 @@ export function buildMannequin(actor: Stage3DActor, palette: CanvasStage3DPalett
     if (propGroup) {
       handMount.add(propGroup)
     }
+    return { shoulderPivot, elbowPivot }
   }
 
-  buildArm('left')
-  buildArm('right')
+  const leftArm = buildArm('left')
+  const rightArm = buildArm('right')
 
   // 双腿（左=+X，右=-X）
   const buildLeg = (side: 'left' | 'right') => {
@@ -334,10 +358,26 @@ export function buildMannequin(actor: Stage3DActor, palette: CanvasStage3DPalett
     foot.castShadow = true
     foot.receiveShadow = true
     kneePivot.add(foot)
+    return { hipPivot, kneePivot }
   }
 
-  buildLeg('left')
-  buildLeg('right')
+  const leftLeg = buildLeg('left')
+  const rightLeg = buildLeg('right')
+
+  const rig: ActorRigRefs = {
+    root,
+    torsoPivot,
+    headPivot,
+    lShoulderPivot: leftArm.shoulderPivot,
+    lElbowPivot: leftArm.elbowPivot,
+    rShoulderPivot: rightArm.shoulderPivot,
+    rElbowPivot: rightArm.elbowPivot,
+    lHipPivot: leftLeg.hipPivot,
+    lKneePivot: leftLeg.kneePivot,
+    rHipPivot: rightLeg.hipPivot,
+    rKneePivot: rightLeg.kneePivot,
+  }
+  root.userData.actorRig = rig
 
   tagPickTarget(root, { kind: 'actor', id: actor.id })
   return root
@@ -483,6 +523,14 @@ export function buildCameraMarker(
   const frustum = new THREE.LineSegments(frustumGeo, frustumMat)
   root.add(frustum)
 
+  const markerRefs: CameraMarkerRefs = {
+    root,
+    frustumLine: frustum,
+    aspectRatio: cam.aspect_ratio,
+    lastFocalMm: cam.focal_mm,
+  }
+  root.userData.cameraMarker = markerRefs
+
   root.traverse((o) => {
     o.userData.stage3dEditorOnly = true
     o.userData.pickTarget = { kind: 'camera', id: cam.id } satisfies Stage3DPickTarget
@@ -571,8 +619,10 @@ export function createStage3DScene(palette: CanvasStage3DPalette): Stage3DSceneH
     camerasGroup,
     lights: { hemi, key, fill, rim },
     actorObjects: new Map(),
+    actorRigs: new Map(),
     propObjects: new Map(),
     cameraObjects: new Map(),
+    cameraMarkers: new Map(),
   }
 }
 
@@ -603,6 +653,18 @@ export function applyStage3DTheme(handle: Stage3DSceneHandle, palette: CanvasSta
   handle.gridHelper = newGrid
 }
 
+/**
+ * 仅编码需要重建网格的结构性字段，避免在动画播放或关节拖动时触发几何体/材质重分配。
+ */
+export function computeSceneStructureKey(settings: Stage3DSettings): string {
+  const actorsKey = settings.actors
+    .map((a) => `${a.id}:${a.color}:${a.left_hand_prop}:${a.right_hand_prop}`)
+    .join('|')
+  const propsKey = settings.props.map((p) => `${p.id}:${p.kind}`).join('|')
+  const camsKey = settings.cameras.map((c) => `${c.id}:${c.aspect_ratio}`).join('|')
+  return `${settings.active_camera_id ?? ''}#${actorsKey}#${propsKey}#${camsKey}`
+}
+
 export function syncStage3DScene(
   handle: Stage3DSceneHandle,
   settings: Stage3DSettings,
@@ -613,13 +675,17 @@ export function syncStage3DScene(
   clearGroup(handle.propsGroup)
   clearGroup(handle.camerasGroup)
   handle.actorObjects.clear()
+  handle.actorRigs.clear()
   handle.propObjects.clear()
   handle.cameraObjects.clear()
+  handle.cameraMarkers.clear()
 
   for (const actor of settings.actors) {
     const obj = buildMannequin(actor, palette)
     handle.actorsGroup.add(obj)
     handle.actorObjects.set(actor.id, obj)
+    const rig = obj.userData.actorRig as ActorRigRefs | undefined
+    if (rig) handle.actorRigs.set(actor.id, rig)
   }
 
   for (const prop of settings.props) {
@@ -632,9 +698,96 @@ export function syncStage3DScene(
     const obj = buildCameraMarker(cam, cam.id === settings.active_camera_id, palette)
     handle.camerasGroup.add(obj)
     handle.cameraObjects.set(cam.id, obj)
+    const marker = obj.userData.cameraMarker as CameraMarkerRefs | undefined
+    if (marker) handle.cameraMarkers.set(cam.id, marker)
   }
 
   updateSelectionRing(handle, settings, selection)
+}
+
+function updateCameraFrustumVerticesInPlace(marker: CameraMarkerRefs, focalMm: number): void {
+  if (Math.abs(marker.lastFocalMm - focalMm) < 1e-4) return
+  marker.lastFocalMm = focalMm
+  const posAttr = marker.frustumLine.geometry.getAttribute('position') as THREE.BufferAttribute | undefined
+  if (!posAttr || posAttr.count < 16) return
+  const fovRad = focalMmToVerticalFov(focalMm) * DEG2RAD
+  const { ratio } = aspectRatioToResolution(marker.aspectRatio)
+  const d = 1.1
+  const h = Math.tan(fovRad / 2) * d
+  const w = h * ratio
+  // 8 条线段共 16 个顶点，顺序与 buildCameraMarker 保持严格一致
+  posAttr.setXYZ(0, 0, 0, 0)
+  posAttr.setXYZ(1, -w, h, d)
+  posAttr.setXYZ(2, 0, 0, 0)
+  posAttr.setXYZ(3, w, h, d)
+  posAttr.setXYZ(4, 0, 0, 0)
+  posAttr.setXYZ(5, w, -h, d)
+  posAttr.setXYZ(6, 0, 0, 0)
+  posAttr.setXYZ(7, -w, -h, d)
+  posAttr.setXYZ(8, -w, h, d)
+  posAttr.setXYZ(9, w, h, d)
+  posAttr.setXYZ(10, w, h, d)
+  posAttr.setXYZ(11, w, -h, d)
+  posAttr.setXYZ(12, w, -h, d)
+  posAttr.setXYZ(13, -w, -h, d)
+  posAttr.setXYZ(14, -w, -h, d)
+  posAttr.setXYZ(15, -w, h, d)
+  posAttr.needsUpdate = true
+}
+
+/**
+ * 60fps 零几何体分配原地姿态更新：直接修改已缓存的骨骼枢轴、道具变换、机位视锥与选中光环。
+ */
+export function applyStage3DEvaluatedPose(
+  handle: Stage3DSceneHandle,
+  evaluated: Stage3DSettings,
+  selection: Stage3DSelection,
+): void {
+  for (const actor of evaluated.actors) {
+    const rig = handle.actorRigs.get(actor.id)
+    if (!rig) continue
+    rig.root.position.set(actor.position[0], actor.position[1], actor.position[2])
+    rig.root.rotation.set(0, actor.rotation_y * DEG2RAD, 0)
+    rig.root.scale.setScalar(actor.height_scale)
+
+    const j = actor.joints
+    rig.torsoPivot.rotation.set(j.torso_pitch * DEG2RAD, j.torso_yaw * DEG2RAD, 0)
+    rig.headPivot.rotation.set(j.head_pitch * DEG2RAD, j.head_yaw * DEG2RAD, 0)
+    rig.lShoulderPivot.rotation.set(
+      j.l_shoulder_pitch * DEG2RAD,
+      j.l_shoulder_yaw * DEG2RAD,
+      j.l_shoulder_roll * DEG2RAD,
+    )
+    rig.lElbowPivot.rotation.set(j.l_elbow_pitch * DEG2RAD, 0, 0)
+    rig.rShoulderPivot.rotation.set(
+      j.r_shoulder_pitch * DEG2RAD,
+      j.r_shoulder_yaw * DEG2RAD,
+      -j.r_shoulder_roll * DEG2RAD,
+    )
+    rig.rElbowPivot.rotation.set(j.r_elbow_pitch * DEG2RAD, 0, 0)
+    rig.lHipPivot.rotation.set(j.l_hip_pitch * DEG2RAD, 0, j.l_hip_roll * DEG2RAD)
+    rig.lKneePivot.rotation.set(j.l_knee_pitch * DEG2RAD, 0, 0)
+    rig.rHipPivot.rotation.set(j.r_hip_pitch * DEG2RAD, 0, -j.r_hip_roll * DEG2RAD)
+    rig.rKneePivot.rotation.set(j.r_knee_pitch * DEG2RAD, 0, 0)
+  }
+
+  for (const prop of evaluated.props) {
+    const obj = handle.propObjects.get(prop.id)
+    if (!obj) continue
+    obj.position.set(prop.position[0], prop.position[1], prop.position[2])
+    obj.rotation.set(prop.rotation[0] * DEG2RAD, prop.rotation[1] * DEG2RAD, prop.rotation[2] * DEG2RAD)
+    obj.scale.set(prop.scale[0], prop.scale[1], prop.scale[2])
+  }
+
+  for (const cam of evaluated.cameras) {
+    const marker = handle.cameraMarkers.get(cam.id)
+    if (!marker) continue
+    marker.root.position.set(cam.position[0], cam.position[1], cam.position[2])
+    marker.root.lookAt(cam.target[0], cam.target[1], cam.target[2])
+    updateCameraFrustumVerticesInPlace(marker, cam.focal_mm)
+  }
+
+  updateSelectionRing(handle, evaluated, selection)
 }
 
 export function updateSelectionRing(
@@ -677,7 +830,9 @@ export function disposeStage3DScene(handle: Stage3DSceneHandle): void {
   clearGroup(handle.propsGroup)
   clearGroup(handle.camerasGroup)
   handle.actorObjects.clear()
+  handle.actorRigs.clear()
   handle.propObjects.clear()
   handle.cameraObjects.clear()
+  handle.cameraMarkers.clear()
   disposeObject3D(handle.scene)
 }

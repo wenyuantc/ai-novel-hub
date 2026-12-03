@@ -60,6 +60,26 @@ export function isStage3DRenderedSnapshot(
   )
 }
 
+/** 判断节点是否为由 3D 导演台导出的预演动画视频节点（不参与 AI 生成，可直接进入时间线）。 */
+export function isStage3DRenderedVideo(
+  node: Pick<CanvasNode, 'type' | 'ref_type' | 'current_result'>,
+): boolean {
+  return (
+    node.type === 'video' &&
+    node.ref_type == null &&
+    node.current_result != null &&
+    node.current_result.status === 'ready' &&
+    node.current_result.source === 'rendered'
+  )
+}
+
+/** 判断节点是否为任意 3D 导演台派生只读节点（构图快照图或预演动画视频）。 */
+export function isStage3DRenderedDerived(
+  node: Pick<CanvasNode, 'type' | 'ref_type' | 'current_result'>,
+): boolean {
+  return isStage3DRenderedSnapshot(node) || isStage3DRenderedVideo(node)
+}
+
 /** 便签 settings 是整对象替换；改标题或底色时保留另一字段，且不夹带生成参数。 */
 export function buildNoteSettings(
   node: Pick<CanvasNode, 'settings'>,

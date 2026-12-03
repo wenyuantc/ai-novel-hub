@@ -83,7 +83,7 @@ import {
   cloneNodeSettings,
   createNodeId,
   buildNoteSettings,
-  isStage3DRenderedSnapshot,
+  isStage3DRenderedDerived,
   nodeDisplayTitle,
   edgeRoleLabel,
   opSummary,
@@ -430,7 +430,7 @@ function CanvasWorkspace({
           (n) =>
             n.type !== 'note' &&
             n.type !== 'stage3d' &&
-            !isStage3DRenderedSnapshot(n) &&
+            !isStage3DRenderedDerived(n) &&
             n.ref_type == null &&
             Boolean(n.is_stale),
         )
@@ -1219,7 +1219,7 @@ function CanvasWorkspace({
         !latestNode ||
         latestNode.type === 'note' ||
         latestNode.type === 'stage3d' ||
-        isStage3DRenderedSnapshot(latestNode) ||
+        isStage3DRenderedDerived(latestNode) ||
         latestNode.ref_type != null
       ) {
         return 'detached' as const
@@ -2983,12 +2983,17 @@ function CanvasWorkspace({
         <Suspense fallback={<Spin aria-label="正在加载 3D 空间导演台" />}>
           <CanvasStage3DModal
             key={`${stage3dModalNode.id}-${stage3dModalTarget.initialCameraId ?? 'default'}`}
+            projectId={pid}
+            seriesId={sid}
             canvasId={cid}
             canvas={canvas}
             node={stage3dModalNode}
             initialCameraId={stage3dModalTarget.initialCameraId}
             sources={sourcesLoader.data ?? null}
             readOnly={!capabilities.canEdit}
+            canUseAI={capabilities.canUseAI}
+            maxNodesPerCanvas={settings.max_nodes_per_canvas}
+            canvasVideoConfigId={confirmedCanvasVideoId}
             onSaveScene={handleSaveStage3DScene}
             onReconcileCanvas={handleReconcileStage3DCanvas}
             onClose={() => setStage3dModalTarget(null)}

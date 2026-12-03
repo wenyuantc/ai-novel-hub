@@ -39,7 +39,7 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePalette } from '../../../theme/usePalette'
 import { allowedTypesForPort } from './layout'
-import { isStage3DRenderedSnapshot, nodeTypeLabel, outputKind, resolveCurrentSheetMeta } from './model'
+import { isStage3DRenderedDerived, nodeTypeLabel, outputKind, resolveCurrentSheetMeta } from './model'
 import type { CanvasCapabilities } from './taskState'
 import type { CanvasEdge, CanvasGroup, CanvasNode, EdgeRole, GroupColor, NodeType, ResolvedSheetMeta } from './types'
 
@@ -342,7 +342,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     const members = props.nodes.filter((n) => n.group_id === group.id)
     const isGroupRunning = props.runningGroupIds.has(group.id)
     const hasRunnable = members.some(
-      (n) => n.ref_type == null && n.type !== 'note' && n.type !== 'stage3d' && !isStage3DRenderedSnapshot(n),
+      (n) => n.ref_type == null && n.type !== 'note' && n.type !== 'stage3d' && !isStage3DRenderedDerived(n),
     )
 
     return (
@@ -442,7 +442,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     const isRef = node.ref_type != null
     const isNote = node.type === 'note'
     const isStage3d = node.type === 'stage3d'
-    const isRenderedSnapshot = isStage3DRenderedSnapshot(node)
+    const isRenderedSnapshot = isStage3DRenderedDerived(node)
     const isRunning = props.runningNodeIds.has(node.id)
     const downstreamTypes = allowedTypesForPort(node, 'source')
     const inCount = props.edges.filter((e) => e.target_id === node.id).length

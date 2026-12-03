@@ -1,6 +1,7 @@
 /** 内置短剧画布工作流预设（开箱即用，与用户个人模板统一插入语义）。 */
 
 import { createDefaultLightingSettings } from './lighting'
+import { createStage3DSceneByPreset } from './stage3d/animation'
 import { createDefaultStage3DSettings } from './stage3d/presets'
 import type { CanvasWorkflowPreset } from './types'
 
@@ -306,6 +307,90 @@ export const BUILTIN_WORKFLOW_PRESETS: readonly CanvasWorkflowPreset[] = [
         { source_key: 'n1', target_key: 'n3', role: 'reference' },
         { source_key: 'n2', target_key: 'n3' },
         { source_key: 'n3', target_key: 'n4', role: 'first_frame' },
+      ],
+    },
+  },
+  {
+    id: 'preset-stage3d-fight-anim',
+    name: '3D 动作首尾帧打斗流',
+    description: '内置剑戟交锋 3D 关键帧动画舞台 + 风格词 → 首/尾关键帧精绘 → 首尾帧高速打斗视频，支持预演导出与 AI 精绘闭环。',
+    graph: {
+      groups: [
+        {
+          key: 'g1',
+          title: '3D 动作首尾帧打斗流',
+          color: 'rose',
+          x: 0,
+          y: 0,
+          width: 1180,
+          height: 620,
+        },
+      ],
+      nodes: [
+        {
+          key: 'n1',
+          type: 'stage3d',
+          x: 28,
+          y: 48,
+          width: 310,
+          height: null,
+          text: '',
+          settings: { stage3d: createStage3DSceneByPreset('sword_clash_anim') },
+          group_key: 'g1',
+        },
+        {
+          key: 'n2',
+          type: 'text',
+          x: 28,
+          y: 376,
+          width: 310,
+          height: null,
+          text: '电影写实武侠雨夜高台对决，冷暖戏剧侧逆光，人物外貌服装前后帧高度一致。',
+          settings: {},
+          group_key: 'g1',
+        },
+        {
+          key: 'n3',
+          type: 'image',
+          x: 432,
+          y: 52,
+          width: 280,
+          height: null,
+          text: '起招蓄力瞬间关键帧，严格遵循 3D 起势站位与构图。',
+          settings: { aspect_ratio: '16:9' },
+          group_key: 'g1',
+        },
+        {
+          key: 'n4',
+          type: 'image',
+          x: 432,
+          y: 342,
+          width: 280,
+          height: null,
+          text: '交锋突刺落招关键帧，严格遵循 3D 终势站位与兵器轨迹。',
+          settings: { aspect_ratio: '16:9' },
+          group_key: 'g1',
+        },
+        {
+          key: 'n5',
+          type: 'video',
+          x: 820,
+          y: 196,
+          width: 280,
+          height: null,
+          text: '高速剑戟交锋过招，火花与雨丝飞溅，镜头环绕推进。',
+          settings: { aspect_ratio: '16:9', duration_seconds: 4, resolution: '720p' },
+          group_key: 'g1',
+        },
+      ],
+      edges: [
+        { source_key: 'n1', target_key: 'n3', role: 'reference' },
+        { source_key: 'n1', target_key: 'n4', role: 'reference' },
+        { source_key: 'n2', target_key: 'n3' },
+        { source_key: 'n2', target_key: 'n4' },
+        { source_key: 'n3', target_key: 'n5', role: 'first_frame' },
+        { source_key: 'n4', target_key: 'n5', role: 'last_frame' },
+        { source_key: 'n2', target_key: 'n5' },
       ],
     },
   },

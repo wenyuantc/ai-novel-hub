@@ -7,7 +7,7 @@ import {
   canAcceptIncoming,
   cloneNodeSettings,
   createNodeId,
-  isStage3DRenderedSnapshot,
+  isStage3DRenderedDerived,
   outputKind,
   type CanvasLimits,
 } from './model'
@@ -796,7 +796,7 @@ export function computeTopologicalLevels(
       n.ref_type == null &&
       n.type !== 'note' &&
       n.type !== 'stage3d' &&
-      !isStage3DRenderedSnapshot(n),
+      !isStage3DRenderedDerived(n),
   )
   if (runnable.length === 0) return []
   const runnableSet = new Set(runnable.map((n) => n.id))

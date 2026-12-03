@@ -3490,6 +3490,7 @@ export interface AgentPageContext {
   selection?: string
   drama_series_id?: number
   drama_canvas_id?: number
+  drama_stage3d_node_id?: string
   selected_node_ids?: string[]
 }
 

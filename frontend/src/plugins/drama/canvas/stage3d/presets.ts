@@ -345,6 +345,8 @@ export const STAGE3D_SCENE_PRESETS: ReadonlyArray<{
   description: string
 }> = [
   { key: 'duel_confrontation', label: '对峙武打双机位', description: '一高一矮剑客持械对峙，含越肩、低仰拍、全景三机位' },
+  { key: 'sword_clash_anim', label: '剑戟交锋 3D 动画', description: '3.6s 双人冲刺劈砍与格挡反击动画 + 右环绕运镜，开箱即播' },
+  { key: 'chase_dodge_anim', label: '追击闪避 3D 动画', description: '4.0s 疾步追击、侧身闪避与旋身反斩动画 + 低仰跟拍' },
   { key: 'dialogue_two_shot', label: '室内双人对坐', description: '桌椅对坐持杯交谈，含双人中景与正反打机位' },
   { key: 'over_shoulder', label: '越肩张力构图', description: '前景背影 + 远景回眸角色与门框景深构图' },
   { key: 'empty', label: '空白舞台', description: '清空角色道具，保留单一全景主位自由搭建' },

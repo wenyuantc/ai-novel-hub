@@ -49,7 +49,15 @@ import { canvasApi } from './api'
 import { useDramaSettings } from '../settings'
 import { CanvasNoteEditor } from './CanvasNoteNode'
 import { describeLightingRig } from './lighting'
-import { isStage3DRenderedSnapshot, nodeDisplayTitle, nodeTypeLabel, refTypeLabel, resolveCurrentSheetMeta } from './model'
+import {
+  isStage3DRenderedDerived,
+  isStage3DRenderedSnapshot,
+  isStage3DRenderedVideo,
+  nodeDisplayTitle,
+  nodeTypeLabel,
+  refTypeLabel,
+  resolveCurrentSheetMeta,
+} from './model'
 import { sanitizeStage3DSettings } from './stage3d/schema'
 import {
   findPromoteTarget,
@@ -241,6 +249,8 @@ export default function NodeDetailsPanel({
   const isNote = node.type === 'note'
   const isStage3d = node.type === 'stage3d'
   const isRenderedSnapshot = isStage3DRenderedSnapshot(node)
+  const isRenderedVideo = isStage3DRenderedVideo(node)
+  const isRenderedDerived = isStage3DRenderedDerived(node)
   const stage3dCfg = isStage3d ? sanitizeStage3DSettings(node.settings.stage3d) : null
   const sheetMeta = resolveCurrentSheetMeta(node)
   const isRunning =
@@ -472,6 +482,12 @@ export default function NodeDetailsPanel({
                 </div>
               ) : null
             })()}
+            {stage3dCfg.animation && (
+              <div style={{ marginTop: 4 }}>
+                动画轨道：{(stage3dCfg.animation.duration_ms / 1000).toFixed(1)}s · {stage3dCfg.animation.fps}fps ·{' '}
+                {stage3dCfg.animation.actor_tracks.length} 角色轨 / {stage3dCfg.animation.camera_tracks.length} 机位轨
+              </div>
+            )}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -613,22 +629,55 @@ export default function NodeDetailsPanel({
               showIcon
               message="此图片节点为 3D 导演台派生的固定机位构图参考快照，不参与直接 AI 生成；请连接下游图片/视频节点，或返回源 3D 导演台重渲。"
               action={
-                typeof node.current_result?.params.source_stage3d_node_id === 'string' && onOpenStage3DModal ? (
-                  <Button
-                    size="small"
-                    type="primary"
-                    ghost
-                    onClick={() => {
-                      const params = node.current_result?.params
-                      const parentId =
-                        typeof params?.source_stage3d_node_id === 'string' ? params.source_stage3d_node_id : null
-                      const camId = typeof params?.camera_id === 'string' ? params.camera_id : null
-                      if (parentId) onOpenStage3DModal(parentId, camId)
-                    }}
-                  >
-                    去 3D 台重渲
-                  </Button>
-                ) : undefined
+                (() => {
+                  const params = node.current_result?.params
+                  const parentId =
+                    typeof params?.from_node_id === 'string'
+                      ? params.from_node_id
+                      : typeof params?.source_stage3d_node_id === 'string'
+                        ? params.source_stage3d_node_id
+                        : null
+                  const camId = typeof params?.camera_id === 'string' ? params.camera_id : null
+                  return parentId && onOpenStage3DModal ? (
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      onClick={() => onOpenStage3DModal(parentId, camId)}
+                    >
+                      去 3D 台重渲
+                    </Button>
+                  ) : undefined
+                })()
+              }
+            />
+          )}
+          {isRenderedVideo && (
+            <Alert
+              type="info"
+              showIcon
+              message="此视频节点为 3D 导演台动画合成的预演 MP4，可直接拖入多轨时间线或作为动作参考，不参与直接 AI 生成；如需修改动作请返回源 3D 导演台重渲。"
+              action={
+                (() => {
+                  const params = node.current_result?.params
+                  const parentId =
+                    typeof params?.from_node_id === 'string'
+                      ? params.from_node_id
+                      : typeof params?.source_stage3d_node_id === 'string'
+                        ? params.source_stage3d_node_id
+                        : null
+                  const camId = typeof params?.camera_id === 'string' ? params.camera_id : null
+                  return parentId && onOpenStage3DModal ? (
+                    <Button
+                      size="small"
+                      type="primary"
+                      ghost
+                      onClick={() => onOpenStage3DModal(parentId, camId)}
+                    >
+                      去 3D 台重渲
+                    </Button>
+                  ) : undefined
+                })()
               }
             />
           )}
@@ -827,7 +876,7 @@ export default function NodeDetailsPanel({
                   {erasing ? '取消擦除' : '取消生成'}
                 </Button>
               ) : (
-                capabilities.canGenerate && !isRenderedSnapshot && (
+                capabilities.canGenerate && !isRenderedDerived && (
                   <Button
                     type="primary"
                     icon={<ThunderboltOutlined />}

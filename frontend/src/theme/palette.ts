@@ -163,6 +163,23 @@ export interface CanvasStage3DPalette {
   badgeBg: string
   badgeText: string
   badgeBorder: string
+  timelineBg: string
+  timelineTrackBg: string
+  timelineTrackAlt: string
+  timelineBorder: string
+  timelineRuler: string
+  timelinePlayhead: string
+  timelineKeyframe: string
+  timelineKeyframeSelected: string
+  dockBg: string
+  dockBorder: string
+  dockText: string
+  dockMuted: string
+  dockBubbleBg: string
+  dockBubbleText: string
+  dockShadow: string
+  dockStatusOk: string
+  dockStatusErr: string
 }
 
 export interface CanvasLightingPalette {
@@ -336,6 +353,23 @@ const LIGHT: ChartPalette = {
     badgeBg: 'rgba(46, 111, 122, 0.12)',
     badgeText: '#1f545e',
     badgeBorder: 'rgba(46, 111, 122, 0.34)',
+    timelineBg: '#f1f3ee',
+    timelineTrackBg: '#fbfbf7',
+    timelineTrackAlt: '#f4f6f1',
+    timelineBorder: '#cfd7ce',
+    timelineRuler: '#5b6b62',
+    timelinePlayhead: '#cf433c',
+    timelineKeyframe: '#2e6f7a',
+    timelineKeyframeSelected: '#d97b22',
+    dockBg: 'rgba(251, 251, 247, 0.94)',
+    dockBorder: 'rgba(40, 85, 72, 0.24)',
+    dockText: '#21312a',
+    dockMuted: '#5b6b62',
+    dockBubbleBg: '#e4eee9',
+    dockBubbleText: '#1b3d32',
+    dockShadow: 'rgba(22, 34, 28, 0.16)',
+    dockStatusOk: '#2b7a52',
+    dockStatusErr: '#c23b3b',
   },
 }
 
@@ -460,6 +494,23 @@ const DARK: ChartPalette = {
     badgeBg: 'rgba(98, 179, 194, 0.16)',
     badgeText: '#8fd2de',
     badgeBorder: 'rgba(98, 179, 194, 0.42)',
+    timelineBg: '#1b221f',
+    timelineTrackBg: '#222b27',
+    timelineTrackAlt: '#1e2622',
+    timelineBorder: '#35433c',
+    timelineRuler: '#9ab0a3',
+    timelinePlayhead: '#f06c64',
+    timelineKeyframe: '#62b3c2',
+    timelineKeyframeSelected: '#f0a24b',
+    dockBg: 'rgba(28, 33, 30, 0.92)',
+    dockBorder: 'rgba(169, 198, 175, 0.24)',
+    dockText: '#edf2eb',
+    dockMuted: '#99ab9f',
+    dockBubbleBg: '#323d37',
+    dockBubbleText: '#eef4ec',
+    dockShadow: 'rgba(0, 0, 0, 0.45)',
+    dockStatusOk: '#68c28c',
+    dockStatusErr: '#f07171',
   },
 }
 

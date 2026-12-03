@@ -10,14 +10,23 @@ import {
   createDefaultStage3DSettings,
 } from './presets'
 import {
+  STAGE3D_ANIM_MAX_DURATION_MS,
+  STAGE3D_ANIM_MIN_DURATION_MS,
   STAGE3D_MAX_ACTORS,
   STAGE3D_MAX_CAMERAS,
+  STAGE3D_MAX_KEYFRAMES_PER_TRACK,
   STAGE3D_MAX_PROPS,
   type Stage3DActor,
+  type Stage3DActorKeyframe,
+  type Stage3DActorTrack,
+  type Stage3DAnimation,
   type Stage3DAspectRatio,
   type Stage3DCamera,
+  type Stage3DCameraKeyframe,
+  type Stage3DCameraTrack,
   type Stage3DChannel,
   type Stage3DColor,
+  type Stage3DEasing,
   type Stage3DHandProp,
   type Stage3DJoints,
   type Stage3DPosePreset,
@@ -40,14 +49,27 @@ const VALID_PROP_KINDS = new Set<Stage3DPropKind>([
   'floor', 'wall', 'pillar', 'table', 'chair', 'doorway', 'window', 'stairs', 'box',
 ])
 const VALID_ASPECTS = new Set<Stage3DAspectRatio>(['16:9', '9:16', '1:1'])
+const VALID_EASINGS = new Set<Stage3DEasing>(['linear', 'ease_in_out', 'ease_out_snap', 'ease_in_rush', 'step'])
 
 function clamp(v: number, lo: number, hi: number, fallback: number): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) return fallback
   return Math.min(hi, Math.max(lo, v))
 }
 
-function round3(v: number): number {
-  const n = Math.round(v * 1000) / 1000
+/**
+ * 与 Python `int(round(float(value) * 1000.0))` 完全一致的毫单位整数化（精确 IEEE 四舍六入五成双，无容差歧义）。
+ */
+export function quantizeMilli(value: number): number {
+  const scaled = Number.isFinite(value) ? value * 1000 : 0
+  const floor = Math.floor(scaled)
+  const diff = scaled - floor
+  if (diff > 0.5) return floor + 1
+  if (diff < 0.5) return floor
+  return floor % 2 === 0 ? floor : floor + 1
+}
+
+export function round3(v: number): number {
+  const n = quantizeMilli(v) / 1000
   return Object.is(n, -0) ? 0 : n
 }
 
@@ -71,8 +93,31 @@ export function cloneStage3DJoints(joints: Stage3DJoints): Stage3DJoints {
   return { ...joints }
 }
 
-export function cloneStage3DSettings(settings: Stage3DSettings): Stage3DSettings {
+export function cloneStage3DAnimation(animation: Stage3DAnimation): Stage3DAnimation {
   return {
+    duration_ms: animation.duration_ms,
+    fps: animation.fps,
+    actor_tracks: animation.actor_tracks.map((t) => ({
+      actor_id: t.actor_id,
+      keyframes: t.keyframes.map((kf) => ({
+        ...kf,
+        position: [...kf.position] as Vec3,
+        joints: { ...kf.joints },
+      })),
+    })),
+    camera_tracks: animation.camera_tracks.map((t) => ({
+      camera_id: t.camera_id,
+      keyframes: t.keyframes.map((kf) => ({
+        ...kf,
+        position: [...kf.position] as Vec3,
+        target: [...kf.target] as Vec3,
+      })),
+    })),
+  }
+}
+
+export function cloneStage3DSettings(settings: Stage3DSettings): Stage3DSettings {
+  const base: Stage3DSettings = {
     version: 1,
     active_camera_id: settings.active_camera_id,
     inject_spatial_prompt: Boolean(settings.inject_spatial_prompt),
@@ -94,6 +139,10 @@ export function cloneStage3DSettings(settings: Stage3DSettings): Stage3DSettings
       target: [...c.target] as Vec3,
     })),
   }
+  if (settings.animation) {
+    base.animation = cloneStage3DAnimation(settings.animation)
+  }
+  return base
 }
 
 export function sanitizeStage3DJoints(raw: unknown): Stage3DJoints {
@@ -209,7 +258,7 @@ export function sanitizeStage3DSettings(raw: unknown): Stage3DSettings {
   const rawActive = typeof obj.active_camera_id === 'string' ? obj.active_camera_id : null
   const activeCameraId = rawActive && cameras.some((c) => c.id === rawActive) ? rawActive : cameras[0].id
 
-  return {
+  const out: Stage3DSettings = {
     version: 1,
     active_camera_id: activeCameraId,
     inject_spatial_prompt: typeof obj.inject_spatial_prompt === 'boolean' ? obj.inject_spatial_prompt : true,
@@ -217,6 +266,114 @@ export function sanitizeStage3DSettings(raw: unknown): Stage3DSettings {
     actors,
     props,
     cameras,
+  }
+  const animation = sanitizeStage3DAnimation(obj.animation, seenActorIds, seenCamIds)
+  if (animation) {
+    out.animation = animation
+  }
+  return out
+}
+
+function sanitizeStage3DAnimation(
+  raw: unknown,
+  validActorIds: ReadonlySet<string>,
+  validCamIds: ReadonlySet<string>,
+): Stage3DAnimation | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const obj = raw as Record<string, unknown>
+  const durationMs = Math.round(
+    clamp(
+      typeof obj.duration_ms === 'number' ? obj.duration_ms : 3600,
+      STAGE3D_ANIM_MIN_DURATION_MS,
+      STAGE3D_ANIM_MAX_DURATION_MS,
+      3600,
+    ),
+  )
+  const fps: 15 | 24 = obj.fps === 15 ? 15 : 24
+
+  const seenAT = new Set<string>()
+  const actorTracks: Stage3DActorTrack[] = []
+  if (Array.isArray(obj.actor_tracks)) {
+    for (const item of obj.actor_tracks) {
+      if (!item || typeof item !== 'object') continue
+      const t = item as Record<string, unknown>
+      const aid = typeof t.actor_id === 'string' ? t.actor_id.trim() : ''
+      if (!aid || !validActorIds.has(aid) || seenAT.has(aid)) continue
+      const kfs: Stage3DActorKeyframe[] = []
+      const seenTimes = new Set<number>()
+      if (Array.isArray(t.keyframes)) {
+        for (const rawKf of t.keyframes) {
+          if (kfs.length >= STAGE3D_MAX_KEYFRAMES_PER_TRACK) break
+          if (!rawKf || typeof rawKf !== 'object') continue
+          const k = rawKf as Record<string, unknown>
+          const tMs = Math.round(clamp(Number(k.time_ms), 0, durationMs, 0))
+          if (seenTimes.has(tMs)) continue
+          seenTimes.add(tMs)
+          const easing = VALID_EASINGS.has(k.easing as Stage3DEasing) ? (k.easing as Stage3DEasing) : 'ease_in_out'
+          const pose = VALID_POSES.has(k.pose_preset as Stage3DPosePreset) ? (k.pose_preset as Stage3DPosePreset) : 'custom'
+          kfs.push({
+            time_ms: tMs,
+            easing,
+            position: sanitizeVec3(k.position, -50, 50, [0, 0, 0], -5, 20),
+            rotation_y: round3(clamp(Number(k.rotation_y), -360, 360, 0)),
+            pose_preset: pose,
+            joints: sanitizeStage3DJoints(k.joints),
+          })
+        }
+      }
+      if (kfs.length > 0) {
+        kfs.sort((a, b) => a.time_ms - b.time_ms)
+        seenAT.add(aid)
+        actorTracks.push({ actor_id: aid, keyframes: kfs })
+      }
+    }
+  }
+
+  const seenCT = new Set<string>()
+  const cameraTracks: Stage3DCameraTrack[] = []
+  if (Array.isArray(obj.camera_tracks)) {
+    for (const item of obj.camera_tracks) {
+      if (!item || typeof item !== 'object') continue
+      const t = item as Record<string, unknown>
+      const cid = typeof t.camera_id === 'string' ? t.camera_id.trim() : ''
+      if (!cid || !validCamIds.has(cid) || seenCT.has(cid)) continue
+      const kfs: Stage3DCameraKeyframe[] = []
+      const seenTimes = new Set<number>()
+      if (Array.isArray(t.keyframes)) {
+        for (const rawKf of t.keyframes) {
+          if (kfs.length >= STAGE3D_MAX_KEYFRAMES_PER_TRACK) break
+          if (!rawKf || typeof rawKf !== 'object') continue
+          const k = rawKf as Record<string, unknown>
+          const tMs = Math.round(clamp(Number(k.time_ms), 0, durationMs, 0))
+          if (seenTimes.has(tMs)) continue
+          seenTimes.add(tMs)
+          const easing = VALID_EASINGS.has(k.easing as Stage3DEasing) ? (k.easing as Stage3DEasing) : 'ease_in_out'
+          const position = sanitizeVec3(k.position, -80, 80, [0, 1.7, 5.2])
+          const target = sanitizeVec3(k.target, -80, 80, [0, 1.2, 0])
+          const dist = Math.hypot(position[0] - target[0], position[1] - target[1], position[2] - target[2])
+          const safePos: Vec3 = dist < 0.05 ? [target[0], target[1], target[2] + 0.5 <= 80 ? target[2] + 0.5 : target[2] - 0.5] : position
+          kfs.push({
+            time_ms: tMs,
+            easing,
+            position: safePos,
+            target,
+            focal_mm: round3(clamp(Number(k.focal_mm), 16, 200, 50)),
+          })
+        }
+      }
+      if (kfs.length > 0) {
+        kfs.sort((a, b) => a.time_ms - b.time_ms)
+        seenCT.add(cid)
+        cameraTracks.push({ camera_id: cid, keyframes: kfs })
+      }
+    }
+  }
+
+  return {
+    duration_ms: durationMs,
+    fps,
+    actor_tracks: actorTracks,
+    camera_tracks: cameraTracks,
   }
 }
 
@@ -272,20 +429,7 @@ export function computeViewSpaceDepthRange(
   return { near: round3(near), far: round3(far) }
 }
 
-/**
- * 与 Python `int(round(float(value) * 1000.0))` 完全一致的毫单位整数化（含 IEEE 四舍六入五成双）。
- */
-export function quantizeMilli(value: number): number {
-  const scaled = Number.isFinite(value) ? value * 1000 : 0
-  const floor = Math.floor(scaled)
-  const diff = scaled - floor
-  if (Math.abs(diff - 0.5) <= 1e-9) {
-    return floor % 2 === 0 ? floor : floor + 1
-  }
-  return Math.round(scaled)
-}
-
-function quantizeVec(vec: Vec3): [number, number, number] {
+export function quantizeVec(vec: Vec3): [number, number, number] {
   return [quantizeMilli(vec[0]), quantizeMilli(vec[1]), quantizeMilli(vec[2])]
 }
 
@@ -319,7 +463,7 @@ const SHA256_K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ])
 
-function sha256Hex(input: string): string {
+export function sha256Hex(input: string): string {
   const bytes = new TextEncoder().encode(input)
   const bitLen = bytes.length * 8
   const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64

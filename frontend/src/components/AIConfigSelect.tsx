@@ -18,13 +18,26 @@ interface Props {
   ownOnly?: boolean
   /** 独立阅读器使用自己已核验的作品快照。 */
   projectSnapshot?: Project
+  /** 紧凑模式（用于 3D 导演台悬浮面板等窄空间），保持完整授权回退与未配置引导语义。 */
+  compact?: boolean
+  size?: 'small' | 'middle' | 'large'
 }
 
 /**
  * 按模型类型选择配置；留空表示使用该类型默认配置。无配置时引导去配置页。
  * 作品内无本人该类型配置、但已获作者模型授权的编辑者：不显示警告，说明将回退作者默认配置（value 保持 null）。
  */
-export default function AIConfigSelect({ id, value, onChange, disabled, modelType = 'text', ownOnly = false, projectSnapshot }: Props) {
+export default function AIConfigSelect({
+  id,
+  value,
+  onChange,
+  disabled,
+  modelType = 'text',
+  ownOnly = false,
+  projectSnapshot,
+  compact = false,
+  size,
+}: Props) {
   const { message } = App.useApp()
   const { loaded, loading, load } = useAIConfigStore()
   const configs = useAIConfigStore(useShallow((s) => s.configs.filter((c) => c.model_type === modelType)))
@@ -42,6 +55,18 @@ export default function AIConfigSelect({ id, value, onChange, disabled, modelTyp
   }, [source, value, onChange])
 
   if (source === 'owner') {
+    if (compact) {
+      return (
+        <Typography.Text
+          type="secondary"
+          ellipsis
+          style={{ fontSize: 12, display: 'block' }}
+          title="未配置本人模型，将使用作者授权默认模型"
+        >
+          作者默认{typeLabel}
+        </Typography.Text>
+      )
+    }
     return (
       <Alert
         type="info"
@@ -53,6 +78,13 @@ export default function AIConfigSelect({ id, value, onChange, disabled, modelTyp
   }
 
   if (loaded && configs.length === 0) {
+    if (compact) {
+      return (
+        <Link to="/settings/ai" style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+          去配置{typeLabel}
+        </Link>
+      )
+    }
     return (
       <Alert
         type="warning"
@@ -68,18 +100,33 @@ export default function AIConfigSelect({ id, value, onChange, disabled, modelTyp
   }
 
   const defaultConfig = configs.find((c) => c.is_default)
+  const selectedConfig = value != null ? configs.find((c) => c.id === value) ?? null : null
+  const compactTitle = selectedConfig
+    ? `${selectedConfig.name}（${PROVIDER_LABELS[selectedConfig.provider]} · ${selectedConfig.model}）`
+    : defaultConfig
+      ? `默认：${defaultConfig.name}（${PROVIDER_LABELS[defaultConfig.provider]} · ${defaultConfig.model}）`
+      : '使用默认配置'
   return (
     <Select<number>
       id={id}
-      style={{ width: '100%' }}
+      size={size ?? (compact ? 'small' : undefined)}
+      style={{ width: '100%', minWidth: 0 }}
+      popupMatchSelectWidth={!compact}
+      optionLabelProp={compact ? 'shortLabel' : undefined}
+      title={compact ? compactTitle : undefined}
       allowClear
       loading={loading}
       disabled={disabled}
       value={value ?? undefined}
       onChange={(v) => onChange?.(v ?? null)}
-      placeholder={defaultConfig ? `默认：${defaultConfig.name}（${defaultConfig.model}）` : '使用默认配置'}
+      placeholder={
+        compact
+          ? (defaultConfig ? `默认·${defaultConfig.name}` : '默认模型')
+          : (defaultConfig ? `默认：${defaultConfig.name}` : '使用默认配置')
+      }
       options={configs.map((c) => ({
         value: c.id,
+        shortLabel: c.name,
         label: (
           <Space size={4}>
             <span>{c.name}</span>

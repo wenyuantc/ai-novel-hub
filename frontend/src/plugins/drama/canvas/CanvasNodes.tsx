@@ -33,7 +33,16 @@ import MediaVideo from '../../../components/media/MediaVideo'
 import { usePalette } from '../../../theme/usePalette'
 import { CanvasNodeResizer } from './CanvasNodeResizer'
 import { describeLightingRig } from './lighting'
-import { canAcceptIncoming, isStage3DRenderedSnapshot, nodeTypeLabel, outputKind, refTypeLabel, resolveCurrentSheetMeta } from './model'
+import {
+  canAcceptIncoming,
+  isStage3DRenderedDerived,
+  isStage3DRenderedSnapshot,
+  isStage3DRenderedVideo,
+  nodeTypeLabel,
+  outputKind,
+  refTypeLabel,
+  resolveCurrentSheetMeta,
+} from './model'
 import {
   CanvasNodeActionContext,
   type BusinessFlowNode,
@@ -82,6 +91,8 @@ function NodeHeader({
     isRef ? node.reference?.media_object_id : node.current_result?.media_object_id,
   )
   const isRenderedSnapshot = isStage3DRenderedSnapshot(node)
+  const isRenderedVideo = isStage3DRenderedVideo(node)
+  const isRenderedDerived = isStage3DRenderedDerived(node)
   const canPromote =
     capabilities.canPromote &&
     !isRef &&
@@ -128,6 +139,9 @@ function NodeHeader({
         {!isRef && !isRunning && isRenderedSnapshot && (
           <Tag style={{ marginInlineEnd: 0 }}>3D 机位快照</Tag>
         )}
+        {!isRef && !isRunning && isRenderedVideo && (
+          <Tag style={{ marginInlineEnd: 0 }}>3D 动画视频</Tag>
+        )}
         {!isRef && !isRunning && node.is_stale && (
           <Tooltip title={node.stale_reason || '上游节点或提示词已更新，建议重新生成'}>
             <Tag color="warning" style={{ marginInlineEnd: 0 }}>
@@ -157,7 +171,7 @@ function NodeHeader({
             />
           </Tooltip>
         )}
-        {!isRef && !isRunning && !isRenderedSnapshot && capabilities.canGenerate && (
+        {!isRef && !isRunning && !isRenderedDerived && capabilities.canGenerate && (
           <Tooltip title="生成">
             <Button
               size="small"
@@ -651,9 +665,11 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
               event.stopPropagation()
               const params = node.current_result?.params
               const parentId =
-                params && typeof params.source_stage3d_node_id === 'string'
-                  ? params.source_stage3d_node_id
-                  : null
+                params && typeof params.from_node_id === 'string'
+                  ? params.from_node_id
+                  : params && typeof params.source_stage3d_node_id === 'string'
+                    ? params.source_stage3d_node_id
+                    : null
               const camId = params && typeof params.camera_id === 'string' ? params.camera_id : null
               if (parentId) {
                 actions.onOpenStage3DModal(parentId, camId)
@@ -668,6 +684,11 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
               {typeof node.current_result?.params.camera_name === 'string'
                 ? node.current_result.params.camera_name
                 : '虚拟机位'}
+              {typeof node.current_result?.params.frame_label === 'string' && node.current_result.params.frame_label
+                ? ` · ${node.current_result.params.frame_label}`
+                : typeof node.current_result?.params.time_ms === 'number'
+                  ? ` · ${(node.current_result.params.time_ms / 1000).toFixed(1)}s`
+                  : ''}
               {node.current_result?.params.channel === 'depth' ? ' · Depth' : ' · Clay'}
             </span>
           </button>
@@ -831,6 +852,7 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
 }, areBusinessNodePropsEqual)
 
 export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }: NodeProps<BusinessFlowNode>) {
+  const palette = usePalette()
   const actions = useContext(CanvasNodeActionContext)
   const { node, taskState, submitting, incomingTextCount, incomingImageCount, incomingAudioCount } = data
   const connState = useConnectionTargetState(node.id, actions)
@@ -926,6 +948,46 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
           </Button>
         )}
         {taskState && <Progress size="small" percent={taskState.task.progress ?? 0} status="active" />}
+        {!isRef && isStage3DRenderedVideo(node) && (
+          <button
+            type="button"
+            className="drama-canvas-lighting-badge nodrag nopan"
+            style={{
+              background: palette.canvasStage3d.badgeBg,
+              color: palette.canvasStage3d.badgeText,
+              borderColor: palette.canvasStage3d.badgeBorder,
+            }}
+            title="点击返回源 3D 导演台调整动画并重新渲染"
+            onClick={(event) => {
+              event.stopPropagation()
+              const params = node.current_result?.params
+              const parentId =
+                params && typeof params.from_node_id === 'string'
+                  ? params.from_node_id
+                  : params && typeof params.source_stage3d_node_id === 'string'
+                    ? params.source_stage3d_node_id
+                    : null
+              const camId = params && typeof params.camera_id === 'string' ? params.camera_id : null
+              if (parentId) {
+                actions.onOpenStage3DModal(parentId, camId)
+              } else {
+                actions.onOpenInspector(node.id)
+              }
+            }}
+          >
+            <CodeSandboxOutlined />
+            <span>
+              3D 动画 ·{' '}
+              {typeof node.current_result?.params.camera_name === 'string'
+                ? node.current_result.params.camera_name
+                : '虚拟机位'}
+              {typeof node.current_result?.params.fps === 'number'
+                ? ` · ${node.current_result.params.fps}fps`
+                : ''}
+              {node.current_result?.params.channel === 'depth' ? ' · Depth' : ' · Clay'}
+            </span>
+          </button>
+        )}
         {!isRef && inlinePromptOpen && (
           <textarea
             className="drama-canvas-textarea drama-canvas-inline-prompt nodrag nowheel"

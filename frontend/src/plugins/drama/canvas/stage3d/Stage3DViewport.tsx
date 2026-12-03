@@ -1,26 +1,30 @@
 /**
  * 3D 导演台实时 WebGL 交互视口（仅限懒加载的 CanvasStage3DModal 引入）。
  * - React 18 StrictMode 安全：单 effect 完整管理 renderer / OrbitControls / TransformControls / ResizeObserver / RAF 与幂等销毁；
- * - 支持自由视角与机位取景框（16:9 / 9:16 / 1:1 遮罩 + 三分线）、射线拾取、W/E/R 变换轴、网格吸附与 webglcontextlost 恢复；
+ * - 结构重建与动画播放严格解耦：仅在 sceneStructureKey / palette 变更时重建网格，播放与拖拽时间轴时在 RAF 同帧原地更新骨骼/机位（零几何体分配）；
+ * - 播放态自动 detach TransformControls 防止 Gizmo 竞态，暂停后立即重挂；
  * - 零硬编码颜色，所有视觉色值均来自 CanvasStage3DPalette。
  */
 
 import { ReloadOutlined } from '@ant-design/icons'
 import { Alert, Button } from 'antd'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type MutableRefObject, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js'
 import type { CanvasStage3DPalette } from '../../../../theme/palette'
+import { evaluateStage3DAtTime } from './animation'
 import {
+  applyStage3DEvaluatedPose,
   applyStage3DTheme,
+  computeSceneStructureKey,
   createStage3DScene,
   disposeStage3DScene,
   syncStage3DScene,
   type Stage3DPickTarget,
   type Stage3DSceneHandle,
 } from './sceneBuilder'
-import { aspectRatioToResolution, focalMmToVerticalFov } from './schema'
+import { aspectRatioToResolution, focalMmToVerticalFov, round3 } from './schema'
 import type {
   Stage3DGizmoMode,
   Stage3DSelection,
@@ -31,11 +35,6 @@ import type {
 
 const DEG2RAD = Math.PI / 180
 const RAD2DEG = 180 / Math.PI
-
-function round3(v: number): number {
-  const n = Math.round(v * 1000) / 1000
-  return Object.is(n, -0) ? 0 : n
-}
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo))
@@ -48,6 +47,12 @@ export interface Stage3DViewportProps {
   gizmoMode: Stage3DGizmoMode
   readOnly: boolean
   palette: CanvasStage3DPalette
+  isPlaying: boolean
+  loopPlayback: boolean
+  playheadMs: number
+  playheadRef: MutableRefObject<number>
+  onPlayheadUiSync?: (timeMs: number) => void
+  onPlaybackEnded?: () => void
   onSelect: (sel: Stage3DSelection) => void
   onCommitTransform: (
     target: Exclude<Stage3DSelection, null>,
@@ -63,6 +68,12 @@ export default function Stage3DViewport({
   gizmoMode,
   readOnly,
   palette,
+  isPlaying,
+  loopPlayback,
+  playheadMs,
+  playheadRef,
+  onPlayheadUiSync,
+  onPlaybackEnded,
   onSelect,
   onCommitTransform,
   onCommitCameraOrbit,
@@ -73,46 +84,18 @@ export default function Stage3DViewport({
   const [contextLost, setContextLost] = useState(false)
   const [mountNonce, setMountNonce] = useState(0)
 
-  // 将最新 React props 注入 ref，避免事件回调闭包陈旧且避免重建 WebGLRenderer
-  const latestRef = useRef({
-    settings,
-    selection,
-    viewMode,
-    gizmoMode,
-    readOnly,
-    palette,
-    onSelect,
-    onCommitTransform,
-    onCommitCameraOrbit,
-  })
+  const sceneStructureKey = useMemo(() => computeSceneStructureKey(settings), [settings])
 
-  useEffect(() => {
-    latestRef.current = {
-      settings,
-      selection,
-      viewMode,
-      gizmoMode,
-      readOnly,
-      palette,
-      onSelect,
-      onCommitTransform,
-      onCommitCameraOrbit,
-    }
-  })
-
-  const runtimeRef = useRef<{
-    renderer: THREE.WebGLRenderer
-    camera: THREE.PerspectiveCamera
-    orbit: OrbitControls
-    transform: TransformControls
-    handle: Stage3DSceneHandle
-    draggingGizmo: boolean
-    draggingOrbit: boolean
-  } | null>(null)
+  const evaluatedSettings = useMemo(
+    () => (settings.animation ? evaluateStage3DAtTime(settings, playheadMs) : settings),
+    [settings, playheadMs],
+  )
 
   const activeCamera = useMemo(
-    () => settings.cameras.find((c) => c.id === settings.active_camera_id) ?? settings.cameras[0] ?? null,
-    [settings.cameras, settings.active_camera_id],
+    () => evaluatedSettings.cameras.find((c) => c.id === evaluatedSettings.active_camera_id)
+      ?? evaluatedSettings.cameras[0]
+      ?? null,
+    [evaluatedSettings.cameras, evaluatedSettings.active_camera_id],
   )
 
   // 计算机位取景框在视口内的居中裁切矩形（16:9 / 9:16 / 1:1）
@@ -136,6 +119,59 @@ export default function Stage3DViewport({
     }
   }, [viewMode, activeCamera, viewportSize.width, viewportSize.height])
 
+  // 将最新 React props 注入 ref，避免事件回调与 RAF 闭包陈旧且避免重建 WebGLRenderer
+  const latestRef = useRef({
+    settings,
+    evaluatedSettings,
+    selection,
+    viewMode,
+    gizmoMode,
+    readOnly,
+    palette,
+    isPlaying,
+    loopPlayback,
+    playheadRef,
+    cropRect,
+    viewportHeight: viewportSize.height,
+    onPlayheadUiSync,
+    onPlaybackEnded,
+    onSelect,
+    onCommitTransform,
+    onCommitCameraOrbit,
+  })
+
+  useEffect(() => {
+    latestRef.current = {
+      settings,
+      evaluatedSettings,
+      selection,
+      viewMode,
+      gizmoMode,
+      readOnly,
+      palette,
+      isPlaying,
+      loopPlayback,
+      playheadRef,
+      cropRect,
+      viewportHeight: viewportSize.height,
+      onPlayheadUiSync,
+      onPlaybackEnded,
+      onSelect,
+      onCommitTransform,
+      onCommitCameraOrbit,
+    }
+  })
+
+  const runtimeRef = useRef<{
+    renderer: THREE.WebGLRenderer
+    camera: THREE.PerspectiveCamera
+    orbit: OrbitControls
+    transform: TransformControls
+    handle: Stage3DSceneHandle
+    draggingGizmo: boolean
+    draggingOrbit: boolean
+  } | null>(null)
+
   // 单一 effect 完整管理 WebGL 生命周期（StrictMode 幂等挂载/卸载）
   useEffect(() => {
     const container = containerRef.current
@@ -143,13 +179,15 @@ export default function Stage3DViewport({
 
     let disposed = false
     let rafId = 0
+    let lastRafTs = 0
+    let lastUiSyncTs = 0
     let renderer: THREE.WebGLRenderer | null = null
     let orbit: OrbitControls | null = null
     let transform: TransformControls | null = null
     let handle: Stage3DSceneHandle | null = null
     let ro: ResizeObserver | null = null
 
-    const { palette: initPalette, settings: initSettings, selection: initSelection } = latestRef.current
+    const { palette: initPalette, evaluatedSettings: initEval, selection: initSelection } = latestRef.current
 
     try {
       renderer = new THREE.WebGLRenderer({
@@ -219,7 +257,7 @@ export default function Stage3DViewport({
     }
     runtimeRef.current = rt
 
-    syncStage3DScene(handle, initSettings, initSelection, initPalette)
+    syncStage3DScene(handle, initEval, initSelection, initPalette)
 
     const onDraggingChanged = (event: { value: unknown }) => {
       const dragging = Boolean(event.value)
@@ -229,7 +267,7 @@ export default function Stage3DViewport({
         const cur = latestRef.current
         const sel = cur.selection
         const obj = transform?.object
-        if (!sel || !obj || cur.readOnly) return
+        if (!sel || !obj || cur.readOnly || cur.isPlaying) return
         if (sel.kind === 'actor') {
           const nextPos: Vec3 = [
             round3(clamp(obj.position.x, -50, 50)),
@@ -256,7 +294,7 @@ export default function Stage3DViewport({
           ]
           cur.onCommitTransform(sel, { position: nextPos, rotation: nextRot, scale: nextScale })
         } else if (sel.kind === 'camera') {
-          const camCfg = cur.settings.cameras.find((c) => c.id === sel.id)
+          const camCfg = cur.evaluatedSettings.cameras.find((c) => c.id === sel.id)
           if (!camCfg) return
           const nextPos: Vec3 = [
             round3(clamp(obj.position.x, -80, 80)),
@@ -282,7 +320,7 @@ export default function Stage3DViewport({
     const onOrbitEnd = () => {
       rt.draggingOrbit = false
       const cur = latestRef.current
-      if (cur.viewMode === 'camera' && !cur.readOnly) {
+      if (cur.viewMode === 'camera' && !cur.readOnly && !cur.isPlaying) {
         const activeId = cur.settings.active_camera_id ?? cur.settings.cameras[0]?.id
         if (!activeId || !orbit) return
         const pos: Vec3 = [
@@ -356,8 +394,9 @@ export default function Stage3DViewport({
       const cur = latestRef.current
       if (handle) {
         applyStage3DTheme(handle, cur.palette)
-        syncStage3DScene(handle, cur.settings, cur.selection, cur.palette)
+        syncStage3DScene(handle, cur.evaluatedSettings, cur.selection, cur.palette)
       }
+      lastRafTs = 0
       if (!rafId) rafId = requestAnimationFrame(renderLoop)
     }
     dom.addEventListener('webglcontextlost', onContextLost, false)
@@ -376,8 +415,58 @@ export default function Stage3DViewport({
     })
     ro.observe(container)
 
-    const renderLoop = () => {
+    const renderLoop = (now: number) => {
       if (disposed || !renderer || !handle || !orbit) return
+      const cur = latestRef.current
+
+      if (cur.isPlaying && cur.settings.animation) {
+        const anim = cur.settings.animation
+        const dtMs = lastRafTs > 0 ? Math.min(100, Math.max(0, now - lastRafTs)) : 0
+        lastRafTs = now
+        let nextMs = cur.playheadRef.current + dtMs
+        let ended = false
+        if (nextMs >= anim.duration_ms) {
+          if (cur.loopPlayback) {
+            nextMs = anim.duration_ms > 0 ? nextMs % anim.duration_ms : 0
+          } else {
+            nextMs = anim.duration_ms
+            ended = true
+          }
+        }
+        cur.playheadRef.current = nextMs
+
+        // 零几何体分配：直接在 RAF 同帧更新骨骼与机位视锥矩阵
+        const evaluated = evaluateStage3DAtTime(cur.settings, nextMs)
+        applyStage3DEvaluatedPose(handle, evaluated, cur.selection)
+
+        if (cur.viewMode === 'camera' && !rt.draggingOrbit) {
+          const evCam =
+            evaluated.cameras.find((c) => c.id === evaluated.active_camera_id) ?? evaluated.cameras[0]
+          if (evCam) {
+            const baseFov = focalMmToVerticalFov(evCam.focal_mm)
+            const cropScale =
+              cur.cropRect && cur.cropRect.height > 0 ? cur.viewportHeight / cur.cropRect.height : 1
+            const adjustedFov =
+              2 * Math.atan(Math.tan((baseFov * DEG2RAD) / 2) * cropScale) * RAD2DEG
+            camera.fov = clamp(adjustedFov, 6, 130)
+            camera.position.set(evCam.position[0], evCam.position[1], evCam.position[2])
+            orbit.target.set(evCam.target[0], evCam.target[1], evCam.target[2])
+            camera.updateProjectionMatrix()
+          }
+        }
+
+        if (ended) {
+          lastUiSyncTs = now
+          cur.onPlayheadUiSync?.(Math.round(nextMs))
+          cur.onPlaybackEnded?.()
+        } else if (now - lastUiSyncTs >= 45) {
+          lastUiSyncTs = now
+          cur.onPlayheadUiSync?.(Math.round(nextMs))
+        }
+      } else {
+        lastRafTs = 0
+      }
+
       orbit.update()
       renderer.render(handle.scene, camera)
       rafId = requestAnimationFrame(renderLoop)
@@ -414,7 +503,7 @@ export default function Stage3DViewport({
     }
   }, [mountNonce])
 
-  // 热更新主题（不重建 WebGLRenderer；几何体同步由下方 effect 统一处理）
+  // 热更新主题（不重建 WebGLRenderer）
   useEffect(() => {
     const rt = runtimeRef.current
     if (!rt) return
@@ -422,47 +511,81 @@ export default function Stage3DViewport({
     rt.transform.setColors(palette.gizmoX, palette.gizmoY, palette.gizmoZ, palette.gizmoActive)
   }, [palette])
 
-  // 同步场景几何、选中对象与 TransformControls
+  // 仅当结构性成员或色板变化时重建网格（增删角色/道具/机位、换色、换手持物、换道具类型/画幅）
   useEffect(() => {
     const rt = runtimeRef.current
-    if (!rt || rt.draggingGizmo) return
+    if (!rt) return
+    const cur = latestRef.current
     rt.transform.detach()
-    syncStage3DScene(rt.handle, settings, selection, palette)
+    syncStage3DScene(rt.handle, cur.evaluatedSettings, cur.selection, palette)
+  }, [sceneStructureKey, palette])
+
+  // 姿态/时间轴采样、选区与 TransformControls 绑定（零网格重建，播放态自动解绑 Gizmo）
+  useEffect(() => {
+    const rt = runtimeRef.current
+    if (!rt) return
     rt.handle.camerasGroup.visible = viewMode === 'free'
 
-    // 绑定选中的变换轴（仅编辑模式、自由视角，且角色不支持 scale、机位仅支持 translate）
-    if (!readOnly && selection && viewMode === 'free') {
-      let targetObj: THREE.Object3D | undefined
-      let effectiveMode: Stage3DGizmoMode = gizmoMode
-      if (selection.kind === 'actor') {
-        targetObj = rt.handle.actorObjects.get(selection.id)
-        if (effectiveMode === 'scale') effectiveMode = 'translate'
-      } else if (selection.kind === 'prop') {
-        targetObj = rt.handle.propObjects.get(selection.id)
-      } else if (selection.kind === 'camera') {
-        targetObj = rt.handle.cameraObjects.get(selection.id)
-        effectiveMode = 'translate'
-      }
-      if (targetObj) {
-        rt.transform.setMode(effectiveMode)
-        rt.transform.showX = effectiveMode !== 'rotate' || selection.kind === 'prop'
-        rt.transform.showY = true
-        rt.transform.showZ = effectiveMode !== 'rotate' || selection.kind === 'prop'
-        rt.transform.setTranslationSnap(settings.grid_snap ? 0.25 : null)
-        rt.transform.setRotationSnap(settings.grid_snap ? 15 * DEG2RAD : null)
-        rt.transform.setScaleSnap(settings.grid_snap ? 0.1 : null)
+    if (isPlaying) {
+      rt.transform.detach()
+      return
+    }
+
+    if (!rt.draggingGizmo) {
+      applyStage3DEvaluatedPose(rt.handle, evaluatedSettings, selection)
+    }
+
+    if (readOnly || !selection || viewMode !== 'free') {
+      rt.transform.detach()
+      return
+    }
+
+    if (rt.draggingGizmo) return
+
+    let targetObj: THREE.Object3D | undefined
+    let effectiveMode: Stage3DGizmoMode = gizmoMode
+    if (selection.kind === 'actor') {
+      targetObj = rt.handle.actorObjects.get(selection.id)
+      if (effectiveMode === 'scale') effectiveMode = 'translate'
+    } else if (selection.kind === 'prop') {
+      targetObj = rt.handle.propObjects.get(selection.id)
+    } else if (selection.kind === 'camera') {
+      targetObj = rt.handle.cameraObjects.get(selection.id)
+      effectiveMode = 'translate'
+    }
+
+    if (targetObj) {
+      rt.transform.setMode(effectiveMode)
+      rt.transform.showX = effectiveMode !== 'rotate' || selection.kind === 'prop'
+      rt.transform.showY = true
+      rt.transform.showZ = effectiveMode !== 'rotate' || selection.kind === 'prop'
+      rt.transform.setTranslationSnap(settings.grid_snap ? 0.25 : null)
+      rt.transform.setRotationSnap(settings.grid_snap ? 15 * DEG2RAD : null)
+      rt.transform.setScaleSnap(settings.grid_snap ? 0.1 : null)
+      if (rt.transform.object !== targetObj) {
         rt.transform.attach(targetObj)
       }
+    } else {
+      rt.transform.detach()
     }
-  }, [settings, selection, gizmoMode, viewMode, readOnly, palette])
+  }, [
+    evaluatedSettings,
+    settings.grid_snap,
+    selection,
+    gizmoMode,
+    viewMode,
+    readOnly,
+    isPlaying,
+    sceneStructureKey,
+    palette,
+  ])
 
-  // 同步机位取景模式相机参数
+  // 同步机位取景模式相机参数（暂停态）
   useEffect(() => {
     const rt = runtimeRef.current
-    if (!rt || rt.draggingOrbit) return
+    if (!rt || rt.draggingOrbit || isPlaying) return
     if (viewMode === 'camera' && activeCamera) {
       const baseFov = focalMmToVerticalFov(activeCamera.focal_mm)
-      // 若裁切框高度小于视口高度，放大视口 FOV 使裁切框内部严格等于目标机位 FOV
       const cropScale = cropRect && cropRect.height > 0 ? viewportSize.height / cropRect.height : 1
       const adjustedFov =
         2 * Math.atan(Math.tan((baseFov * DEG2RAD) / 2) * cropScale) * RAD2DEG
@@ -475,7 +598,7 @@ export default function Stage3DViewport({
       rt.camera.fov = 42
       rt.camera.updateProjectionMatrix()
     }
-  }, [viewMode, activeCamera, cropRect, viewportSize.height])
+  }, [viewMode, activeCamera, cropRect, viewportSize.height, isPlaying])
 
   if (webglError) {
     return (
@@ -553,6 +676,7 @@ export default function Stage3DViewport({
               }}
             >
               {activeCamera.name} · {Math.round(activeCamera.focal_mm)}mm · {activeCamera.aspect_ratio}
+              {settings.animation ? ` · ${(playheadMs / 1000).toFixed(2)}s` : ''}
             </span>
           </div>
         </div>
