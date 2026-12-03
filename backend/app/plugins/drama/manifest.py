@@ -6,6 +6,7 @@ from app.plugins.drama.agent_tools import DRAMA_AGENT_TOOLS
 from app.plugins.drama.api import assets, canvas, episodes, images, media_exports, references, tasks, videos
 from app.plugins.drama.canvas_export_handler import CanvasExportHandler
 from app.plugins.drama.canvas_handler import CanvasHandler
+from app.plugins.drama.canvas_lip_sync_handler import CanvasLipSyncHandler
 from app.plugins.drama.canvas_transfer import CANVAS_TRANSFER_RULES
 from app.plugins.drama.canvas_video_erase_handler import CanvasVideoEraseHandler
 from app.plugins.drama.handlers import DramaHandler
@@ -34,6 +35,7 @@ MANIFEST = PluginManifest(
         CanvasHandler(),
         CanvasExportHandler(),
         CanvasVideoEraseHandler(),
+        CanvasLipSyncHandler(),
     ),
     transfer_rules=TRANSFER_RULES + CANVAS_TRANSFER_RULES,
     not_exported={

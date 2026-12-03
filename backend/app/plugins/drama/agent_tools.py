@@ -37,6 +37,7 @@ from app.plugins.drama.canvas_schemas import (
     CANVAS_TEXT_MAX,
     CanvasExportTaskRequest,
     CanvasLightingSettings,
+    CanvasLipSyncSettings,
     CanvasOpsRequest,
     CanvasTimelineIn,
     CanvasWritebackEpisodeShotsRequest,
@@ -52,6 +53,7 @@ from app.plugins.drama.canvas_schemas import (
     TimelineSubtitleIn,
     UUIDStr,
     VideoAspectRatio,
+    VideoNodeMode,
     VideoResolution,
     validate_node_settings,
 )
@@ -454,6 +456,15 @@ def _format_canvas_node(n: Any, *, text_limit: int, compact: bool, omit_settings
         item["is_stale"] = n.is_stale
     if duration_ms is not None or n.type in ("video", "audio") or not compact:
         item["duration_ms"] = duration_ms
+    if n.type == "video":
+        if (n.settings or {}).get("video_mode") == "lip_sync":
+            item["video_mode"] = "lip_sync"
+        if (
+            n.current_result
+            and isinstance(n.current_result.params, dict)
+            and n.current_result.params.get("operation") == "lip_sync"
+        ):
+            item["lip_synced"] = True
     if script_shot_count is not None or not compact:
         item["script_shot_count"] = script_shot_count
     return item
@@ -817,6 +828,12 @@ class AgentNodeSettings(EmptyArgs):
     speed: float | None = Field(default=None, ge=0.5, le=2.0, description="音频语速：0.5 到 2.0")
     emotion: str | None = Field(default=None, max_length=32, description="音频情绪标签")
     generate_audio: bool | None = Field(default=None, description="视频节点是否开启原生音轨")
+    video_mode: VideoNodeMode | None = Field(
+        default=None, description="仅视频节点：generate（普通生成）| lip_sync（后配音对口型）"
+    )
+    lip_sync: CanvasLipSyncSettings | None = Field(
+        default=None, description="仅视频节点：后配音对口型参数（face_box/start_ms/end_ms/sync_mode）"
+    )
     title: str | None = Field(default=None, max_length=100, description="仅便签节点：标题")
     color: NoteColor | None = Field(default=None, description="仅便签节点：6 种语义底色，默认 amber")
     inject_spatial_prompt: bool | None = Field(
@@ -943,7 +960,7 @@ class AgentBuildEdgeItem(EmptyArgs):
     role: EdgeRole = Field(
         default="default",
         description=(
-            "连线角色：default（text/script 连下游节点必用）| "
+            "连线角色：default（text/script 连下游节点，或普通 video 连下游对口型 video 必用）| "
             "reference（image 或造型/场景/道具引用 → script/image/video，或 stage3d → image/video）| "
             "first_frame / last_frame（image/stage3d → video）| audio（仅 audio → video）"
         ),
@@ -1208,7 +1225,7 @@ class AgentEdgeUpdateItem(EmptyArgs):
     to_node_id: UUIDStr
     role: EdgeRole = Field(
         description=(
-            "连线角色：default（text/script 连下游必用）| "
+            "连线角色：default（text/script 连下游或普通 video 连下游对口型 video 必用）| "
             "reference（仅 image/资产引用 → script/image/video）| "
             "first_frame / last_frame（仅 image → video）| audio（仅 audio → video）"
         ),
@@ -2994,7 +3011,8 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
         description=(
             "在短剧画布中批量新建分组、节点（text/script/image/audio/video/note/stage3d 或资产引用）和角色连线，"
             "自动按拓扑排布防重叠坐标；stage3d 支持通过 stage3d_preset、stage3d_scene_spec（定制人数/站位/道具/机位）"
-            "与 stage3d_choreography（动作节拍编舞）初始化；text/script 连下游用 role='default'，"
+            "与 stage3d_choreography（动作节拍编舞）初始化；"
+            "text/script 连下游与普通 video 连下游对口型 video 用 role='default'，"
             "reference 用于 image/资产引用→script/image/video 或 stage3d→image/video，"
             "first_frame/last_frame 用于 image/stage3d→video，audio 仅用于 audio→video，"
             "note 不可连线，stage3d 仅作为上游构图参考源不可连入（需用户确认）。"

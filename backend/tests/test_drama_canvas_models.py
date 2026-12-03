@@ -27,12 +27,12 @@ from tests.test_project_transfer import _backup, _import
 from tests.test_serialization_concurrency import settings_overrides as settings_overrides
 from tests.test_task_worker_migration import migration_db as migration_db
 
-EMPTY = {"text": None, "image": None, "video": None, "audio": None}
+EMPTY = {"text": None, "image": None, "video": None, "audio": None, "lip_sync": None}
 
 
 def _model_values(response):
     result = response.json()
-    assert set(result) == {"text", "image", "video", "audio", "instances"}
+    assert set(result) == {"text", "image", "video", "audio", "lip_sync", "instances"}
     assert set(result["instances"]) == set(EMPTY)
     for kind in EMPTY:
         assert (result["instances"][kind] is None) == (result[kind] is None)
@@ -69,10 +69,11 @@ async def test_canvas_models_private_per_user_and_canvas(app, client, make_clien
         image_id, _ = await _add_config(db, author, "image")
         video_id, _ = await _add_config(db, author, "video")
         audio_id, _ = await _add_config(db, author, "audio")
+        lip_sync_id, _ = await _add_config(db, author, "lip_sync")
         editor_text_id, _ = await _add_config(db, uid, "text")
         editor_audio_id, _ = await _add_config(db, uid, "audio")
 
-    saved = {"text": text_id, "image": image_id, "video": video_id, "audio": audio_id}
+    saved = {"text": text_id, "image": image_id, "video": video_id, "audio": audio_id, "lip_sync": lip_sync_id}
     patched = await client.patch(path, json=saved)
     assert patched.is_success and _model_values(patched) == saved
     assert "no-store" in patched.headers["cache-control"]
@@ -88,7 +89,9 @@ async def test_canvas_models_private_per_user_and_canvas(app, client, make_clien
         client.patch(path, json={"audio": audio_id}),
     )
     assert r1.is_success and r2.is_success, (r1.text, r2.text)
-    assert _model_values(await client.patch(path, json={"image": image_id, "video": video_id})) == saved
+    assert _model_values(
+        await client.patch(path, json={"image": image_id, "video": video_id, "lip_sync": lip_sync_id})
+    ) == saved
 
     # 同剧第二张画布与协作者之间严格隔离
     second_cid = (await client.post(f"{BASE}/series/{sid}/canvases", json={"name": "第二画布"})).json()["id"]
@@ -125,13 +128,15 @@ async def test_canvas_models_private_per_user_and_canvas(app, client, make_clien
     assert (await client.get(path, headers=mismatch)).status_code == 409
     assert (await client.patch(path, json={"text": None}, headers=mismatch)).status_code == 409
 
-    # 单项清空保留其余三项；改类自动投影为空；删除触发 SET NULL
+    # 单项清空保留其余四项；改类自动投影为空；删除触发 SET NULL
     assert _model_values(await client.patch(path, json={"image": None})) == {**saved, "image": None}
     async with app.state.sessionmaker.begin() as db:
         (await db.get(AIConfig, video_id)).model_type = "image"
-    assert _model_values(await client.get(path)) == {**EMPTY, "text": text_id, "audio": audio_id}
+    assert _model_values(await client.get(path)) == {
+        **EMPTY, "text": text_id, "audio": audio_id, "lip_sync": lip_sync_id
+    }
     assert (await client.delete(f"/api/v1/ai-configs/{text_id}")).is_success
-    assert _model_values(await client.get(path)) == {**EMPTY, "audio": audio_id}
+    assert _model_values(await client.get(path)) == {**EMPTY, "audio": audio_id, "lip_sync": lip_sync_id}
 
     # 单书备份排除个人画布模型偏好
     backup = await _backup(client, pid)
@@ -155,9 +160,14 @@ async def test_canvas_models_migration_0093_and_snapshot_restore(migration_db, t
         def _check_shape(conn):
             view = inspect(conn)
             assert view.get_pk_constraint(table.name)["constrained_columns"] == ["canvas_id", "user_id"]
-            assert {k["name"]: k["options"].get("ondelete") for k in view.get_foreign_keys(table.name)} == {
-                k.name: k.ondelete for k in table.foreign_key_constraints
+            # 0093 冻结 4 类模型偏好外键（lip_sync_config_id 由 0095 新增）
+            expected_0093_fks = {
+                k.name: k.ondelete
+                for k in table.foreign_key_constraints
+                if k.name != "fk_drama_canvas_model_preferences_lip_sync_config_id_ai_configs"
             }
+            actual_0093_fks = {k["name"]: k["options"].get("ondelete") for k in view.get_foreign_keys(table.name)}
+            assert actual_0093_fks == expected_0093_fks
 
         await db.run_sync(_check_shape)
         await db.execute(User.__table__.insert().values(id=2, username="editor", password_hash="synthetic"))

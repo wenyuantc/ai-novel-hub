@@ -138,6 +138,15 @@ async def delete_video(db, actor, version_id):
     for ids, params in exports:
         if row.id in ids or row.media_object_id in params.get("object_ids", []):
             raise ConflictError("该视频正在用于成片导出，请先取消导出任务后再删除")
+    from app.plugins.drama.services.media_lifecycle import require_shot_media_not_used_by_lip_sync
+
+    await require_shot_media_not_used_by_lip_sync(
+        db,
+        series.project_id,
+        shot_ids={row.shot_id},
+        shot_video_ids={row.id},
+        media_object_ids={row.media_object_id} if row.media_object_id else set(),
+    )
     selected, shot_id = row.is_selected, row.shot_id
     await discard_media(db, series.project_id, [row])
     await db.delete(row)

@@ -65,6 +65,7 @@ class AssembledInputs:
     image_nodes: list[dict[str, Any]] = field(default_factory=list)
     dropped_image_nodes: list[dict[str, Any]] = field(default_factory=list)
     audio_nodes: list[dict[str, Any]] = field(default_factory=list)
+    video_nodes: list[dict[str, Any]] = field(default_factory=list)
     unready_nodes: list[dict[str, Any]] = field(default_factory=list)
     max_reference_images: int | None = None
     input_fingerprint: str = ""
@@ -142,9 +143,11 @@ def assemble_inputs(
     last_frame_node: dict[str, Any] | None = None
     raw_ref_images: list[dict[str, Any]] = []
     audio_nodes: list[dict[str, Any]] = []
+    video_nodes: list[dict[str, Any]] = []
     unready_nodes: list[dict[str, Any]] = []
     seen_ref_media: set[str] = set()
     seen_audio_media: set[str] = set()
+    seen_video_media: set[str] = set()
     fp_upstreams: list[FingerprintUpstream] = []
 
     for item in ordered:
@@ -241,6 +244,27 @@ def assemble_inputs(
                     "role": item.edge_role or "audio",
                 }
             )
+        elif out_kind == "video":
+            if not item.media_object_id:
+                unready_nodes.append(
+                    {
+                        "node_id": item.node_id,
+                        "reason": f"上游源视频节点（{label}）尚无可用视频结果",
+                        "code": "canvas_upstream_not_ready",
+                    }
+                )
+                continue
+            if item.media_object_id in seen_video_media:
+                continue
+            seen_video_media.add(item.media_object_id)
+            video_nodes.append(
+                {
+                    "node_id": item.node_id,
+                    "media_object_id": item.media_object_id,
+                    "label": label,
+                    "role": item.edge_role or "default",
+                }
+            )
 
     limit = max_reference_images if max_reference_images is not None else 2**31 - 1
     reserved = (1 if first_frame_node is not None else 0) + (1 if last_frame_node is not None else 0)
@@ -272,6 +296,7 @@ def assemble_inputs(
         image_nodes=image_nodes,
         dropped_image_nodes=dropped_image_nodes,
         audio_nodes=audio_nodes,
+        video_nodes=video_nodes,
         unready_nodes=unready_nodes,
         max_reference_images=max_reference_images,
         input_fingerprint=fingerprint,
@@ -325,6 +350,11 @@ async def load_upstream_snapshots(
         for row in results_by_id.values()
         if row.kind == "audio" and row.media_object_id
     }
+    candidate_videos = {
+        row.media_object_id
+        for row in results_by_id.values()
+        if row.kind == "video" and row.media_object_id
+    }
     valid_media: set[str] = set()
     if candidate_images:
         valid_media |= set(
@@ -353,6 +383,23 @@ async def load_upstream_snapshots(
                     MediaObject.scope == "project",
                     MediaObject.plugin_id == "drama",
                     MediaObject.kind == "audio",
+                    MediaObject.parent_id.is_(None),
+                    MediaObject.status == "ready",
+                    MediaObject.deleted_at.is_(None),
+                )
+            )
+        )
+    valid_video: set[str] = set()
+    if candidate_videos:
+        valid_video |= set(
+            await db.scalars(
+                select(MediaObject.id).where(
+                    MediaObject.id.in_(candidate_videos),
+                    MediaObject.project_id == series.project_id,
+                    MediaObject.owner_user_id == owner_user_id,
+                    MediaObject.scope == "project",
+                    MediaObject.plugin_id == "drama",
+                    MediaObject.kind == "video",
                     MediaObject.parent_id.is_(None),
                     MediaObject.status == "ready",
                     MediaObject.deleted_at.is_(None),
@@ -465,6 +512,18 @@ async def load_upstream_snapshots(
                 UpstreamNodeSnapshot(
                     node_id=up.id,
                     node_type="audio",
+                    x=up.x,
+                    y=up.y,
+                    edge_role=edge_role,
+                    media_object_id=media_id,
+                )
+            )
+        elif up.type == "video":
+            media_id = cur.media_object_id if cur is not None and cur.media_object_id in valid_video else None
+            snapshots.append(
+                UpstreamNodeSnapshot(
+                    node_id=up.id,
+                    node_type="video",
                     x=up.x,
                     y=up.y,
                     edge_role=edge_role,
@@ -592,10 +651,38 @@ async def preview_node_inputs(
         "image_nodes": assembled.image_nodes,
         "dropped_image_nodes": assembled.dropped_image_nodes,
         "audio_nodes": assembled.audio_nodes,
+        "video_nodes": assembled.video_nodes,
         "unready_nodes": assembled.unready_nodes,
         "max_reference_images": assembled.max_reference_images,
         "input_fingerprint": assembled.input_fingerprint,
     }
+
+
+async def require_video_not_lip_sync_mode(db: AsyncSession, canvas_id: int, node: DramaCanvasNode) -> None:
+    """入口与写锁内共用的模式消歧守卫：对口型模式或带有上游源视频连线的视频节点禁止运行普通视频生成。"""
+    if node.type != "video":
+        return
+    if (node.settings or {}).get("video_mode") == "lip_sync":
+        raise BadRequestError(
+            "该视频节点已切换为「对口型模式」，请使用对口型入口或一键重跑对口型",
+            extra={"code": "video_node_lip_sync_mode"},
+        )
+    has_upstream_video = await db.scalar(
+        select(DramaCanvasEdge.source_id)
+        .join(DramaCanvasNode, DramaCanvasNode.id == DramaCanvasEdge.source_id)
+        .where(
+            DramaCanvasEdge.canvas_id == canvas_id,
+            DramaCanvasEdge.target_id == node.id,
+            DramaCanvasNode.type == "video",
+            DramaCanvasNode.ref_type.is_(None),
+        )
+        .limit(1)
+    )
+    if has_upstream_video is not None:
+        raise BadRequestError(
+            "该视频节点已连入上游源视频，请切换为「对口型模式」并通过对口型入口运行，或先断开上游视频连线",
+            extra={"code": "video_node_has_upstream_video"},
+        )
 
 
 async def start_run(
@@ -631,6 +718,8 @@ async def start_run(
                 extra={"code": "stage3d_video_readonly_run"},
             )
     node_settings = node.settings or {}
+    if node.type == "video":
+        await require_video_not_lip_sync_mode(db, canvas.id, node)
     count = body.count
     if count == 1 and node.type == "image" and node_settings.get("candidate_count") in (2, 4):
         count = int(node_settings["candidate_count"])

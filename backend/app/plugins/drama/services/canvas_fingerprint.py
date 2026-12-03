@@ -47,6 +47,38 @@ def compute_character_sheet_fingerprint(source_object_id: str | None) -> str:
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()[:24]
 
 
+def normalize_lip_sync_options_for_fingerprint(raw: dict[str, Any] | None) -> dict[str, Any]:
+    """规范化对口型纯参数，保证默认值省略与显式传入生成一致指纹。"""
+    if not isinstance(raw, dict):
+        return {"sync_mode": "cut_off"}
+    normalized: dict[str, Any] = {"sync_mode": raw.get("sync_mode") or "cut_off"}
+    face_box = raw.get("face_box")
+    if isinstance(face_box, dict):
+        normalized["face_box"] = {
+            k: round(float(face_box[k]), 6) for k in ("x", "y", "w", "h") if k in face_box
+        }
+    if raw.get("start_ms") is not None:
+        normalized["start_ms"] = int(raw["start_ms"])
+    if raw.get("end_ms") is not None:
+        normalized["end_ms"] = int(raw["end_ms"])
+    return normalized
+
+
+def compute_lip_sync_fingerprint(
+    source_video_object_id: str | None,
+    source_audio_object_id: str | None,
+    lip_sync_options: dict[str, Any] | None,
+) -> str:
+    """计算对口型结果的依赖指纹（源视频、目标音频与规范化对口型参数）。"""
+    payload = {
+        "kind": "lip_sync",
+        "source_video_object_id": source_video_object_id or "",
+        "source_audio_object_id": source_audio_object_id or "",
+        "lip_sync": normalize_lip_sync_options_for_fingerprint(lip_sync_options),
+    }
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()[:24]
+
+
 @dataclass(frozen=True)
 class FingerprintUpstream:
     node_id: str
@@ -271,6 +303,57 @@ def compute_canvas_stale_map(
                     if ref_deleted or media_changed:
                         stale_map[nid] = (True, "角色参考造型图已更新，建议重新生成设定表")
                         continue
+                if any_upstream_stale:
+                    stale_map[nid] = (True, "上游链路存在过期节点，建议按序重跑")
+                    continue
+            elif fp_kind == "lip_sync":
+                ls_mode = params.get("lip_sync_mode") or (
+                    "downstream"
+                    if isinstance(params.get("source_video_node_id"), str) and params.get("source_video_node_id") != nid
+                    else "in_place"
+                )
+                frozen_video_nid = params.get("source_video_node_id")
+                frozen_video_oid = params.get("source_video_object_id")
+                frozen_audio_nid = params.get("source_audio_node_id")
+                frozen_audio_oid = params.get("source_audio_object_id")
+
+                # 1. 校验当前实际音频入边（改接、断开或配音重生成均立即标脏）
+                audio_in = [src_id for src_id, _ in incoming_edges if outputs[src_id][0] == "audio"]
+                if not audio_in or audio_in[0] != frozen_audio_nid:
+                    stale_map[nid] = (True, "上游配音连线已变更或断开，建议重新对口型")
+                    continue
+                _, audio_deleted, _, cur_audio_oid, _ = outputs[audio_in[0]]
+                if audio_deleted or cur_audio_oid != frozen_audio_oid:
+                    stale_map[nid] = (True, "上游配音已更新，建议重新对口型")
+                    continue
+
+                # 2. 下游 DAG 模式同时校验当前实际源视频入边（含分镜引用派生）
+                if ls_mode == "downstream":
+                    if params.get("from_ref_type") == "shot":
+                        if not isinstance(frozen_video_nid, str) or frozen_video_nid not in incoming_ids:
+                            stale_map[nid] = (True, "上游源分镜连线已变更或断开，建议重新对口型")
+                            continue
+                        _, vid_deleted, _, cur_video_oid, _ = outputs[frozen_video_nid]
+                        if vid_deleted or cur_video_oid != frozen_video_oid:
+                            stale_map[nid] = (True, "上游源分镜视频已更新，建议重新对口型")
+                            continue
+                    else:
+                        video_in = [src_id for src_id, _ in incoming_edges if outputs[src_id][0] == "video"]
+                        if not video_in or video_in[0] != frozen_video_nid:
+                            stale_map[nid] = (True, "上游源视频连线已变更或断开，建议重新对口型")
+                            continue
+                        _, vid_deleted, _, cur_video_oid, _ = outputs[video_in[0]]
+                        if vid_deleted or cur_video_oid != frozen_video_oid:
+                            stale_map[nid] = (True, "上游源视频已更新，建议重新对口型")
+                            continue
+
+                # 3. 校验节点对口型参数是否变更
+                cur_ls = normalize_lip_sync_options_for_fingerprint((node.settings or {}).get("lip_sync"))
+                frozen_ls = normalize_lip_sync_options_for_fingerprint(params.get("lip_sync"))
+                if canonical_json(cur_ls) != canonical_json(frozen_ls):
+                    stale_map[nid] = (True, "对口型参数已变更，建议重新对口型")
+                    continue
+
                 if any_upstream_stale:
                     stale_map[nid] = (True, "上游链路存在过期节点，建议按序重跑")
                     continue

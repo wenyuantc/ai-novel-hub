@@ -736,9 +736,36 @@ def _migrate_v24_to_v25(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _migrate_v25_to_v26(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        nodes = tables.get("drama_canvas_nodes")
+        video_node_ids: set[Any] = set()
+        if isinstance(nodes, list):
+            for row in nodes:
+                if not isinstance(row, dict):
+                    continue
+                if row.get("type") == "video" and row.get("ref_type") is None and "id" in row:
+                    video_node_ids.add(row["id"])
+                settings = row.get("settings")
+                if isinstance(settings, dict) and ("video_mode" in settings or "lip_sync" in settings):
+                    raise BadRequestError("旧版备份不支持短剧画布视频对口型配置，请使用原始版本文件")
+        edges = tables.get("drama_canvas_edges")
+        if isinstance(edges, list) and video_node_ids:
+            for row in edges:
+                if (
+                    isinstance(row, dict)
+                    and row.get("source_id") in video_node_ids
+                    and row.get("target_id") in video_node_ids
+                ):
+                    raise BadRequestError("旧版备份不支持短剧画布视频对口型连线，请使用原始版本文件")
+    return data
+
+
 def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
     """按版本逐级升级到当前版本。"""
     # 必须先检查原始文件，不能让较早的迁移把未来资料静默丢弃。
+    if version < 26:
+        _migrate_v25_to_v26(data)
     if version < 25:
         _migrate_v24_to_v25(data)
     if version < 24:
@@ -784,6 +811,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         22: _migrate_v22_to_v23,
         23: _migrate_v23_to_v24,
         24: _migrate_v24_to_v25,
+        25: _migrate_v25_to_v26,
     }
     while version < VERSION:
         data = steps[version](data)

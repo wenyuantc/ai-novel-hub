@@ -66,10 +66,46 @@
     "allowed": false
   },
   {
-    "name": "普通视频连任意节点拒绝",
+    "name": "普通视频连普通视频允许",
     "nodes": [
       { "id": "n1", "type": "video", "ref_type": null },
       { "id": "n2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "普通视频连普通视频重复源视频拒绝",
+    "nodes": [
+      { "id": "v1", "type": "video", "ref_type": null },
+      { "id": "v2", "type": "video", "ref_type": null },
+      { "id": "target", "type": "video", "ref_type": null }
+    ],
+    "edges": [
+      { "source_id": "v1", "target_id": "target", "role": "default" }
+    ],
+    "source": "v2",
+    "target": "target",
+    "allowed": false
+  },
+  {
+    "name": "普通视频连音频拒绝",
+    "nodes": [
+      { "id": "n1", "type": "video", "ref_type": null },
+      { "id": "n2", "type": "audio", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "普通视频连分镜引用拒绝",
+    "nodes": [
+      { "id": "n1", "type": "video", "ref_type": null },
+      { "id": "n2", "type": "video", "ref_type": "shot" }
     ],
     "edges": [],
     "source": "n1",

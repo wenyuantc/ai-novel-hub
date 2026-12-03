@@ -40,6 +40,8 @@ LightingContrastRatio = Literal["1:1", "2:1", "4:1", "8:1", "16:1"]
 LightingGelColor = Literal["none", "warm_amber", "cool_blue", "cyan", "magenta", "red", "emerald"]
 SubtitlePosition = Literal["bottom", "middle", "top"]
 VideoEraseMode = Literal["ffmpeg_delogo", "external_api"]
+VideoNodeMode = Literal["generate", "lip_sync"]
+LipSyncSyncMode = Literal["cut_off", "loop", "bounce", "silence"]
 VALID_GRID_SHAPES: frozenset[tuple[int, int]] = frozenset({(3, 1), (2, 2), (2, 3), (3, 2), (3, 3)})
 
 CANVAS_TEXT_MAX = 20_000
@@ -197,6 +199,38 @@ class CanvasLightingSettings(StrictModel):
         return self
 
 
+class CanvasFaceBox(StrictModel):
+    """对口型归一化人脸/角色区域矩形（严格有限浮点数，拒绝布尔与非有限值）。"""
+
+    x: Annotated[float, Field(strict=True, ge=0.0, lt=1.0, allow_inf_nan=False)]
+    y: Annotated[float, Field(strict=True, ge=0.0, lt=1.0, allow_inf_nan=False)]
+    w: Annotated[float, Field(strict=True, gt=0.0, le=1.0, allow_inf_nan=False)]
+    h: Annotated[float, Field(strict=True, gt=0.0, le=1.0, allow_inf_nan=False)]
+
+    @model_validator(mode="after")
+    def check_bounds(self):
+        if self.x + self.w > 1.0001 or self.y + self.h > 1.0001:
+            raise ValueError("人脸区域不能超出视频画面边界")
+        self.w = min(float(self.w), 1.0 - float(self.x))
+        self.h = min(float(self.h), 1.0 - float(self.y))
+        return self
+
+
+class CanvasLipSyncSettings(StrictModel):
+    """视频节点对口型纯参数配置（绝不保存节点 UUID 或结果 ID，天然兼容工作流与单书备份）。"""
+
+    face_box: CanvasFaceBox | None = None
+    start_ms: Annotated[int, Field(strict=True, ge=0, le=3_600_000)] | None = None
+    end_ms: Annotated[int, Field(strict=True, gt=0, le=3_600_000)] | None = None
+    sync_mode: LipSyncSyncMode = "cut_off"
+
+    @model_validator(mode="after")
+    def check_times(self):
+        if self.end_ms is not None and self.end_ms <= (self.start_ms or 0):
+            raise ValueError("对口型结束时间必须大于开始时间")
+        return self
+
+
 class CanvasNodeSettings(StrictModel):
     """节点生成参数；全部可选，未填时按节点类型与剧设置取默认。"""
 
@@ -217,6 +251,8 @@ class CanvasNodeSettings(StrictModel):
     speed: Annotated[float, Field(ge=0.5, le=2.0)] | None = None
     emotion: Annotated[str, Field(max_length=32)] | None = None
     generate_audio: bool | None = None
+    video_mode: VideoNodeMode | None = None
+    lip_sync: CanvasLipSyncSettings | None = None
     title: Annotated[str, Field(max_length=100)] | None = None
     color: NoteColor | None = None
     inject_spatial_prompt: bool | None = None
@@ -274,9 +310,17 @@ def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any
         if forbidden:
             raise ValueError("图片节点仅支持设置画幅、候选张数、宫格/设定表、电影布光、空间提示词开关与模型配置")
     elif node_type == "video":
-        forbidden = set(cleaned) - {"aspect_ratio", "duration_seconds", "resolution", "ai_config_id", "generate_audio"}
+        forbidden = set(cleaned) - {
+            "aspect_ratio",
+            "duration_seconds",
+            "resolution",
+            "ai_config_id",
+            "generate_audio",
+            "video_mode",
+            "lip_sync",
+        }
         if forbidden:
-            raise ValueError("视频节点仅支持设置画幅、时长、分辨率、音轨开关与模型配置")
+            raise ValueError("视频节点仅支持设置画幅、时长、分辨率、音轨开关、模式、对口型参数与模型配置")
         if "aspect_ratio" in cleaned and cleaned["aspect_ratio"] not in {"16:9", "9:16", "1:1"}:
             raise ValueError("视频节点画幅仅支持 16:9、9:16 或 1:1")
     elif node_type == "audio":
@@ -1195,7 +1239,51 @@ class CanvasVideoEraseCapabilitiesOut(StrictModel):
     supports_openai_compat_config: bool = True
 
 
-CanvasModelKind = Literal["text", "image", "video", "audio"]
+class CanvasVideoLipSyncRequest(StrictModel):
+    """发起视频对口型请求；纯参数总是回写目标节点 settings.lip_sync，统一单一真相。"""
+
+    audio_node_id: UUIDStr | None = None
+    audio_result_id: PositiveId | None = None
+    source_video_node_id: UUIDStr | None = None
+    source_result_id: PositiveId | None = None
+    output_mode: Literal["new_version", "new_node"] = "new_version"
+    face_box: CanvasFaceBox | None = None
+    start_ms: Annotated[int, Field(strict=True, ge=0, le=3_600_000)] | None = None
+    end_ms: Annotated[int, Field(strict=True, gt=0, le=3_600_000)] | None = None
+    sync_mode: LipSyncSyncMode = "cut_off"
+    ai_config_id: PositiveId | None = None
+    expected_config_instance_key: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    )
+
+    @model_validator(mode="after")
+    def check_times(self):
+        if self.end_ms is not None and self.end_ms <= (self.start_ms or 0):
+            raise ValueError("对口型结束时间必须大于开始时间")
+        return self
+
+
+class CanvasVideoLipSyncOut(StrictModel):
+    canvas: CanvasDetailOut
+    task: TaskOut
+    node: CanvasNodeOut
+    result: CanvasResultOut
+
+
+class CanvasVideoLipSyncCapabilitiesOut(StrictModel):
+    available: bool = False
+    provider: str | None = None
+    input_transport: Literal["signed_url", "multipart_upload", "auto"] | None = None
+    supports_face_box: bool = False
+    supports_time_range: bool = False
+    supports_sync_mode: bool = False
+    supported_sync_modes: list[LipSyncSyncMode] = Field(default_factory=list)
+    max_video_seconds: int | None = None
+    has_public_media_url: bool = False
+
+
+CanvasModelKind = Literal["text", "image", "video", "audio", "lip_sync"]
 
 
 class CanvasModels(StrictModel):
@@ -1203,6 +1291,7 @@ class CanvasModels(StrictModel):
     image: ConfigId | None = None
     video: ConfigId | None = None
     audio: ConfigId | None = None
+    lip_sync: ConfigId | None = None
 
 
 class CanvasModelsPatch(CanvasModels):

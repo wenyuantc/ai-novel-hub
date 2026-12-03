@@ -122,12 +122,23 @@ def collect_ready_video_clips(
     default_transition: Literal["cut", "fade", "dissolve"] = "cut",
     default_transition_ms: int = 400,
 ) -> list[TimelineClipIn]:
-    """按严格全序拓扑收集画布全部就绪视频节点，生成确定性 clip ID。"""
+    """按严格全序拓扑收集画布处理链末端就绪视频节点（排除被下游就绪视频消费的中间源视频），生成确定性 clip ID。"""
     ready_videos = [n for n in detail.nodes if resolve_video_media(n) is not None]
     if not ready_videos:
         return []
+    ready_ids = {n.id for n in ready_videos}
+    # 末端优先：若某就绪视频节点有连向同画布另一就绪普通视频节点（如对口型下游产物）的出边，则自动收集时排除该中间源。
+    ordinary_video_ready_ids = {n.id for n in ready_videos if n.type == "video" and n.ref_type is None}
+    consumed_sources = {
+        e.source_id
+        for e in detail.edges
+        if e.source_id in ready_ids and e.target_id in ordinary_video_ready_ids and e.source_id != e.target_id
+    }
+    terminal_videos = [n for n in ready_videos if n.id not in consumed_sources]
+    if not terminal_videos:
+        terminal_videos = ready_videos
     ranks = compute_topological_ranks(detail.nodes, detail.edges)
-    ordered = sorted(ready_videos, key=lambda n: node_total_order_key(n, ranks))[:MAX_CLIPS]
+    ordered = sorted(terminal_videos, key=lambda n: node_total_order_key(n, ranks))[:MAX_CLIPS]
     clips: list[TimelineClipIn] = []
     for idx, node in enumerate(ordered):
         clips.append(

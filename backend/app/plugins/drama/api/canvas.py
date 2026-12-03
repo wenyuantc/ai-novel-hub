@@ -45,6 +45,9 @@ from app.plugins.drama.canvas_schemas import (
     CanvasSummaryOut,
     CanvasVideoEraseCapabilitiesOut,
     CanvasVideoEraseRequest,
+    CanvasVideoLipSyncCapabilitiesOut,
+    CanvasVideoLipSyncOut,
+    CanvasVideoLipSyncRequest,
     CanvasWorkflowCreate,
     CanvasWorkflowOut,
     CanvasWorkflowPatch,
@@ -59,6 +62,7 @@ from app.plugins.drama.services import (
     canvas_comments,
     canvas_export,
     canvas_image_edit,
+    canvas_lip_sync,
     canvas_media,
     canvas_models,
     canvas_refs,
@@ -420,6 +424,31 @@ async def erase_canvas_node_video(
     engine: TaskEngineDep,
 ):
     return await canvas_video_erase.start_video_erase(db, engine, user.id, cid, nid, body)
+
+
+@router.get("/canvases/{cid}/lip-sync/capabilities", response_model=CanvasVideoLipSyncCapabilitiesOut)
+async def canvas_lip_sync_capabilities(
+    cid: ResourceId,
+    user: CurrentUser,
+    db: DbDep,
+    settings: SettingsDep,
+    ai_config_id: int | None = Query(default=None, gt=0, le=2_147_483_647),
+):
+    return await canvas_lip_sync.get_lip_sync_capabilities(
+        db, user.id, cid, ai_config_id=ai_config_id, settings=settings
+    )
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/lip-sync", status_code=202, response_model=CanvasVideoLipSyncOut)
+async def lip_sync_canvas_node_video(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasVideoLipSyncRequest,
+    user: EditorUser,
+    db: DbDep,
+    engine: TaskEngineDep,
+):
+    return await canvas_lip_sync.start_lip_sync(db, engine, user.id, cid, nid, body)
 
 
 @router.get("/canvases/{cid}/exports", response_model=list[CanvasExportOut])

@@ -10,9 +10,18 @@ def test_drama_registers_text_image_video_and_merge_tasks():
     assert kinds == {
         "drama.rewrite", "drama.extract", "drama.storyboard", "drama.prompts", "drama.image", "drama.video",
         "drama.merge", "drama.canvas", "drama.canvas_export", "drama.canvas_video_erase",
+        "drama.canvas_lip_sync",
     }
     assert all(registry.plugin_of_kind(kind) == "drama" for kind in kinds)
     assert registry.handler("drama.video").admission_model_type == "video"
+    lip_sync_handler = registry.handler("drama.canvas_lip_sync")
+    assert lip_sync_handler.admission_model_type == "lip_sync"
+    assert lip_sync_handler.admission_preflight_aware is True
+    assert lip_sync_handler.resume_after_interrupt is True
+    assert lip_sync_handler.atomic_finalization is True
+    assert lip_sync_handler.abort_status_aware is True
+    assert lip_sync_handler.collaboration_execution_ready is True
+    assert lip_sync_handler.execution_identity_aware is True
     assert registry.handler("drama.merge").non_ai_admission is True
     assert registry.handler("drama.canvas_export").non_ai_admission is True
     erase_handler = registry.handler("drama.canvas_video_erase")
@@ -23,7 +32,7 @@ def test_drama_registers_text_image_video_and_merge_tasks():
     assert {
         "drama_asset_images", "drama_shot_videos", "drama_exports", "drama_canvas_exports",
     } <= manifest.not_exported.keys()
-    assert len(manifest.agent_tools) == 10
+    assert len(manifest.agent_tools) == 11
 
 
 async def test_drama_switch_preserves_series(client, system_admin):

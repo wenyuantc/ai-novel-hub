@@ -617,6 +617,8 @@ class CanvasHandler:
 
         settings = node.settings or {}
 
+        if node.type == "video":
+            await canvas_run.require_video_not_lip_sync_mode(db, canvas.id, node)
         max_images = canvas_run.max_images_for_config(
             node.type, cfg, allow_private=ctx.settings.allow_private_ai_endpoints
         )
@@ -837,6 +839,9 @@ class CanvasHandler:
                 or row.job_id != task.input.get("external_job_id")
             ):
                 raise ConflictError("原视频结果记录已删除或已由其他任务接管")
+            node = await db.get(DramaCanvasNode, row.node_id, populate_existing=True)
+            if node is not None:
+                await canvas_run.require_video_not_lip_sync_mode(db, node.canvas_id, node)
             return TaskSpec(task.project_id, None, task.resource_key, task.title, dict(task.input))
         retry_target_id: str | None = None
         if isinstance(task.input.get("edit_spec"), dict):

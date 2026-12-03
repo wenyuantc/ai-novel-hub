@@ -111,6 +111,12 @@ def validate_edge_role(
     elif role == "audio":
         if src_kind != "audio" or target.type != "video":
             return "音轨角色仅支持音频节点连接到视频节点"
+        if existing_roles_for_target:
+            for key, existing_role in existing_roles_for_target.items():
+                if key == edge_key:
+                    continue
+                if existing_role == "audio":
+                    return "该视频节点已连接音轨，请先更改或断开原有音轨连线"
     elif role != "default":
         return "不支持的连线角色类型"
     return None
@@ -142,14 +148,30 @@ def validate_connection(
         return "引用节点只能作为上游参考，不能作为下游目标"
     src_kind = output_kind(source)
     if src_kind == "video":
-        return "视频节点暂不支持直接作为下游参考，请使用「抽尾帧续拍」或加入时间线"
+        if target.type != "video":
+            return "普通视频节点仅支持连接到下游视频节点（用于对口型），不能连入其他类型节点"
+        if role != "default":
+            return "视频到视频连线仅支持默认（源视频）角色"
+        for existing_src, existing_dst in edges:
+            if existing_dst != target_id:
+                continue
+            existing_node = nodes_by_id.get(existing_src)
+            if existing_node is not None and output_kind(existing_node) == "video":
+                return "该视频节点已连接上游源视频，请先断开原有源视频连线"
     if src_kind == "image" and target.type in ("text", "audio"):
         return "图片节点不能连接到文本或音频节点"
     if source.type == "stage3d" and target.type == "script":
         return "3D 导演台节点仅支持连接到图片或视频节点"
     if src_kind == "audio" and target.type != "video":
         return "音频节点仅支持连接到视频节点"
-    if src_kind not in ("text", "script", "image", "audio") or target.type not in (
+    if src_kind == "audio" and target.type == "video":
+        for existing_src, existing_dst in edges:
+            if existing_dst != target_id:
+                continue
+            existing_node = nodes_by_id.get(existing_src)
+            if existing_node is not None and output_kind(existing_node) == "audio":
+                return "该视频节点已连接上游音频节点，请先断开原有音频连线"
+    if src_kind not in ("text", "script", "image", "audio", "video") or target.type not in (
         "text",
         "script",
         "image",
@@ -212,7 +234,7 @@ async def _active_node_task(
     project_id: int,
     node_ids: list[str],
     *,
-    kinds: tuple[str, ...] = ("drama.canvas", "drama.canvas_video_erase"),
+    kinds: tuple[str, ...] = ("drama.canvas", "drama.canvas_video_erase", "drama.canvas_lip_sync"),
     include_edit_sources: bool = False,
 ) -> int | None:
     keys = [f"drama.canvas_node:{nid}" for nid in node_ids]
@@ -221,6 +243,14 @@ async def _active_node_task(
         and_(
             Task.kind == "drama.canvas_video_erase",
             Task.input["request"]["node_id"].as_string().in_(node_ids),
+        ),
+        and_(
+            Task.kind == "drama.canvas_lip_sync",
+            or_(
+                Task.input["source_video_node_id"].as_string().in_(node_ids),
+                Task.input["source_audio_node_id"].as_string().in_(node_ids),
+                Task.input["target_node_id"].as_string().in_(node_ids),
+            ),
         ),
     ]
     if include_edit_sources:
@@ -921,9 +951,40 @@ async def delete_result(db: AsyncSession, actor: int, result_id: int) -> None:
         raise NotFoundError("画布结果不存在")
     if row.status in ACTIVE_RESULT_STATUSES:
         raise ConflictError("结果正在生成，请先取消任务后再删除")
-    # 擦除的派生目标和被冻结的源节点都不可删历史；排队/运行中的图像精修与设定表任务引用的源结果同样不可删除。
+    # 擦除、对口型的派生目标和被冻结的源节点/结果都不可删历史；
+    # 排队/运行中的图像精修与设定表任务引用的源结果同样不可删除。
     if await _active_node_task(db, series.project_id, [node.id], kinds=("drama.canvas_video_erase",)) is not None:
         raise ConflictError("视频正在擦除，请先取消任务后再删除", extra={"code": "canvas_node_busy"})
+    active_lip_sync_tasks = list(
+        await db.scalars(
+            select(Task).where(
+                Task.project_id == series.project_id,
+                Task.kind == "drama.canvas_lip_sync",
+                Task.status.in_(("queued", "running", "paused")),
+                or_(
+                    Task.input["source_video_node_id"].as_string() == node.id,
+                    Task.input["source_audio_node_id"].as_string() == node.id,
+                    Task.input["target_node_id"].as_string() == node.id,
+                ),
+            )
+        )
+    )
+    for active_ls in active_lip_sync_tasks:
+        payload = active_ls.input if isinstance(active_ls.input, dict) else {}
+        if (
+            payload.get("result_id") == row.id
+            or payload.get("source_video_result_id") == row.id
+            or payload.get("source_audio_result_id") == row.id
+            or (
+                row.media_object_id
+                and row.media_object_id
+                in {payload.get("source_video_object_id"), payload.get("source_audio_object_id")}
+            )
+        ):
+            raise ConflictError(
+                "该音视频结果正被对口型任务引用，请先取消任务后再删除",
+                extra={"code": "canvas_node_busy"},
+            )
     active_edit_tasks = list(
         await db.scalars(
             select(Task).where(
