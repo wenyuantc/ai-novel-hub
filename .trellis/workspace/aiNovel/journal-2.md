@@ -1038,3 +1038,28 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 100: 3D 导演台节点（3D-BOX 空间布景与人体骨骼摆姿）全链路交付
+<!-- trellis-session: v=2 fp=91edc78d30a1498a -->
+
+**Date**: 2026-12-03
+**Task**: 3D 导演台节点（3D-BOX 空间布景与人体骨骼摆姿）全链路交付
+**Branch**: `main`
+
+### Summary
+
+完成 TODO #39 轻量 WebGL 3D 导演台节点（stage3d）：新增迁移 0094 与 v25 单书备份升级、两阶段无锁离屏渲染上传、空间构图提示词自动注入与按机位独立 stale、AI 导演与个人 3D 工作流集成、前端懒加载 Three.js 16 关节程序化素模与 9 类 3D-BOX 道具、Clay/Depth 离屏渲染及全量前后端回归与分包隔离验证。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `d296138` | feat(drama): add stage3d migration 0094, render API, spatial prompt and AI director support |
+| `2dd02e2` | feat(frontend): add lazy Three.js 3D director stage modal, procedural rig and canvas integration |
+| `b87a322` | test(drama): add stage3d tests and update v25/0094 contract fixtures |
+| `1e5509b` | docs: sync drama stage3d spec, README, and TODOS #39 |
+
+### Status
+
+[OK] **Completed**
