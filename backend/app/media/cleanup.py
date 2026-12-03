@@ -130,6 +130,12 @@ async def sweep(sessionmaker, *, now: datetime | None = None, object_ids: Iterab
             MediaStorageLocation.state == "readonly",
             ~exists().where(MediaObject.location_id == MediaStorageLocation.id),
         ).values(state="retired"))
+        media_settings = db.info.get("media_settings")
+        local_root = getattr(media_settings, "media_dir", None)
+        if local_root:
+            from app.ai.lip_sync_job_inputs import sweep_orphan_lip_sync_staging
+
+            await sweep_orphan_lip_sync_staging(db, local_root, now=now)
         await db.commit()
     return report
 
