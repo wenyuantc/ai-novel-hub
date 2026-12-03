@@ -415,3 +415,33 @@
 ### 7. 错误写法与正确方式
 
 错误：在业务根锁内直接调用 `media_service.copy` 做大文件 IO（阻塞并发写操作）、在连续 `copy_staged` 之后再读取前一个返回 ORM 对象的 `.id`（被后续 `rollback()` 过期触发 `MissingGreenlet`）、用 `transition_ms or 400` 导致 `0ms` 硬切失效、在 `runner._process_calls` 调用 `get_tool_for_db`（插件工具查 `plugins` 开启 PostgreSQL `REPEATABLE READ` 快照）后未调用 `finish_read()` 就 `yield _stage` 导致 `_lock_execution` 报 40001 并发冲突、或把导出轮询状态放在可折叠的 `CanvasTimelineDock` 内导致折叠即丢失完成通知。正确：锁外 `copy_staged` 立即提取标量 ID → 锁内 `promote_staged` + 纯 DB 挂载 + `finally: drain(discard_staged)`；时长参数一律使用 `is not None`；`get_tool_for_db` 后立即 `await finish_read()` 结束只读快照；`CanvasBuildGraphArgs` 批内连线在纯输入校验层提前给出明确角色提示；将 `CanvasExportController` 提升至 `CanvasPage` 统一管理生命周期，并在智能体同步后的 `fitView({ silent: true })` 静默免提交 `set_viewport` 防无谓推进 `revision`。
+
+## 场景：轻量 WebGL 3D 导演台节点（`stage3d`）
+
+### 1. 范围与触发
+
+数据库迁移 `0094`（`0094_drama_canvas_stage3d.py`）扩展 `drama_canvas_nodes.type` CHECK 约束新增 `'stage3d'`、扩展 `drama_canvas_results.source` CHECK 约束新增 `'rendered'`，并在 SQLite `batch_alter_table(..., table_kwargs={"sqlite_autoincrement": True})` 重建期间经 `_sqlite_fk_guard` 保留外键与 `AUTOINCREMENT` 高水位；存在 `stage3d` 节点或 `rendered` 结果时拒绝降级回 `0093`。单书备份升级至 v25（`APP_SCHEMA = "0094"`），旧版 `< 25` 夹带 `stage3d` 或 `rendered` 在导入预览阶段拒绝；`sqlite_restore.py` 对 `revision >= 94` 执行去注释精确命名 CHECK 约束解析与 `AUTOINCREMENT` 双向校验。
+
+### 2. 接口与签名
+
+| 操作 | 契约 |
+| --- | --- |
+| 剧内角色源 | `GET /series/{sid}/canvas-sources` 扩展返回 `characters: [{id, name, default_look_id, media_object_id}]` 供 3D 人偶绑定同剧角色 |
+| 离屏渲染上传 | `POST /canvases/{cid}/nodes/{nid}/stage3d-render`（`multipart/form-data`：`file` PNG ≤10MB + `meta` JSON ≤32KB）→ `201 CanvasStage3DRenderOut {canvas, node, result}` |
+| `meta` 契约 | `{camera_id, channel:"clay"\|"depth", output_mode:"current_node"\|"new_node", rendered_scene_fingerprint, expected_revision?, spatial_summary, target_x?, target_y?, target_node_id?}` |
+| 结构更新 | `POST /canvases/{cid}/ops`：`stage3d` 节点的 `settings.stage3d` 严格经 `canvas_stage3d.Stage3DSettings` 校验（最多 12 人偶 / 48 道具 / 12 机位，18 自由度关节含 3-DOF 肩关节）；同剧 `character_id` 校验，禁止跨剧绑定 |
+| 空间提示词预览 | `GET /canvases/{cid}/nodes/{nid}/inputs` 返回 `spatial_prompts: string[]` 并将生效空间构图词并入最终 `prompt` 与 `input_fingerprint` |
+
+### 3. 数据、并发与执行契约
+
+- **DAG 与运行守卫**：`output_kind("stage3d") == "image"`，禁止任何边连入 `stage3d`，禁止 `stage3d` 连入 `text`/`script`/`audio`。`stage3d` 节点与由其派生的 `image` 快照节点（`current_result.source == "rendered"`）作为固定 3D 构图参考，显式 `/run` 返回 400 指引，整组/批量/过期重跑与智能体 `drama_canvas_run_nodes` 自动跳过。
+- **两阶段无锁上传（`save_stage3d_render`）**：Stage A 只读预检后释放事务 → Stage B 锁外调用 `media_service.store_staged` 写入 `pending` → Stage C 单写锁内重验权限、插件启用态、节点类型、权威机位、规范化指纹（失配返回 409 `stage3d_scene_mismatch`）、修订号与结果/节点配额，再 `promote_staged` 并原子落库（`current_node` 不递增 `canvas.revision`；`new_node` 建图+`reference` 边并递增 `revision`）；`finally` 恒以 `discard_staged` 回收未晋升暂存。
+- **机位独立过期与跨语言指纹**：`compute_stage3d_camera_fingerprint` 对全部有限浮点按毫单位整数化（含 IEEE 四舍六入五成双，与前端 `stage3d/schema.ts` 字节级一致）后算 SHA-256 前 24 位，排除 `grid_snap`/`active_camera_id` 及其他无关机位；修改机位 A 仅令引用机位 A 的 `stage3d` 或派生图片节点标 `is_stale`，不影响机位 B 派生快照。
+- **空间提示词注入优先级**：派生 `image.settings.inject_spatial_prompt`（显式 bool） > 源 `stage3d.settings.stage3d.inject_spatial_prompt` > 渲染 `params` 快照 > 默认 `True`；服务端仅根据可信 `camera_name`/`focal_mm`/`aspect_ratio` 与结构化 `spatial_summary` 拼装受控构图词，不信任客户端任意自由长文本。
+- **工作流、智能体与单书备份**：跨剧工作流模板保存时经 `strip_stage3d_series_bindings` 自动剥离 `character_id`；LLM 侧 `AgentNodeSettings` 仅暴露 `stage3d_preset` 字符串枚举（保持 Gemini SDK 兼容），个人完整 3D 工作流经内部 `_ResolvedBuildGraph` 无损还原；`drama_canvas_get` 仅输出紧凑 `stage3d` 摘要守护 7200 字符预算；`canvas_transfer.py` 在 `remap_node_settings` 单次映射 `character_id`（避免新旧 ID 交叠二次错绑）。
+- **前端懒加载与主题隔离**：`three` 严禁进入 `vite.config.ts` 静态分组及主包/画布首屏分包，仅在 `stage3d/{sceneBuilder,offscreenRender,Stage3DViewport,CanvasStage3DModal}` 内部引入并由 `CanvasPage.tsx` 条件 `React.lazy` 挂载；全部视口/素模/语义色/Gizmo/裁切框颜色托管于 `frontend/src/theme/palette.ts`（`canvasStage3d` + `minimap.nodes.stage3d`），零硬编码色值（由 `noHardcodedColors.test.ts` 与 `stage3d.test.ts` 双重守卫）。
+
+### 4. 必需测试
+
+- 后端：`test_drama_canvas_stage3d.py` 覆盖 `0093 <-> 0094` 迁移与 `AUTOINCREMENT` 高水位、`sqlite_restore` 双向与注释伪造/缺 `AUTOINCREMENT` 负向校验、Schema/跨剧绑定/viewer 权限/两阶段渲染与指纹 409/并发冲突、空间词优先级、机位独立过期、运行守卫、智能体摘要与个人完整 3D 模板无损套用、v25 备份 ID 交叠重映射及 v24 拦截；联跑 `test_drama_canvas_*`、`test_migrations.py`、`test_backup_sqlite_restore.py` 与 `test_project_transfer.py`。
+- 前端：`stage3d/stage3d.test.ts`（8 套动作约束、3-DOF 肩关节镜像、焦段↔FOV、视图空间线性深度边界、空间投影、与 Python 黄金机位指纹一致及 Three.js 零硬编码色扫描）、`model.test.ts`、`layout.test.ts`、`history.test.ts`、`api.test.ts`、`noHardcodedColors.test.ts`，以及静态传递依赖脚本验证 `index-*.js` 与 `CanvasPage-*.js` 不依赖 Three.js 分包。

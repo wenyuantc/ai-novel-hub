@@ -447,13 +447,13 @@ Linux DO、GitHub 登录、验证器动态码、一次性恢复码和带审计�
 
 ### 39. 轻量 WebGL 3D 导演台节点（3D-BOX 空间布景与人体骨骼摆姿）（P2）
 
-当前状态：未开始。M3 的 `CanvasDirectorRigModal.tsx` 仅提供 2D 球面视角与景别参数重绘，不具备 3D 空间建模、多角色相对站位与人体关节摆姿控制。
+当前状态：已完成。画布已扩展 `stage3d` 节点与 `rendered` 结果来源（数据库迁移 `0094`，单书备份升级至 v25 / `0094`，`sqlite_restore.py` 补齐去注释命名 CHECK 与 `AUTOINCREMENT` 双向校验），前端引入 Three.js 独立懒加载 3D 空间导演台，支持程序化 16 关节（18 自由度，含 3 轴肩关节）人体素模、9 种 3D-BOX 建筑道具、多机位焦段取景、Clay/Depth 双通道离屏出图与下游结构化空间构图词自动注入。
 
-- [ ] 前端引入轻量 WebGL 3D 引擎（如 `three`）并配置独立懒加载 chunk（严格限制仅在打开 3D 导演台时按需加载，不污染主包及普通画布首次渲染体积）。
-- [ ] 扩展画布支持 `stage3d` 节点类型（持久化紧凑场景描述 JSON：角色列表、骨骼姿态、道具几何体、机位列表），兼容 `ops` 批量更新、撤销重做、工作流模板与单书备份迁移。
-- [ ] 实现 3D 空间布景编辑器：支持添加多个人体素模（带色彩区分与名称标签，可绑定剧内 `DramaCharacter`）、基础几何场景道具（地面/墙体/柱子/桌椅/门窗/台阶），提供平移、旋转、缩放 Gizmo 与网格吸附。
-- [ ] 实现人体素模骨骼摆姿控制：内置常见影视动作预设（站立、奔跑、格斗对峙、挥剑、坐谈、回眸等）及单关节角度调节（头部/肩肘/髋膝/躯干），方便精确控制多人互动动作。
-- [ ] 实现虚拟多机位与离屏出图：支持保存多个命名机位（全景/中景/正反打/越肩/低仰拍）、等效焦段（16mm–200mm）与画幅裁切框（16:9 / 9:16 / 1:1）；一键离屏渲染输出构图参考图（支持素模着色图与深度图 Depth 通道），存为媒体对象作为下游 `image` / `video` 节点的空间构图参考输入。
+- [x] 前端引入 `three` 并严格隔离在 `stage3d/{sceneBuilder,offscreenRender,Stage3DViewport,CanvasStage3DModal}` 懒加载分包中（由 `CanvasPage.tsx` 条件 `React.lazy` 挂载，静态传递依赖审计证实 `index-*.js` 与 `CanvasPage-*.js` 零依赖 Three.js 分包；全部颜色托管于 `frontend/src/theme/palette.ts`，通过 `noHardcodedColors.test.ts` 与 `stage3d.test.ts` Three.js 零硬编码色扫描）。
+- [x] 扩展画布支持 `stage3d` 节点类型与 `rendered` 结果来源（迁移 `0094` 经 `_sqlite_fk_guard` 与 `sqlite_autoincrement=True` 保留外键与高水位，非空拒绝降级）：前后端严格校验紧凑场景描述 JSON（`canvas_stage3d.py` / `stage3d/schema.ts`），完整兼容 `ops` 批量更新、50 步撤销重做、跨剧工作流模板（自动剥离 `character_id`，新增「3D 空间导演构图流」内置预设）、AI 导演紧凑摘要与预设建图（不破坏 Gemini SDK Schema 与 7200 字符预算）以及单书备份 v25 角色 ID 交叠安全重映射（v24 及旧版夹带拒绝）。
+- [x] 实现 3D 空间布景编辑器（`Stage3DViewport.tsx` + `CanvasStage3DModal.tsx`）：零外部 `.glb` 依赖，支持最多 12 名带 8 种语义识别色、0.6–1.4× 身高比例、朝前指示面罩与同剧 `DramaCharacter` 绑定的人体素模，7 种手持道具（长剑/长枪/短刀/手枪/盾牌/折扇/杯盏），以及 9 种底部对齐 `y=0` 的 3D-BOX 场景道具（地面/墙体/柱子/桌子/椅子/门框/窗框/台阶/体块），提供 W/E/R 变换轴（`TransformControls`）、0.25m/15° 网格吸附、射线拾取、React 18 StrictMode 幂等清理与 `webglcontextlost` 恢复。
+- [x] 实现人体素模骨骼摆姿控制：内置 8 套影视动作预设（自然站立、迈步行走、疾步奔跑、格斗对峙、挥剑劈砍、举械格挡、坐姿交谈、回眸顾盼）、一键左右镜像（含 3-DOF 肩关节 `pitch/roll/yaw` 与左右手持物同步镜像）及 18 自由度单关节滑杆微调（头部/躯干/左右臂 3 轴肩肘/双腿髋膝）。
+- [x] 实现虚拟多机位与两阶段无锁离屏出图（`POST /canvases/{cid}/nodes/{nid}/stage3d-render` + `media_service.store_staged`）：支持最多 12 个命名虚拟机位（7 套机位模板、16–200mm 35mm 等效焦段、16:9 / 9:16 / 1:1 裁切取景框与三分构图线），一键离屏渲染柔和素模（Clay）或线性视图空间深度图（Depth）到当前节点历史或单机位/批量多机位派生为独立图片快照节点；跨语言毫单位规范化指纹实现机位独立 `is_stale` 过期追踪与 409 防错配，并按「派生节点 > 源 3D 节点 > 渲染快照 > 默认开启」优先级向下游 `image`/`video` 自动注入空间构图词；`stage3d` 与派生快照在单跑/整组/批量/过期/智能体运行中受守卫保护。验证边界：自动化回归已通过（后端 `ruff check .` 零问题，`test_drama_canvas_stage3d.py` 4 passed / 1 PG skipped，画布/迁移/备份/智能体/文档一致性关联回归 451 passed / 13 skipped + 版本断言回归 351 passed / 4 skipped，含 `test_drama_canvas_m6_agent.py` + `test_drama_canvas_ai_director.py` 12/12 独立复跑全绿；前端 `eslint .` 零告警、`tsc -b && vite build`、Three.js 懒加载静态传递依赖审计及全量 Vitest `335 文件 / 2,495 passed` 全绿），PostgreSQL 隔离迁移复核（未配置 `AINOVEL_POSTGRES_TEST_URL`）与真实浏览器 GPU WebGL 交互 / 外部生图模型视觉成图一致性待对应环境现场走查。
 
 验收示例：在 3D 导演台中摆放一高一矮两个角色面对面持剑对峙并切换越肩机位与低仰拍机位各渲染 1 张参考图，接入下游生图节点后人物左右站位、前后景深与透视关系与 3D 预览完全一致。
 
