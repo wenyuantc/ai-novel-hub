@@ -38,7 +38,7 @@ import {
 } from 'antd'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { buildUrl, errorMessage } from '../../../api/client'
+import { ApiError, buildUrl, errorMessage } from '../../../api/client'
 import { taskApi } from '../../../api/tasks'
 import MediaVideo from '../../../components/media/MediaVideo'
 import { usePublishAgentContext } from '../../../hooks/useAgentPageContext'
@@ -101,11 +101,12 @@ import CanvasWritebackModal from './CanvasWritebackModal'
 import {
   resolveCanvasTaskModel,
   resolveConfirmedCanvasModelId,
+  resolveLipSyncModelConfig,
   type CanvasModelType,
 } from './canvasModels'
 import { resolveImageRequestModel } from './lighting'
 import NodeDetailsPanel from './NodeDetails'
-import { canvasCapabilities } from './taskState'
+import { canvasCapabilities, matchTaskToNodeIds } from './taskState'
 import { useCanvasModelSettings } from './useCanvasModelSettings'
 import type {
   CanvasCharacterSheetRequest,
@@ -116,6 +117,7 @@ import type {
   CanvasOp,
   CanvasViewport,
   CanvasVideoEraseRequest,
+  CanvasVideoLipSyncRequest,
   CanvasWorkflowGraph,
   EdgeRole,
   GroupColor,
@@ -133,6 +135,7 @@ import type { Stage3DSettings } from './stage3d/types'
 import './canvas.css'
 
 const CanvasVideoEraseModal = lazy(() => import('./CanvasVideoEraseModal'))
+const CanvasVideoLipSyncModal = lazy(() => import('./CanvasVideoLipSyncModal'))
 const CanvasVideoReviewModal = lazy(() => import('./CanvasVideoReviewModal'))
 const CanvasStage3DModal = lazy(() => import('./stage3d/CanvasStage3DModal'))
 
@@ -252,6 +255,7 @@ function CanvasWorkspace({
   const [lightingModalNodeId, setLightingModalNodeId] = useState<string | null>(null)
   const [characterSheetNodeId, setCharacterSheetNodeId] = useState<string | null>(null)
   const [videoEraseNodeId, setVideoEraseNodeId] = useState<string | null>(null)
+  const [videoLipSyncNodeId, setVideoLipSyncNodeId] = useState<string | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [saveWfDraft, setSaveWfDraft] = useState<{
     graph: CanvasWorkflowGraph
@@ -503,6 +507,15 @@ function CanvasWorkspace({
             y: Math.round(-cur.viewport.y / cur.viewport.zoom + 80 + Math.floor(count / 5) * 42),
           })
       const id = createNodeId()
+      const anchorNode = connectFrom ? cur.nodes.find((n) => n.id === connectFrom.nodeId) ?? null : null
+      const creatingDownstreamLipSyncVideo = Boolean(
+        !ref &&
+          type === 'video' &&
+          connectFrom?.handleType === 'source' &&
+          anchorNode &&
+          anchorNode.type === 'video' &&
+          anchorNode.ref_type == null,
+      )
       const addOp: CanvasOp = ref
         ? { op: 'add_node', id, type, x: pos.x, y: pos.y, ref_type: ref.ref_type, ref_id: ref.ref_id }
         : {
@@ -517,7 +530,9 @@ function CanvasWorkspace({
                 ? { color: 'amber' }
                 : type === 'stage3d'
                   ? { stage3d: createDefaultStage3DSettings() }
-                  : {},
+                  : creatingDownstreamLipSyncVideo
+                    ? { video_mode: 'lip_sync' }
+                    : {},
           }
 
       const ops: CanvasOp[] = [addOp]
@@ -528,6 +543,21 @@ function CanvasWorkspace({
         const check = validateConnection(previewNodes, cur.edges, sourceId, targetId)
         if (check.ok) {
           ops.push({ op: 'add_edge', source_id: sourceId, target_id: targetId })
+          if (
+            !ref &&
+            type === 'video' &&
+            connectFrom.handleType === 'target' &&
+            anchorNode &&
+            anchorNode.type === 'video' &&
+            anchorNode.ref_type == null &&
+            anchorNode.settings.video_mode !== 'lip_sync'
+          ) {
+            ops.push({
+              op: 'update_node',
+              id: anchorNode.id,
+              settings: { ...cloneNodeSettings(anchorNode.settings), video_mode: 'lip_sync' },
+            })
+          }
         } else {
           message.warning(check.reason)
           return
@@ -578,7 +608,26 @@ function CanvasWorkspace({
   const handleConnectEdge = useCallback(
     (sourceId: string, targetId: string) => {
       if (!canEditNow()) return
-      controller.enqueue({ op: 'add_edge', source_id: sourceId, target_id: targetId }, { label: '新建连线' })
+      const cur = controller.getSnapshot().localCanvas
+      const src = cur.nodes.find((n) => n.id === sourceId)
+      const dst = cur.nodes.find((n) => n.id === targetId)
+      const ops: CanvasOp[] = [{ op: 'add_edge', source_id: sourceId, target_id: targetId }]
+      if (
+        src &&
+        dst &&
+        src.type === 'video' &&
+        src.ref_type == null &&
+        dst.type === 'video' &&
+        dst.ref_type == null &&
+        dst.settings.video_mode !== 'lip_sync'
+      ) {
+        ops.push({
+          op: 'update_node',
+          id: targetId,
+          settings: { ...cloneNodeSettings(dst.settings), video_mode: 'lip_sync' },
+        })
+      }
+      controller.enqueue(ops, { label: '新建连线' })
     },
     [canEditNow, controller],
   )
@@ -586,13 +635,29 @@ function CanvasWorkspace({
   const handleReconnectEdge = useCallback(
     (oldSourceId: string, oldTargetId: string, newSourceId: string, newTargetId: string) => {
       if (!canEditNow()) return
-      controller.enqueue(
-        [
-          { op: 'delete_edge', source_id: oldSourceId, target_id: oldTargetId },
-          { op: 'add_edge', source_id: newSourceId, target_id: newTargetId },
-        ],
-        { label: '改接连线' },
-      )
+      const cur = controller.getSnapshot().localCanvas
+      const src = cur.nodes.find((n) => n.id === newSourceId)
+      const dst = cur.nodes.find((n) => n.id === newTargetId)
+      const ops: CanvasOp[] = [
+        { op: 'delete_edge', source_id: oldSourceId, target_id: oldTargetId },
+        { op: 'add_edge', source_id: newSourceId, target_id: newTargetId },
+      ]
+      if (
+        src &&
+        dst &&
+        src.type === 'video' &&
+        src.ref_type == null &&
+        dst.type === 'video' &&
+        dst.ref_type == null &&
+        dst.settings.video_mode !== 'lip_sync'
+      ) {
+        ops.push({
+          op: 'update_node',
+          id: newTargetId,
+          settings: { ...cloneNodeSettings(dst.settings), video_mode: 'lip_sync' },
+        })
+      }
+      controller.enqueue(ops, { label: '改接连线' })
       message.success('已改接连线')
     },
     [canEditNow, controller, message],
@@ -637,7 +702,14 @@ function CanvasWorkspace({
           )
         }
       }
-      const check = validateEdgeRole(src, dst, role, effectiveEdges, { sourceId, targetId })
+      const check = validateEdgeRole(
+        src,
+        dst,
+        role,
+        effectiveEdges,
+        { sourceId, targetId },
+        new Map(cur.nodes.map((n) => [n.id, n])),
+      )
       if (!check.ok) {
         message.warning(check.reason)
         return
@@ -1214,7 +1286,8 @@ function CanvasWorkspace({
       if (!canEditNow() || !canUseAINow()) return 'detached' as const
       const ready = await ensureSavedBeforeNodeAction()
       if (!ready) return 'failed' as const
-      const latestNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nodeId)
+      const curCanvas = controller.getSnapshot().localCanvas
+      const latestNode = curCanvas.nodes.find((n) => n.id === nodeId)
       if (
         !latestNode ||
         latestNode.type === 'note' ||
@@ -1228,6 +1301,68 @@ function CanvasWorkspace({
       if (latestNode.result_count + resultCount > settings.max_results_per_node) {
         message.warning(`每个节点最多保留 ${settings.max_results_per_node} 条结果，请先删除旧结果`)
         return 'failed' as const
+      }
+      const isLipSyncRun =
+        latestNode.type === 'video' &&
+        (latestNode.settings.video_mode === 'lip_sync' ||
+          (Boolean(latestNode.is_stale) && latestNode.current_result?.params?.fingerprint_kind === 'lip_sync'))
+      if (isLipSyncRun) {
+        const hasAudioEdge = curCanvas.edges.some((e) => {
+          if (e.target_id !== nodeId) return false
+          return curCanvas.nodes.some((n) => n.id === e.source_id && n.type === 'audio')
+        })
+        if (!waitForCompletion && !hasAudioEdge) {
+          setVideoLipSyncNodeId(nodeId)
+          return 'detached' as const
+        }
+        const resolvedLipSync = resolveLipSyncModelConfig(null, canvasModelBinding, aiConfigs)
+        if (!resolvedLipSync.ok) {
+          message.warning(resolvedLipSync.reason)
+          return 'failed' as const
+        }
+        const cfg = latestNode.settings.lip_sync
+        const lipSyncReq: CanvasVideoLipSyncRequest = {
+          ...(cfg?.face_box ? { face_box: cfg.face_box } : {}),
+          ...(cfg?.start_ms != null ? { start_ms: cfg.start_ms } : {}),
+          ...(cfg?.end_ms != null ? { end_ms: cfg.end_ms } : {}),
+          ...(cfg?.sync_mode ? { sync_mode: cfg.sync_mode } : {}),
+          output_mode: 'new_version',
+          ai_config_id: resolvedLipSync.aiConfigId,
+          expected_config_instance_key: resolvedLipSync.expectedInstanceKey ?? null,
+        }
+        let lipSyncError: unknown
+        const outcome = await startNodeRun(
+          nodeId,
+          async () => {
+            const baseCanvas = controller.getSnapshot().localCanvas
+            try {
+              const out = await canvasApi.lipSyncVideo(cid, nodeId, lipSyncReq, canEditNow)
+              controller.reconcileServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] }, baseCanvas)
+              return out.task
+            } catch (err) {
+              lipSyncError = err
+              throw err
+            }
+          },
+          waitForCompletion,
+          {
+            requiresAI: true,
+            resolveNodeIds: (task) => {
+              const matched = matchTaskToNodeIds(task, controller.getSnapshot().localCanvas.nodes)
+              return matched.length > 0 ? matched : [nodeId]
+            },
+          },
+        )
+        if (
+          outcome !== 'done' &&
+          lipSyncError instanceof ApiError &&
+          lipSyncError.status === 409 &&
+          lipSyncError.body?.code === 'lip_sync_source_missing'
+        ) {
+          message.warning('原无声源视频已删除，请重新选择源视频或派生新节点。')
+          if (!waitForCompletion) setVideoLipSyncNodeId(nodeId)
+        }
+        return outcome
       }
       const expectedModelType: CanvasModelType = latestNode.type === 'script' ? 'text' : latestNode.type
       const resolved = resolveCanvasTaskModel(
@@ -1804,7 +1939,8 @@ function CanvasWorkspace({
         Boolean(directorRigNodeId) ||
         Boolean(lightingModalNodeId) ||
         Boolean(characterSheetNodeId) ||
-        Boolean(videoEraseNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === videoEraseNodeId))
+        Boolean(videoEraseNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === videoEraseNodeId)) ||
+        Boolean(videoLipSyncNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === videoLipSyncNodeId))
       ) {
         return
       }
@@ -1933,6 +2069,7 @@ function CanvasWorkspace({
     lightingModalNodeId,
     characterSheetNodeId,
     videoEraseNodeId,
+    videoLipSyncNodeId,
     selectedNodeIds,
     clipboard,
     controller,
@@ -2220,6 +2357,88 @@ function CanvasWorkspace({
   }, [canEditNow, canUseAINow, ensureSavedBeforeNodeAction, getRunningNodeIdSet, startNodeRun, cid,
     refreshFromServerAsync, controller, message])
 
+  const handleOpenVideoLipSync = useCallback(
+    (nodeId: string) => {
+      if (!canEditNow() || !canUseAINow() || getRunningNodeIdSet().has(nodeId)) return
+      const cur = controller.getSnapshot().localCanvas
+      const node = cur.nodes.find((candidate) => candidate.id === nodeId)
+      if (!node || node.type !== 'video') return
+      const media = node.ref_type != null ? node.reference?.media_object_id : node.current_result?.media_object_id
+      const hasUpstreamVideo =
+        node.ref_type == null &&
+        cur.edges.some((e) => {
+          if (e.target_id !== nodeId) return false
+          const src = cur.nodes.find((n) => n.id === e.source_id)
+          return Boolean(src && src.type === 'video' && (src.ref_type == null || src.ref_type === 'shot'))
+        })
+      if (!media && node.settings.video_mode !== 'lip_sync' && !hasUpstreamVideo) return
+      setVideoLipSyncNodeId(nodeId)
+    },
+    [canEditNow, canUseAINow, controller, getRunningNodeIdSet],
+  )
+
+  const handleSubmitVideoLipSync = useCallback(
+    async (nodeId: string, request: CanvasVideoLipSyncRequest) => {
+      const current = () => canEditNow() && canUseAINow()
+      if (!current()) throw new Error('权限已变化，无法发起对口型任务。')
+      if (!(await ensureSavedBeforeNodeAction())) {
+        throw new Error('请先保存画布并处理版本冲突，再发起对口型任务。')
+      }
+      if (getRunningNodeIdSet().has(nodeId)) {
+        throw new Error('该节点正在处理其他任务，请等待完成或先取消。')
+      }
+      let submissionError: unknown
+      let targetNodeId: string | null = null
+      const outcome = await startNodeRun(
+        nodeId,
+        async () => {
+          const baseCanvas = controller.getSnapshot().localCanvas
+          try {
+            const out = await canvasApi.lipSyncVideo(cid, nodeId, request, current)
+            targetNodeId = out.node.id
+            controller.reconcileServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] }, baseCanvas)
+            return out.task
+          } catch (err) {
+            submissionError = err
+            throw err
+          }
+        },
+        false,
+        {
+          requiresAI: true,
+          resolveNodeIds: (task) => {
+            const matched = matchTaskToNodeIds(task, controller.getSnapshot().localCanvas.nodes)
+            const ids = [...matched]
+            if (targetNodeId && !ids.includes(targetNodeId)) ids.unshift(targetNodeId)
+            if (!ids.includes(nodeId)) ids.push(nodeId)
+            return ids
+          },
+        },
+      )
+      if (outcome !== 'done') {
+        throw submissionError ?? new Error('对口型任务未能发起，请检查权限或稍后重试。')
+      }
+      if (!current()) return
+      if (targetNodeId && targetNodeId !== nodeId) {
+        const focusId = targetNodeId
+        setSelectedNodeId(focusId)
+        setSelectedNodeIds(new Set([focusId]))
+        requestAnimationFrame(() => graphHandleRef.current?.focusNode(focusId))
+      }
+      message.success('对口型任务已发起，完成后会自动刷新；可通过节点上的取消按钮停止。')
+    },
+    [
+      canEditNow,
+      canUseAINow,
+      ensureSavedBeforeNodeAction,
+      getRunningNodeIdSet,
+      startNodeRun,
+      cid,
+      controller,
+      message,
+    ],
+  )
+
   const nodeActions = useMemo<CanvasNodeActions>(
     () => ({
       capabilities,
@@ -2245,6 +2464,7 @@ function CanvasWorkspace({
       onOpenLightingModal: (nid) => setLightingModalNodeId(nid),
       onOpenCharacterSheet: (nid) => setCharacterSheetNodeId(nid),
       onOpenVideoErase: handleOpenVideoErase,
+      onOpenVideoLipSync: handleOpenVideoLipSync,
       onRunNode: (nid) => void handleRunNode(nid),
       onCancelNode: handleCancelNode,
       onOpenInspector: handleOpenInspector,
@@ -2288,6 +2508,7 @@ function CanvasWorkspace({
       handleExpandShots,
       handleOpenStage3DModal,
       handleOpenVideoErase,
+      handleOpenVideoLipSync,
       handleRunNode,
       handleCancelNode,
       handleOpenInspector,
@@ -2339,6 +2560,7 @@ function CanvasWorkspace({
     return resolveConfirmedCanvasModelId(canvasModels.values, modelType, aiConfigs)
   }, [selectedNode, canvasModels.values, aiConfigs])
   const videoEraseNode = videoEraseNodeId ? canvas.nodes.find((node) => node.id === videoEraseNodeId) ?? null : null
+  const videoLipSyncNode = videoLipSyncNodeId ? canvas.nodes.find((node) => node.id === videoLipSyncNodeId) ?? null : null
   const conflict = snapshot.conflict
   const showInspector = inspectorOpen && Boolean(selectedNode)
 
@@ -2663,7 +2885,7 @@ function CanvasWorkspace({
           shortcutsBlocked={commentsOpen || Boolean(videoReviewTarget) || Boolean(previewTarget)
             || renameOpen || shortcutsOpen || Boolean(imageStudioTarget) || Boolean(directorRigNodeId)
             || Boolean(stage3dModalTarget) || Boolean(lightingModalNodeId) || Boolean(characterSheetNodeId)
-            || Boolean(videoEraseNodeId) || Boolean(promoteTarget) || Boolean(saveWfDraft)}
+            || Boolean(videoEraseNodeId) || Boolean(videoLipSyncNode) || Boolean(promoteTarget) || Boolean(saveWfDraft)}
           canvas={canvas}
           selectedNodeId={selectedNodeId}
           selectedNodeIds={selectedNodeIds}
@@ -2743,6 +2965,7 @@ function CanvasWorkspace({
               onDeleteNode={handleDeleteSingleNode}
               onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
               onOpenVideoErase={handleOpenVideoErase}
+              onOpenVideoLipSync={handleOpenVideoLipSync}
               onOpenLightingModal={(nid) => setLightingModalNodeId(nid)}
               onOpenStage3DModal={handleOpenStage3DModal}
               onOpenCharacterSheet={(nid) => setCharacterSheetNodeId(nid)}
@@ -2880,6 +3103,7 @@ function CanvasWorkspace({
             onDeleteNode={handleDeleteSingleNode}
             onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
             onOpenVideoErase={handleOpenVideoErase}
+            onOpenVideoLipSync={handleOpenVideoLipSync}
             onOpenLightingModal={(nid) => setLightingModalNodeId(nid)}
             onOpenStage3DModal={handleOpenStage3DModal}
             onOpenCharacterSheet={(nid) => setCharacterSheetNodeId(nid)}
@@ -3050,6 +3274,25 @@ function CanvasWorkspace({
             isCurrent={canEditNow}
             onClose={() => setVideoEraseNodeId(null)}
             onSubmit={(request) => handleSubmitVideoErase(videoEraseNode.id, request)}
+          />
+        </Suspense>
+      )}
+
+      {/* 视频后配音对口型弹窗，按需加载 */}
+      {videoLipSyncNode && capabilities.canEdit && capabilities.canUseAI && (
+        <Suspense fallback={<Spin aria-label="正在加载对口型工具" />}>
+          <CanvasVideoLipSyncModal
+            key={`${videoLipSyncNode.id}-${videoLipSyncNode.current_result_id ?? videoLipSyncNode.reference?.media_object_id ?? 'empty'}`}
+            canvasId={cid}
+            node={videoLipSyncNode}
+            nodes={canvas.nodes}
+            edges={canvas.edges}
+            aiConfigs={aiConfigs}
+            canvasModelBinding={canvasModelBinding}
+            canUseAI={capabilities.canUseAI}
+            isCurrent={canEditNow}
+            onClose={() => setVideoLipSyncNodeId(null)}
+            onSubmit={(request) => handleSubmitVideoLipSync(videoLipSyncNode.id, request)}
           />
         </Suspense>
       )}

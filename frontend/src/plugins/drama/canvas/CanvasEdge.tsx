@@ -42,8 +42,10 @@ export const DramaCanvasEdge = memo(function DramaCanvasEdge({
   const targetRunning = Boolean(data?.targetRunning)
   const role: EdgeRole = data?.role ?? 'default'
   const canSwitchFrameRole = data?.sourceKind === 'image' && data?.targetType === 'video'
-  const showPersistentBadge = role !== 'default'
+  const isSourceVideo = data?.sourceKind === 'video' && data?.targetType === 'video'
+  const showPersistentBadge = role !== 'default' || isSourceVideo
   const showInteractiveBar = canEdit && active
+  const badgeText = edgeRoleLabel(role, data?.sourceKind, data?.targetType)
 
   return (
     <g
@@ -96,7 +98,7 @@ export const DramaCanvasEdge = memo(function DramaCanvasEdge({
                   </div>
                 )}
                 {!canSwitchFrameRole && showPersistentBadge && (
-                  <span className={`drama-canvas-edge-role-badge is-${role}`}>{edgeRoleLabel(role)}</span>
+                  <span className={`drama-canvas-edge-role-badge is-${isSourceVideo ? 'source-video' : role}`}>{badgeText}</span>
                 )}
                 <button
                   type="button"
@@ -112,7 +114,7 @@ export const DramaCanvasEdge = memo(function DramaCanvasEdge({
                 </button>
               </div>
             ) : (
-              <span className={`drama-canvas-edge-role-badge is-${role}`}>{edgeRoleLabel(role)}</span>
+              <span className={`drama-canvas-edge-role-badge is-${isSourceVideo ? 'source-video' : role}`}>{badgeText}</span>
             )}
           </div>
         </EdgeLabelRenderer>

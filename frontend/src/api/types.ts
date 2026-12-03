@@ -518,11 +518,20 @@ export interface ApiKeyRevealed {
   key: string
 }
 
-export type ProviderName = 'openai_compat' | 'anthropic' | 'gemini' | 'volcengine' | 'minimax' | 'aliyun_wan'
+export type ProviderName =
+  | 'openai_compat'
+  | 'anthropic'
+  | 'gemini'
+  | 'volcengine'
+  | 'minimax'
+  | 'aliyun_wan'
+  | 'kling'
+  | 'sync'
+  | 'self_hosted_lipsync'
 
 /** off = 不发送思考参数 */
-/** embedding = 向量模型（知识库与剧情记忆的语义检索；Anthropic 不支持）；audio = 音频配音（TTS）模型 */
-export type ModelType = 'text' | 'image' | 'embedding' | 'video' | 'audio'
+/** embedding = 向量模型（知识库与剧情记忆的语义检索；Anthropic 不支持）；audio = 音频配音（TTS）；lip_sync = 视频对口型 */
+export type ModelType = 'text' | 'image' | 'embedding' | 'video' | 'audio' | 'lip_sync'
 
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
@@ -560,7 +569,10 @@ export interface AIConfigCreate {
   max_output_k?: number | null
 }
 
-export type AIConfigUpdate = Partial<Omit<AIConfigCreate, 'source_config_id'>>
+export type AIConfigUpdate = Partial<Omit<AIConfigCreate, 'source_config_id'>> & {
+  /** 仅 openai_compat / self_hosted_lipsync：显式清空已保存 API Key */
+  clear_api_key?: boolean
+}
 
 export interface ModelListRequest {
   provider: ProviderName

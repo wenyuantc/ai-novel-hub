@@ -2,6 +2,7 @@ import {
   AimOutlined,
   AppstoreAddOutlined,
   AppstoreOutlined,
+  AudioOutlined,
   BorderOuterOutlined,
   BulbOutlined,
   CameraOutlined,
@@ -118,6 +119,7 @@ export interface CanvasContextMenuProps {
   onOpenStage3DModal?: (nodeId: string, initialCameraId?: string | null) => void
   onOpenLightingModal?: (nodeId: string) => void
   onOpenCharacterSheet?: (nodeId: string) => void
+  onOpenVideoLipSync?: (nodeId: string) => void
   onOpenPromote: (nodeId: string) => void
   onOpenEpisodeWriteback: (nodeId: string) => void
   onDisconnectNodeEdges: (nodeId: string, direction: 'in' | 'out' | 'all') => void
@@ -715,6 +717,29 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
               <span className="drama-canvas-menu-item-main">
                 <ExportOutlined />
                 <span>批量写入剧集分镜表</span>
+              </span>
+            </button>
+          )}
+        {!isMulti &&
+          capabilities.canEdit &&
+          capabilities.canGenerate &&
+          node.type === 'video' &&
+          !isRunning &&
+          props.onOpenVideoLipSync &&
+          Boolean(
+            isRef
+              ? !node.reference?.deleted && node.reference?.media_object_id
+              : (node.current_result?.status === 'ready' && node.current_result.media_object_id) ||
+                  node.settings.video_mode === 'lip_sync',
+          ) && (
+            <button
+              type="button"
+              className="drama-canvas-menu-item"
+              onClick={() => run(() => props.onOpenVideoLipSync?.(node.id))}
+            >
+              <span className="drama-canvas-menu-item-main">
+                <AudioOutlined />
+                <span>{isRef ? '后配音对口型（派生新视频）' : '后配音对口型'}</span>
               </span>
             </button>
           )}

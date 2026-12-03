@@ -15,6 +15,7 @@ export interface AIConfigFormValues {
   provider: ProviderName
   base_url?: string
   api_key?: string
+  clear_api_key?: boolean
   model: string
   model_type: ModelType
   is_default: boolean
@@ -54,6 +55,7 @@ function fromExistingConfig(config: AIConfig, overrides: Pick<AIConfigFormValues
     provider: config.provider,
     base_url: config.base_url ?? '',
     api_key: '',
+    clear_api_key: false,
     model: config.model,
     model_type: config.model_type,
     is_default: overrides.is_default,
@@ -70,6 +72,7 @@ export function defaultCreateFormValues(configs: readonly AIConfig[]): AIConfigF
     provider: 'openai_compat',
     base_url: '',
     api_key: '',
+    clear_api_key: false,
     model: '',
     model_type: 'text',
     is_default: !configs.some((c) => c.model_type === 'text'),
@@ -108,15 +111,20 @@ export function modalKeyConfigId(modalState: AIConfigModalMode | null): number |
   return null
 }
 
+/** 是否允许该提供方不设置 API Key（如本地 Ollama 或无鉴权自托管对口型服务）。 */
+export function allowsEmptyApiKey(provider?: ProviderName): boolean {
+  return provider === 'openai_compat' || provider === 'self_hosted_lipsync'
+}
+
 /** 弹窗表单中 API Key 是否必须填写。 */
 export function isApiKeyRequired(modalState: AIConfigModalMode | null, provider?: ProviderName): boolean {
   if (modalState?.mode === 'edit') return false
   if (modalState?.mode === 'copy') {
     if (canReuseCopiedApiKey(modalState.source)) return false
     if (modalState.source.api_key_masked === AI_CONFIG_DECRYPT_FAILED_MASK) return true
-    return provider !== 'openai_compat'
+    return !allowsEmptyApiKey(provider)
   }
-  return provider !== 'openai_compat'
+  return !allowsEmptyApiKey(provider)
 }
 
 /** API Key 输入框下方辅助提示文案。 */
@@ -126,7 +134,10 @@ export function apiKeyHint(
   modelType: ModelType = 'text',
 ): string | undefined {
   if (modalState?.mode === 'edit') {
-    return `当前：${modalState.config.api_key_masked || '（未设置）'}；留空表示不修改`
+    const suffix = allowsEmptyApiKey(provider) && modalState.config.api_key_masked
+      ? '；如需清空已保存密钥请勾选下方清空选项'
+      : ''
+    return `当前：${modalState.config.api_key_masked || '（未设置）'}；留空表示不修改${suffix}`
   }
   if (modalState?.mode === 'copy') {
     const mask = modalState.source.api_key_masked
@@ -137,6 +148,18 @@ export function apiKeyHint(
       return `留空将复用原配置 Key（当前：${mask}）；填写则使用新 Key`
     }
   }
+  if (provider === 'kling') {
+    return '支持 AccessKey:SecretKey（英文冒号分隔，服务端签发 HS256 JWT）或直接填写 Bearer Token'
+  }
+  if (provider === 'sync') {
+    return '填写 Sync Labs API Key（请求头 x-api-key）'
+  }
+  if (provider === 'self_hosted_lipsync') {
+    return '无鉴权的本地 MuseTalk / LatentSync 服务可留空；若启用 Bearer 鉴权请填写密钥'
+  }
+  if (provider === 'openai_compat' && modelType === 'lip_sync') {
+    return '兼容对口型网关若无鉴权可留空'
+  }
   if (provider === 'openai_compat' && modelType !== 'video') {
     return '本地 LLM（如 Ollama）可留空'
   }
@@ -144,9 +167,11 @@ export function apiKeyHint(
 }
 
 /** API Key 输入框占位提示。 */
-export function apiKeyPlaceholder(modalState: AIConfigModalMode | null): string {
+export function apiKeyPlaceholder(modalState: AIConfigModalMode | null, provider?: ProviderName): string {
   if (modalState?.mode === 'edit') return '留空不修改'
   if (modalState?.mode === 'copy' && canReuseCopiedApiKey(modalState.source)) return '留空复用原 Key'
+  if (provider === 'kling') return 'AccessKey:SecretKey 或 Bearer Token'
+  if (provider === 'self_hosted_lipsync') return '无鉴权可留空'
   return 'sk-...'
 }
 

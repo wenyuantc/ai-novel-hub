@@ -31,6 +31,9 @@ import type {
   CanvasSummary,
   CanvasVideoEraseCapabilities,
   CanvasVideoEraseRequest,
+  CanvasVideoLipSyncCapabilities,
+  CanvasVideoLipSyncOut,
+  CanvasVideoLipSyncRequest,
   CanvasWorkflow,
   CanvasWorkflowGraph,
   CanvasWritebackEpisodeShotsOut,
@@ -148,6 +151,23 @@ export const canvasApi = {
     isCurrent?: () => boolean,
   ) =>
     dramaWrite<Task>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/erase-video`, {
+      method: 'POST',
+      body,
+      isCurrent,
+    }),
+
+  lipSyncCapabilities: (canvasId: number, aiConfigId?: number | null) =>
+    api.get<CanvasVideoLipSyncCapabilities>(`${BASE}/canvases/${canvasId}/lip-sync/capabilities`, {
+      ai_config_id: aiConfigId ?? undefined,
+    }),
+
+  lipSyncVideo: (
+    canvasId: number,
+    nodeId: string,
+    body: CanvasVideoLipSyncRequest,
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasVideoLipSyncOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/lip-sync`, {
       method: 'POST',
       body,
       isCurrent,

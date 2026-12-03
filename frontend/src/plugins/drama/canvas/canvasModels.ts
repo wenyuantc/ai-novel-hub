@@ -1,8 +1,8 @@
-/** 短剧画布顶部四类模型偏好的纯函数解析、目录核验与任务模型优先级计算。 */
+/** 短剧画布顶部五类模型偏好的纯函数解析、目录核验与任务模型优先级计算。 */
 
 import type { AIConfig } from '../../../api/types'
 
-export const CANVAS_MODEL_TYPES = ['text', 'image', 'video', 'audio'] as const
+export const CANVAS_MODEL_TYPES = ['text', 'image', 'video', 'audio', 'lip_sync'] as const
 export type CanvasModelType = (typeof CANVAS_MODEL_TYPES)[number]
 
 export type CanvasModelInstances = Partial<Record<CanvasModelType, string | null>>
@@ -12,6 +12,7 @@ export interface CanvasModelIds {
   image: number | null
   video: number | null
   audio: number | null
+  lip_sync: number | null
   instances?: CanvasModelInstances
 }
 
@@ -109,4 +110,31 @@ export function resolveConfirmedCanvasModelId(
   if (!values) return null
   const confirmed = confirmCanvasModel(values, type, catalog)
   return confirmed ?? null
+}
+
+/**
+ * 按操作类型解析对口型模型：显式选择 > 画布顶部 lip_sync 槽位 > 账号/作者默认 lip_sync。
+ * 严禁读取视频节点的 settings.ai_config_id（该字段属于普通视频生成），并拒绝类型不匹配配置。
+ */
+export function resolveLipSyncModelConfig(
+  explicitConfigId: number | null | undefined,
+  binding: CanvasModelBinding,
+  catalog: readonly AIConfig[],
+): ResolvedCanvasTaskModel {
+  if (explicitConfigId != null) {
+    const seen = catalog.find((cfg) => cfg.id === explicitConfigId)
+    if (seen && seen.model_type !== 'lip_sync') {
+      return {
+        ok: false,
+        reason: '所选配置不是对口型模型，请选择「对口型」类型的模型配置。',
+      }
+    }
+    return {
+      ok: true,
+      source: 'node',
+      aiConfigId: explicitConfigId,
+      expectedInstanceKey: seen?.instance_key,
+    }
+  }
+  return resolveCanvasTaskModel('lip_sync', null, binding, catalog)
 }

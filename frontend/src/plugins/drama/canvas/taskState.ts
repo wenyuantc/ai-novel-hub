@@ -41,17 +41,24 @@ export function isCurrentCanvasTask(
   canvasId: number,
 ): boolean {
   const scope = task.plugin_scope
-  return (task.kind === 'drama.canvas' || task.kind === 'drama.canvas_video_erase') &&
-    scope?.series_id === seriesId && scope?.canvas_id === canvasId
+  return (
+    (task.kind === 'drama.canvas' ||
+      task.kind === 'drama.canvas_video_erase' ||
+      task.kind === 'drama.canvas_lip_sync') &&
+    scope?.series_id === seriesId &&
+    scope?.canvas_id === canvasId
+  )
 }
 
-/** 擦除包含无需 AI 的本地任务；编辑者可恢复进度，实际执行权限由后端复验。 */
+/** 擦除包含无需 AI 的本地任务；普通生成与对口型均需同时具备编辑与 AI 权限，实际执行权限由后端复验。 */
 export function canFollowCanvasTask(
   task: Pick<Task, 'kind'>,
   access: { canEdit: boolean; canUseAI: boolean },
 ): boolean {
-  return access.canEdit && (
-    task.kind === 'drama.canvas_video_erase' || (task.kind === 'drama.canvas' && access.canUseAI)
+  return (
+    access.canEdit &&
+    (task.kind === 'drama.canvas_video_erase' ||
+      ((task.kind === 'drama.canvas' || task.kind === 'drama.canvas_lip_sync') && access.canUseAI))
   )
 }
 
@@ -79,19 +86,31 @@ export function matchTaskToNodeId(taskId: number, nodes: readonly CanvasNode[]):
   return null
 }
 
-/** 派生擦除同时占用目标与来源节点；匹配来自业务结果，不增加SSE订阅。 */
+/** 派生擦除与对口型同时占用目标与来源音视频节点；匹配来自业务结果，不增加SSE订阅。 */
 export function matchTaskToNodeIds(
   task: Pick<Task, 'id' | 'kind'>,
   nodes: readonly CanvasNode[],
 ): string[] {
   const targetId = matchTaskToNodeId(task.id, nodes)
   if (!targetId) return []
-  if (task.kind !== 'drama.canvas_video_erase') return [targetId]
   const target = nodes.find((node) => node.id === targetId)!
   const result = target.latest_result?.task_id === task.id ? target.latest_result : target.current_result
-  const sourceId = result?.params?.from_node_id
-  if (typeof sourceId !== 'string' || !nodes.some((node) => node.id === sourceId)) return [targetId]
-  return [...new Set([targetId, sourceId])]
+  if (task.kind === 'drama.canvas_video_erase') {
+    const sourceId = result?.params?.from_node_id
+    if (typeof sourceId !== 'string' || !nodes.some((node) => node.id === sourceId)) return [targetId]
+    return [...new Set([targetId, sourceId])]
+  }
+  if (task.kind === 'drama.canvas_lip_sync') {
+    const ids = [targetId]
+    for (const key of ['source_video_node_id', 'source_audio_node_id'] as const) {
+      const refId = result?.params?.[key]
+      if (typeof refId === 'string' && nodes.some((node) => node.id === refId)) {
+        ids.push(refId)
+      }
+    }
+    return [...new Set(ids)]
+  }
+  return [targetId]
 }
 
 function sameTaskIdentity(first: Pick<Task, 'id' | 'task_key'>, second: Pick<Task, 'id' | 'task_key'>): boolean {

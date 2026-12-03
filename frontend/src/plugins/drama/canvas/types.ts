@@ -26,6 +26,22 @@ export type VideoAspectRatio = '16:9' | '9:16' | '1:1'
 export type VideoResolution = '480p' | '720p' | '1080p'
 export type SubtitlePosition = 'bottom' | 'middle' | 'top'
 export type VideoEraseMode = 'ffmpeg_delogo' | 'external_api'
+export type VideoNodeMode = 'generate' | 'lip_sync'
+export type LipSyncSyncMode = 'cut_off' | 'loop' | 'bounce' | 'silence'
+
+export interface CanvasFaceBox {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export interface CanvasLipSyncSettings {
+  face_box?: CanvasFaceBox | null
+  start_ms?: number | null
+  end_ms?: number | null
+  sync_mode?: LipSyncSyncMode
+}
 
 export interface CanvasLightSource {
   enabled: boolean
@@ -69,6 +85,8 @@ export interface CanvasNodeSettings {
   emotion?: string
   shot_count?: number
   generate_audio?: boolean
+  video_mode?: VideoNodeMode
+  lip_sync?: CanvasLipSyncSettings
   stage3d?: Stage3DSettings
   inject_spatial_prompt?: boolean
 }
@@ -530,6 +548,13 @@ export interface CanvasUpstreamAudioItem {
   title: string
 }
 
+export interface CanvasUpstreamVideoItem {
+  node_id: string
+  media_object_id: string
+  duration_ms: number | null
+  title: string
+}
+
 export interface CanvasInputsPreview {
   node_id: string
   node_type: NodeType
@@ -542,6 +567,7 @@ export interface CanvasInputsPreview {
   image_nodes: CanvasUpstreamImageItem[]
   dropped_image_nodes: CanvasUpstreamImageItem[]
   audio_nodes?: CanvasUpstreamAudioItem[]
+  video_nodes?: CanvasUpstreamVideoItem[]
   unready_nodes: CanvasUnreadyNodeItem[]
   max_reference_images: number | null
 }
@@ -694,4 +720,37 @@ export interface CanvasVideoEraseOut {
   task_key: string
   mode: VideoEraseMode
   canvas: CanvasDetail | null
+}
+
+export interface CanvasVideoLipSyncRequest {
+  audio_node_id?: string | null
+  audio_result_id?: number | null
+  source_video_node_id?: string | null
+  source_result_id?: number | null
+  output_mode?: 'new_version' | 'new_node'
+  face_box?: CanvasFaceBox | null
+  start_ms?: number | null
+  end_ms?: number | null
+  sync_mode?: LipSyncSyncMode
+  ai_config_id?: number | null
+  expected_config_instance_key?: string | null
+}
+
+export interface CanvasVideoLipSyncOut {
+  canvas: CanvasDetail
+  task: Task
+  node: CanvasNode
+  result: CanvasResult
+}
+
+export interface CanvasVideoLipSyncCapabilities {
+  available: boolean
+  provider: string | null
+  input_transport: 'signed_url' | 'multipart_upload' | 'auto' | null
+  supports_face_box: boolean
+  supports_time_range: boolean
+  supports_sync_mode: boolean
+  supported_sync_modes: LipSyncSyncMode[]
+  max_video_seconds: number | null
+  has_public_media_url: boolean
 }

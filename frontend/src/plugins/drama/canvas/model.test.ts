@@ -76,7 +76,7 @@ describe('画布连线与成环规则（前后端共享用例）', () => {
         type: n.type as NodeType,
         ref_type: (n.ref_type ?? null) as RefType | null,
       }))
-      const result = validateConnection(nodes, tc.edges, tc.source, tc.target)
+      const result = validateConnection(nodes, tc.edges as CanvasEdge[], tc.source, tc.target)
       expect(result.ok).toBe(tc.allowed)
     })
   }
@@ -85,7 +85,7 @@ describe('画布连线与成环规则（前后端共享用例）', () => {
     expect(outputKind({ type: 'text', ref_type: null })).toBe('text')
     expect(outputKind({ type: 'image', ref_type: null })).toBe('image')
     expect(outputKind({ type: 'image', ref_type: 'look' })).toBe('image')
-    expect(outputKind({ type: 'video', ref_type: null })).toBeNull()
+    expect(outputKind({ type: 'video', ref_type: null })).toBe('video')
     expect(outputKind({ type: 'video', ref_type: 'shot' })).toBe('text')
   })
 })

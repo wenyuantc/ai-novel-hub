@@ -1,4 +1,5 @@
 import {
+  AudioOutlined,
   ExclamationCircleOutlined,
   FileTextOutlined,
   PictureOutlined,
@@ -22,6 +23,7 @@ const TYPE_ICONS: Record<CanvasModelType, ReactNode> = {
   image: <PictureOutlined aria-hidden="true" />,
   video: <VideoCameraOutlined aria-hidden="true" />,
   audio: <SoundOutlined aria-hidden="true" />,
+  lip_sync: <AudioOutlined aria-hidden="true" />,
 }
 
 function formatConfigDisplay(cfg: AIConfig): string {

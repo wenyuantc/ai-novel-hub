@@ -121,11 +121,14 @@ describe('memoryApi', () => {
 describe('向量模型配置', () => {
   it('Anthropic 不显示向量模型，OpenAI 兼容与 MiniMax 支持音频模型', () => {
     expect(modelTypesFor('anthropic')).toEqual(['text', 'image'])
-    expect(modelTypesFor('openai_compat')).toEqual(['text', 'image', 'embedding', 'video', 'audio'])
+    expect(modelTypesFor('openai_compat')).toEqual(['text', 'image', 'embedding', 'video', 'audio', 'lip_sync'])
     expect(modelTypesFor('gemini')).not.toContain('video')
     expect(modelTypesFor('minimax')).toEqual(['video', 'audio'])
     for (const provider of ['volcengine', 'aliyun_wan'] as const) {
       expect(modelTypesFor(provider)).toEqual(['video'])
+    }
+    for (const provider of ['kling', 'sync', 'self_hosted_lipsync'] as const) {
+      expect(modelTypesFor(provider)).toEqual(['lip_sync'])
     }
     expect(modelTypesFor('gemini')).toContain('embedding')
     expect(modelTypesFor(undefined)).toContain('embedding')

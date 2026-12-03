@@ -1,5 +1,6 @@
 import {
   AppstoreOutlined,
+  AudioOutlined,
   BulbOutlined,
   CheckCircleOutlined,
   ClearOutlined,
@@ -28,6 +29,7 @@ import {
   Modal,
   Popconfirm,
   Progress,
+  Radio,
   Select,
   Space,
   Spin,
@@ -76,6 +78,7 @@ import type {
   ResultSource,
   ResultStatus,
   VideoAspectRatio,
+  VideoNodeMode,
   VideoResolution,
 } from './types'
 
@@ -200,6 +203,7 @@ export default function NodeDetailsPanel({
   onDeleteNode,
   onOpenPromote,
   onOpenVideoErase,
+  onOpenVideoLipSync,
   onOpenLightingModal,
   onOpenStage3DModal,
   onOpenCharacterSheet,
@@ -232,6 +236,7 @@ export default function NodeDetailsPanel({
   onDeleteNode: (nodeId: string) => void
   onOpenPromote: (nodeId: string, resultId: number | null) => void
   onOpenVideoErase: (nodeId: string) => void
+  onOpenVideoLipSync?: (nodeId: string) => void
   onOpenLightingModal?: (nodeId: string) => void
   onOpenStage3DModal?: (nodeId: string, initialCameraId?: string | null) => void
   onOpenCharacterSheet?: (nodeId: string) => void
@@ -259,6 +264,10 @@ export default function NodeDetailsPanel({
     node.latest_result?.status === 'generating'
   const erasing = taskState?.task.kind === 'drama.canvas_video_erase'
     || (isRunning && typeof node.latest_result?.params.erase_mode === 'string')
+  const lipSyncing = taskState?.task.kind === 'drama.canvas_lip_sync'
+    || (isRunning && node.latest_result?.params.fingerprint_kind === 'lip_sync')
+  const mediaBusy = erasing || lipSyncing
+  const isLipSyncMode = !isRef && node.type === 'video' && node.settings.video_mode === 'lip_sync'
 
   const [results, setResults] = useState<CanvasResult[]>([])
   const [resultsLoading, setResultsLoading] = useState(!isRef && !isNote && persisted)
@@ -447,11 +456,22 @@ export default function NodeDetailsPanel({
               </Button>
             )}
             {node.type === 'video' && !node.reference?.deleted && node.reference?.media_object_id && (
-              <Button icon={<ClearOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoErase(node.id)}>
-                去字幕/水印（派生新视频）
+              <>
+                {capabilities.canGenerate && onOpenVideoLipSync && (
+                  <Button icon={<AudioOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoLipSync(node.id)}>
+                    后配音对口型（派生新视频）
+                  </Button>
+                )}
+                <Button icon={<ClearOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoErase(node.id)}>
+                  去字幕/水印（派生新视频）
+                </Button>
+              </>
+            )}
+            {isRunning && taskState && (
+              <Button danger icon={<StopOutlined />} onClick={() => onCancelNode(node.id)}>
+                {lipSyncing ? '取消对口型' : '取消擦除'}
               </Button>
             )}
-            {isRunning && taskState && <Button danger icon={<StopOutlined />} onClick={() => onCancelNode(node.id)}>取消擦除</Button>}
             <Popconfirm
               title="从画布移除该引用节点？不会删除源素材。"
               okText="移除"
@@ -710,160 +730,232 @@ export default function NodeDetailsPanel({
 
           {capabilities.canEdit && (
             <Space direction="vertical" style={{ width: '100%' }} size={8}>
-              <div>
-                <div className="drama-canvas-inspector-model-head">
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    生成模型（{nodeTypeLabel(node.type)}）
-                  </Typography.Text>
-                  <Space size={2}>
-                    <Tooltip title="刷新最新模型配置">
-                      <Button
-                        size="small"
-                        type="text"
-                        icon={<ReloadOutlined />}
-                        loading={configsLoading}
-                        aria-label="刷新模型配置"
-                        onClick={() =>
-                          void loadConfigs(true)
-                            .then(() => message.success('已刷新最新模型配置'))
-                            .catch((err) => message.error(errorMessage(err)))
-                        }
-                      />
-                    </Tooltip>
-                    <Tooltip title="在新标签页管理或修改模型配置">
-                      <Link to="/settings/ai" target="_blank" rel="noopener noreferrer">
-                        <Button size="small" type="link" icon={<SettingOutlined />} style={{ paddingInline: 4 }}>
-                          修改模型
-                        </Button>
-                      </Link>
-                    </Tooltip>
-                  </Space>
-                </div>
-                <Select
-                  style={{ width: '100%', marginTop: 4 }}
-                  size="small"
-                  allowClear
-                  showSearch
-                  optionFilterProp="searchText"
-                  loading={configsLoading}
-                  placeholder={
-                    canvasModelConfig
-                      ? `跟随画布模型：${canvasModelConfig.name}（${canvasModelConfig.model}）`
-                      : '跟随作品/账号默认模型'
-                  }
-                  value={isMissingSavedModel ? undefined : (node.settings.ai_config_id ?? undefined)}
-                  options={matchingConfigs.map((cfg) => ({
-                    value: cfg.id,
-                    searchText: `${cfg.name} ${cfg.model} ${PROVIDER_LABELS[cfg.provider] ?? cfg.provider}`,
-                    label: `${cfg.name}（${PROVIDER_LABELS[cfg.provider] ?? cfg.provider} · ${cfg.model}）${cfg.is_default ? ' · 默认' : ''}`,
-                  }))}
-                  onChange={(value) => updateSetting('ai_config_id', value)}
-                />
-                {isMissingSavedModel && (
-                  <Alert
-                    type="warning"
-                    showIcon
-                    style={{ marginTop: 6 }}
-                    message="原绑定模型已删除，请重新选择或改用默认模型"
-                    action={
-                      <Button size="small" onClick={() => updateSetting('ai_config_id', undefined)}>
-                        改用默认
-                      </Button>
-                    }
-                  />
-                )}
-              </div>
-
-              {(node.type === 'image' || node.type === 'video') && (
+              {node.type === 'video' && !isRenderedDerived && (
                 <div>
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    画幅比例
+                    视频模式
                   </Typography.Text>
-                  <Select
-                    style={{ width: '100%', marginTop: 4 }}
-                    size="small"
-                    allowClear
-                    placeholder="跟随短剧默认画幅"
-                    value={node.settings.aspect_ratio ?? undefined}
-                    options={(node.type === 'image' ? IMAGE_RATIOS : VIDEO_RATIOS).map((ratio) => ({
-                      value: ratio,
-                      label: ratio,
-                    }))}
-                    onChange={(value) => updateSetting('aspect_ratio', value)}
-                  />
+                  <div style={{ marginTop: 4 }}>
+                    <Radio.Group
+                      size="small"
+                      optionType="button"
+                      buttonStyle="solid"
+                      disabled={isRunning || submitting}
+                      value={isLipSyncMode ? 'lip_sync' : 'generate'}
+                      onChange={(e) => {
+                        const mode = e.target.value as VideoNodeMode
+                        updateSetting('video_mode', mode === 'generate' ? undefined : 'lip_sync')
+                      }}
+                    >
+                      <Radio.Button value="generate">视频生成</Radio.Button>
+                      <Radio.Button value="lip_sync">对口型</Radio.Button>
+                    </Radio.Group>
+                  </div>
                 </div>
               )}
 
-              {node.type === 'image' && (
-                <div>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    电影布光控制
+              {isLipSyncMode ? (
+                <div className="drama-canvas-result-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <Typography.Text strong style={{ fontSize: 12 }}>
+                    后配音对口型模式
                   </Typography.Text>
-                  <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <Typography.Text type={node.settings.lighting ? undefined : 'secondary'} style={{ fontSize: 12 }}>
-                      {node.settings.lighting ? describeLightingRig(node.settings.lighting) : '未配置（可在生图前预设或对成图重打光）'}
-                    </Typography.Text>
-                    <Space size={6} wrap>
-                      {onOpenLightingModal && (
-                        <Button
-                          size="small"
-                          icon={<BulbOutlined />}
-                          disabled={isRunning || submitting}
-                          onClick={() => onOpenLightingModal(node.id)}
-                        >
-                          {node.settings.lighting ? '编辑布光 / 重打光' : '打开电影布光台'}
-                        </Button>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    使用顶部工具栏或对口型弹窗中指定的「对口型」专用模型（不混用普通视频生成模型）。连入上游源视频与配音音频节点后可直接执行对口型。
+                  </Typography.Text>
+                  {node.settings.lip_sync && (
+                    <Space size={4} wrap>
+                      {node.settings.lip_sync.sync_mode && (
+                        <Tag>{`对齐：${node.settings.lip_sync.sync_mode}`}</Tag>
                       )}
-                      {node.settings.lighting && (
-                        <Button
-                          size="small"
-                          danger
-                          disabled={isRunning || submitting}
-                          onClick={() => updateSetting('lighting', undefined)}
-                        >
-                          清除布光
-                        </Button>
+                      {node.settings.lip_sync.face_box && <Tag color="purple">已框选人脸区域</Tag>}
+                      {node.settings.lip_sync.start_ms != null && node.settings.lip_sync.end_ms != null && (
+                        <Tag>{`片段 ${(node.settings.lip_sync.start_ms / 1000).toFixed(1)}s–${(node.settings.lip_sync.end_ms / 1000).toFixed(1)}s`}</Tag>
                       )}
                     </Space>
-                  </div>
+                  )}
+                  <Space size={6} wrap>
+                    {capabilities.canGenerate && onOpenVideoLipSync && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<AudioOutlined />}
+                        disabled={isRunning || submitting}
+                        onClick={() => onOpenVideoLipSync(node.id)}
+                      >
+                        配置对口型参数与模型
+                      </Button>
+                    )}
+                    {node.settings.lip_sync && (
+                      <Button
+                        size="small"
+                        danger
+                        disabled={isRunning || submitting}
+                        onClick={() => updateSetting('lip_sync', undefined)}
+                      >
+                        清除参数
+                      </Button>
+                    )}
+                  </Space>
                 </div>
-              )}
-
-              {node.type === 'video' && (
-                <Space style={{ width: '100%' }} size={8}>
-                  <div style={{ flex: 1 }}>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      时长（秒）
-                    </Typography.Text>
-                    <InputNumber
-                      style={{ width: '100%', marginTop: 4 }}
-                      size="small"
-                      precision={0}
-                      changeOnBlur={false}
-                      min={settings.shot_duration_min_seconds}
-                      max={settings.shot_duration_max_seconds}
-                      placeholder="默认"
-                      value={node.settings.duration_seconds ?? null}
-                      onChange={(value) =>
-                        updateSetting('duration_seconds', typeof value === 'number' ? value : undefined)
-                      }
-                    />
-                  </div>
-                  <div style={{ flex: 1 }}>
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      分辨率
-                    </Typography.Text>
+              ) : (
+                <>
+                  <div>
+                    <div className="drama-canvas-inspector-model-head">
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        生成模型（{nodeTypeLabel(node.type)}）
+                      </Typography.Text>
+                      <Space size={2}>
+                        <Tooltip title="刷新最新模型配置">
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<ReloadOutlined />}
+                            loading={configsLoading}
+                            aria-label="刷新模型配置"
+                            onClick={() =>
+                              void loadConfigs(true)
+                                .then(() => message.success('已刷新最新模型配置'))
+                                .catch((err) => message.error(errorMessage(err)))
+                            }
+                          />
+                        </Tooltip>
+                        <Tooltip title="在新标签页管理或修改模型配置">
+                          <Link to="/settings/ai" target="_blank" rel="noopener noreferrer">
+                            <Button size="small" type="link" icon={<SettingOutlined />} style={{ paddingInline: 4 }}>
+                              修改模型
+                            </Button>
+                          </Link>
+                        </Tooltip>
+                      </Space>
+                    </div>
                     <Select
                       style={{ width: '100%', marginTop: 4 }}
                       size="small"
                       allowClear
-                      placeholder="默认"
-                      value={node.settings.resolution ?? undefined}
-                      options={VIDEO_RESOLUTIONS.map((res) => ({ value: res, label: res }))}
-                      onChange={(value) => updateSetting('resolution', value)}
+                      showSearch
+                      optionFilterProp="searchText"
+                      loading={configsLoading}
+                      placeholder={
+                        canvasModelConfig
+                          ? `跟随画布模型：${canvasModelConfig.name}（${canvasModelConfig.model}）`
+                          : '跟随作品/账号默认模型'
+                      }
+                      value={isMissingSavedModel ? undefined : (node.settings.ai_config_id ?? undefined)}
+                      options={matchingConfigs.map((cfg) => ({
+                        value: cfg.id,
+                        searchText: `${cfg.name} ${cfg.model} ${PROVIDER_LABELS[cfg.provider] ?? cfg.provider}`,
+                        label: `${cfg.name}（${PROVIDER_LABELS[cfg.provider] ?? cfg.provider} · ${cfg.model}）${cfg.is_default ? ' · 默认' : ''}`,
+                      }))}
+                      onChange={(value) => updateSetting('ai_config_id', value)}
                     />
+                    {isMissingSavedModel && (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        style={{ marginTop: 6 }}
+                        message="原绑定模型已删除，请重新选择或改用默认模型"
+                        action={
+                          <Button size="small" onClick={() => updateSetting('ai_config_id', undefined)}>
+                            改用默认
+                          </Button>
+                        }
+                      />
+                    )}
                   </div>
-                </Space>
+
+                  {(node.type === 'image' || node.type === 'video') && (
+                    <div>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        画幅比例
+                      </Typography.Text>
+                      <Select
+                        style={{ width: '100%', marginTop: 4 }}
+                        size="small"
+                        allowClear
+                        placeholder="跟随短剧默认画幅"
+                        value={node.settings.aspect_ratio ?? undefined}
+                        options={(node.type === 'image' ? IMAGE_RATIOS : VIDEO_RATIOS).map((ratio) => ({
+                          value: ratio,
+                          label: ratio,
+                        }))}
+                        onChange={(value) => updateSetting('aspect_ratio', value)}
+                      />
+                    </div>
+                  )}
+
+                  {node.type === 'image' && (
+                    <div>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        电影布光控制
+                      </Typography.Text>
+                      <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <Typography.Text type={node.settings.lighting ? undefined : 'secondary'} style={{ fontSize: 12 }}>
+                          {node.settings.lighting ? describeLightingRig(node.settings.lighting) : '未配置（可在生图前预设或对成图重打光）'}
+                        </Typography.Text>
+                        <Space size={6} wrap>
+                          {onOpenLightingModal && (
+                            <Button
+                              size="small"
+                              icon={<BulbOutlined />}
+                              disabled={isRunning || submitting}
+                              onClick={() => onOpenLightingModal(node.id)}
+                            >
+                              {node.settings.lighting ? '编辑布光 / 重打光' : '打开电影布光台'}
+                            </Button>
+                          )}
+                          {node.settings.lighting && (
+                            <Button
+                              size="small"
+                              danger
+                              disabled={isRunning || submitting}
+                              onClick={() => updateSetting('lighting', undefined)}
+                            >
+                              清除布光
+                            </Button>
+                          )}
+                        </Space>
+                      </div>
+                    </div>
+                  )}
+
+                  {node.type === 'video' && (
+                    <Space style={{ width: '100%' }} size={8}>
+                      <div style={{ flex: 1 }}>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          时长（秒）
+                        </Typography.Text>
+                        <InputNumber
+                          style={{ width: '100%', marginTop: 4 }}
+                          size="small"
+                          precision={0}
+                          changeOnBlur={false}
+                          min={settings.shot_duration_min_seconds}
+                          max={settings.shot_duration_max_seconds}
+                          placeholder="默认"
+                          value={node.settings.duration_seconds ?? null}
+                          onChange={(value) =>
+                            updateSetting('duration_seconds', typeof value === 'number' ? value : undefined)
+                          }
+                        />
+                      </div>
+                      <div style={{ flex: 1 }}>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          分辨率
+                        </Typography.Text>
+                        <Select
+                          style={{ width: '100%', marginTop: 4 }}
+                          size="small"
+                          allowClear
+                          placeholder="默认"
+                          value={node.settings.resolution ?? undefined}
+                          options={VIDEO_RESOLUTIONS.map((res) => ({ value: res, label: res }))}
+                          onChange={(value) => updateSetting('resolution', value)}
+                        />
+                      </div>
+                    </Space>
+                  )}
+                </>
               )}
             </Space>
           )}
@@ -873,18 +965,18 @@ export default function NodeDetailsPanel({
             <Space wrap size={6}>
               {isRunning && taskState ? (
                 <Button danger icon={<StopOutlined />} onClick={() => onCancelNode(node.id)}>
-                  {erasing ? '取消擦除' : '取消生成'}
+                  {erasing ? '取消擦除' : lipSyncing ? '取消对口型' : '取消生成'}
                 </Button>
               ) : (
                 capabilities.canGenerate && !isRenderedDerived && (
                   <Button
                     type="primary"
-                    icon={<ThunderboltOutlined />}
+                    icon={isLipSyncMode ? <AudioOutlined /> : <ThunderboltOutlined />}
                     loading={submitting}
                     disabled={isRunning || resultsFull}
                     onClick={() => onRunNode(node.id)}
                   >
-                    生成
+                    {isLipSyncMode ? '开始对口型' : '生成'}
                   </Button>
                 )
               )}
@@ -917,6 +1009,16 @@ export default function NodeDetailsPanel({
                   拆分为 {sheetMeta.cols * sheetMeta.rows} 张参考图
                 </Button>
               )}
+              {node.type === 'video' &&
+                !isLipSyncMode &&
+                capabilities.canGenerate &&
+                onOpenVideoLipSync &&
+                node.current_result?.status === 'ready' &&
+                node.current_result.media_object_id && (
+                  <Button icon={<AudioOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoLipSync(node.id)}>
+                    对口型
+                  </Button>
+                )}
               {node.type === 'video' && node.current_result?.status === 'ready' && node.current_result.media_object_id && (
                 <Button icon={<ClearOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoErase(node.id)}>
                   去字幕/水印
@@ -1030,6 +1132,16 @@ export default function NodeDetailsPanel({
                     {inputs.max_reference_images != null ? `（模型上限 ${inputs.max_reference_images} 张）` : ''}
                   </Typography.Text>
                 )}
+                {(inputs.video_nodes?.length ?? 0) > 0 && (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    将带入 {inputs.video_nodes!.length} 个上游源视频（用于后配音对口型）
+                  </Typography.Text>
+                )}
+                {(inputs.audio_nodes?.length ?? 0) > 0 && (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    将带入 {inputs.audio_nodes!.length} 个上游配音音轨
+                  </Typography.Text>
+                )}
               </Space>
             )}
           </div>
@@ -1077,6 +1189,7 @@ export default function NodeDetailsPanel({
                           )}
                           <Tag>{RESULT_SOURCE_LABELS[item.source]}</Tag>
                           {typeof item.params.erase_mode === 'string' && <Tag color="processing">擦除</Tag>}
+                          {item.params.fingerprint_kind === 'lip_sync' && <Tag color="purple">对口型</Tag>}
                           {item.status !== 'ready' && (
                             <Tag color={item.status === 'failed' ? 'error' : 'processing'}>{RESULT_STATUS_LABELS[item.status]}</Tag>
                           )}
@@ -1142,7 +1255,7 @@ export default function NodeDetailsPanel({
                               size="small"
                               type="primary"
                               ghost
-                              disabled={erasing}
+                              disabled={mediaBusy}
                               onClick={() => onSetCurrentResult(node.id, item.id)}
                             >
                               设为当前
@@ -1163,9 +1276,9 @@ export default function NodeDetailsPanel({
                             okText="删除"
                             cancelText="取消"
                             onConfirm={() => void onDeleteResult(node.id, item.id)}
-                            disabled={erasing}
+                            disabled={mediaBusy}
                           >
-                            <Button size="small" danger disabled={erasing}>
+                            <Button size="small" danger disabled={mediaBusy}>
                               删除
                             </Button>
                           </Popconfirm>

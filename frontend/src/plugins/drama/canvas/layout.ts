@@ -5,6 +5,7 @@ import {
   MAX_GROUPS_PER_CANVAS,
   MAX_NODES_PER_CANVAS,
   canAcceptIncoming,
+  cloneLipSyncSettings,
   cloneNodeSettings,
   createNodeId,
   isStage3DRenderedDerived,
@@ -122,11 +123,12 @@ export function allowedTypesForPort(
     if (out === 'text') return ['image', 'video', 'text', 'script', 'audio']
     if (out === 'image') return ['video', 'image']
     if (out === 'audio') return ['video']
+    if (out === 'video') return ['video']
     return []
   }
   if (!canAcceptIncoming(node)) return []
   if (node.type === 'text' || node.type === 'script' || node.type === 'audio') return ['text', 'script']
-  if (node.type === 'video') return ['text', 'image', 'stage3d', 'script', 'audio']
+  if (node.type === 'video') return ['text', 'image', 'stage3d', 'script', 'audio', 'video']
   return ['text', 'image', 'stage3d', 'script']
 }
 
@@ -716,6 +718,15 @@ export function extractWorkflowGraph(
         }
         if (n.settings.resolution) {
           cleanedSettings.resolution = n.settings.resolution
+        }
+        if (n.settings.generate_audio !== undefined) {
+          cleanedSettings.generate_audio = n.settings.generate_audio
+        }
+        if (n.settings.video_mode) {
+          cleanedSettings.video_mode = n.settings.video_mode
+        }
+        if (n.settings.lip_sync) {
+          cleanedSettings.lip_sync = cloneLipSyncSettings(n.settings.lip_sync)
         }
       }
     }

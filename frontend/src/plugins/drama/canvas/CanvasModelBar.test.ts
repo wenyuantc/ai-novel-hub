@@ -34,6 +34,7 @@ const CONFIGS: AIConfig[] = [
   makeConfig(2, 'image', '主力生图', 'gemini-2.5-flash-image', true),
   makeConfig(3, 'video', '主力视频', 'seedance-1', true),
   makeConfig(4, 'audio', '主力配音', 'tts-1-hd', true),
+  makeConfig(5, 'lip_sync', '主力对口型', 'kling-lip-sync', true),
 ]
 
 function renderBar(settings: CanvasModelSettingsState) {
@@ -46,9 +47,9 @@ function renderBar(settings: CanvasModelSettingsState) {
   )
 }
 
-it('画布顶部展示文本、图片、视频、音频四类模型选择器及保存态与配置入口', () => {
+it('画布顶部展示文本、图片、视频、音频与对口型五类模型选择器及保存态与配置入口', () => {
   const html = renderBar({
-    values: { text: 1, image: 2, video: 3, audio: 4 },
+    values: { text: 1, image: 2, video: 3, audio: 4, lip_sync: 5 },
     ready: false,
     saving: true,
     unavailable: [],
@@ -62,6 +63,7 @@ it('画布顶部展示文本、图片、视频、音频四类模型选择器及�
     ['image', '图片模型'],
     ['video', '视频模型'],
     ['audio', '音频 / 配音'],
+    ['lip_sync', '对口型'],
   ]) {
     expect(html).toContain(`data-model-type="${type}"`)
     expect(html).toContain(`for="drama-canvas-model-${type}"`)
@@ -75,7 +77,7 @@ it('画布顶部展示文本、图片、视频、音频四类模型选择器及�
 
 it('偏好失配槽位展示配置待确认并给出重读与清除操作，同时保留其余槽位', () => {
   const html = renderBar({
-    values: { text: 1, image: 99, video: null, audio: 4 },
+    values: { text: 1, image: 99, video: null, audio: 4, lip_sync: null },
     ready: true,
     saving: false,
     unavailable: ['image'],

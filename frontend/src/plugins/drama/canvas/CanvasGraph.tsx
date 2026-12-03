@@ -335,11 +335,11 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     }
   }, [graphHandleRef, rf, onSelectionChange])
 
-  // 预计算每个节点的入参统计（按输出类型区分文本/参考图/音轨）与出边数
+  // 预计算每个节点的入参统计（按输出类型区分文本/参考图/音轨/源视频）与出边数
   const portStats = useMemo(() => {
     const nodeById = new Map(canvas.nodes.map((n) => [n.id, n]))
-    const stats = new Map<string, { inText: number; inImage: number; inAudio: number; out: number }>()
-    for (const n of canvas.nodes) stats.set(n.id, { inText: 0, inImage: 0, inAudio: 0, out: 0 })
+    const stats = new Map<string, { inText: number; inImage: number; inAudio: number; inVideo: number; out: number }>()
+    for (const n of canvas.nodes) stats.set(n.id, { inText: 0, inImage: 0, inAudio: 0, inVideo: 0, out: 0 })
     for (const e of canvas.edges) {
       const src = nodeById.get(e.source_id)
       const dstStat = stats.get(e.target_id)
@@ -350,6 +350,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
         if (kind === 'text') dstStat.inText += 1
         else if (kind === 'image') dstStat.inImage += 1
         else if (kind === 'audio') dstStat.inAudio += 1
+        else if (kind === 'video') dstStat.inVideo += 1
       }
     }
     return stats
@@ -442,6 +443,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           incomingTextCount: stat?.inText ?? 0,
           incomingImageCount: stat?.inImage ?? 0,
           incomingAudioCount: stat?.inAudio ?? 0,
+          incomingVideoCount: stat?.inVideo ?? 0,
           outgoingCount: stat?.out ?? 0,
         },
       }
@@ -1306,6 +1308,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           onOpenStage3DModal={actions.onOpenStage3DModal}
           onOpenLightingModal={actions.onOpenLightingModal}
           onOpenCharacterSheet={actions.onOpenCharacterSheet}
+          onOpenVideoLipSync={actions.onOpenVideoLipSync}
           onOpenPromote={actions.onOpenPromote}
           onOpenEpisodeWriteback={actions.onOpenEpisodeWriteback}
           onDisconnectNodeEdges={props.onDisconnectNodeEdges}

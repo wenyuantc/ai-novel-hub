@@ -8,6 +8,7 @@ import type {
   CanvasDetail,
   CanvasEdge,
   CanvasGroup,
+  CanvasLipSyncSettings,
   CanvasNode,
   CanvasNodeSettings,
   CanvasOp,
@@ -34,12 +35,13 @@ export type CanvasLimits = Partial<Pick<DramaSettings, 'max_nodes_per_canvas' | 
 
 export type MinimalNode = Pick<CanvasNode, 'id' | 'type' | 'ref_type'>
 
-export function outputKind(node: Pick<MinimalNode, 'type' | 'ref_type'>): 'text' | 'image' | 'audio' | null {
+export function outputKind(node: Pick<MinimalNode, 'type' | 'ref_type'>): 'text' | 'image' | 'audio' | 'video' | null {
   if (node.type === 'note') return null
   if (node.ref_type === 'shot') return 'text'
   if (node.type === 'text' || node.type === 'script') return 'text'
   if (node.type === 'image' || node.type === 'stage3d') return 'image'
   if (node.type === 'audio') return 'audio'
+  if (node.type === 'video' && node.ref_type == null) return 'video'
   return null
 }
 
@@ -96,21 +98,27 @@ export function edgeKey(sourceId: string, targetId: string): string {
   return `${sourceId}->${targetId}`
 }
 
-export function edgeRoleLabel(role?: EdgeRole | null): string {
+export function edgeRoleLabel(
+  role?: EdgeRole | null,
+  sourceKind?: 'text' | 'image' | 'audio' | 'video' | null,
+  targetType?: NodeType,
+): string {
   if (role === 'first_frame') return '首帧'
   if (role === 'last_frame') return '尾帧'
   if (role === 'reference') return '参考图'
   if (role === 'audio') return '音轨'
+  if (sourceKind === 'video' && targetType === 'video') return '源视频'
   return '默认'
 }
 
-/** 校验边角色是否符合两端节点类型及单目标首尾帧唯一性约束。 */
+/** 校验边角色是否符合两端节点类型及单目标首尾帧/音轨/源视频唯一性约束。 */
 export function validateEdgeRole(
   source: MinimalNode,
   target: MinimalNode,
   role: EdgeRole,
   edges: readonly CanvasEdge[],
   excludePair?: { sourceId: string; targetId: string },
+  nodesById?: ReadonlyMap<string, MinimalNode>,
 ): { ok: true } | { ok: false; reason: string } {
   if (source.type === 'note' || target.type === 'note') {
     return { ok: false, reason: '便签节点不支持连入或连出' }
@@ -119,6 +127,26 @@ export function validateEdgeRole(
     return { ok: false, reason: '3D 导演台节点不支持上游连入' }
   }
   const kind = outputKind(source)
+  if (kind === 'video') {
+    if (target.type !== 'video' || target.ref_type != null) {
+      return { ok: false, reason: '普通视频节点仅能连入其他普通视频节点作为对口型源视频' }
+    }
+    if (role !== 'default') {
+      return { ok: false, reason: '视频指向视频节点仅支持默认（源视频）连线角色' }
+    }
+    if (nodesById) {
+      const hasOtherVideo = edges.some((e) => {
+        if (e.target_id !== target.id) return false
+        if (excludePair && e.source_id === excludePair.sourceId && e.target_id === excludePair.targetId) return false
+        const srcNode = nodesById.get(e.source_id)
+        return srcNode != null && srcNode.type === 'video' && srcNode.ref_type == null
+      })
+      if (hasOtherVideo) {
+        return { ok: false, reason: '该视频节点已存在上游源视频连线' }
+      }
+    }
+    return { ok: true }
+  }
   if (role === 'first_frame' || role === 'last_frame') {
     if (kind !== 'image' || target.type !== 'video') {
       return { ok: false, reason: '首帧/尾帧角色仅可用于图片指向视频节点的连线' }
@@ -142,6 +170,15 @@ export function validateEdgeRole(
   } else if (role === 'audio') {
     if (kind !== 'audio' || target.type !== 'video') {
       return { ok: false, reason: '参考音轨角色仅可用于音频指向视频节点的连线' }
+    }
+    const hasOtherAudio = edges.some(
+      (e) =>
+        e.target_id === target.id &&
+        (e.role ?? 'default') === 'audio' &&
+        !(excludePair && e.source_id === excludePair.sourceId && e.target_id === excludePair.targetId),
+    )
+    if (hasOtherAudio) {
+      return { ok: false, reason: '该视频节点已存在音频连线' }
     }
   }
   return { ok: true }
@@ -170,14 +207,17 @@ export function validateConnection(
     return { ok: false, reason: '该连线已存在' }
   }
   const kind = outputKind(source)
-  if (kind === null) return { ok: false, reason: '普通视频节点不能连出到其他节点' }
+  if (kind === null) return { ok: false, reason: '该节点不能连出到其他节点' }
   if (kind === 'image' && (target.type === 'text' || target.type === 'script' || target.type === 'audio')) {
     return { ok: false, reason: '图片节点不能连入文本、剧本或音频节点' }
   }
   if (kind === 'audio' && target.type !== 'video') {
     return { ok: false, reason: '音频节点仅能连入视频节点作为参考音轨' }
   }
-  const roleCheck = validateEdgeRole(source, target, role, edges)
+  if (kind === 'video' && target.type !== 'video') {
+    return { ok: false, reason: '普通视频节点仅能连入其他普通视频节点作为对口型源视频' }
+  }
+  const roleCheck = validateEdgeRole(source, target, role, edges, undefined, byId)
   if (!roleCheck.ok) return roleCheck
   // 成环检查：若 target 可达 source，则增加 source -> target 将成环
   const adj = new Map<string, string[]>()
@@ -359,12 +399,23 @@ export function cloneTimeline(timeline: CanvasTimeline | undefined): CanvasTimel
   }
 }
 
-/** 深拷贝节点 settings（含嵌套 lighting 与 stage3d 场景），避免撤销栈、剪贴板或队列之间共享可变引用。 */
+/** 深拷贝对口型参数（含嵌套 face_box），确保撤销栈/剪贴板/工作流隔离可变对象引用。 */
+export function cloneLipSyncSettings(cfg: CanvasLipSyncSettings): CanvasLipSyncSettings {
+  return {
+    ...cfg,
+    ...(cfg.face_box ? { face_box: { ...cfg.face_box } } : {}),
+  }
+}
+
+/** 深拷贝节点 settings（含嵌套 lighting、lip_sync 与 stage3d 场景），避免撤销栈、剪贴板或队列之间共享可变引用。 */
 export function cloneNodeSettings(settings: CanvasNodeSettings | undefined): CanvasNodeSettings {
   if (!settings) return {}
   const next: CanvasNodeSettings = { ...settings }
   if (settings.lighting) {
     next.lighting = cloneLightingSettings(settings.lighting)
+  }
+  if (settings.lip_sync) {
+    next.lip_sync = cloneLipSyncSettings(settings.lip_sync)
   }
   if (settings.stage3d) {
     next.stage3d = cloneStage3DSettings(settings.stage3d)
@@ -1032,10 +1083,14 @@ export function replayOpsOnServer(
           droppedOps.push({ op, reason: '连线端点节点不存在', kind: 'dropped' })
           continue
         }
-        const check = validateEdgeRole(src, dst, op.role, working.edges, {
-          sourceId: op.source_id,
-          targetId: op.target_id,
-        })
+        const check = validateEdgeRole(
+          src,
+          dst,
+          op.role,
+          working.edges,
+          { sourceId: op.source_id, targetId: op.target_id },
+          new Map(working.nodes.map((n) => [n.id, n])),
+        )
         if (!check.ok) {
           droppedOps.push({ op, reason: check.reason, kind: 'dropped' })
           continue
@@ -1343,12 +1398,22 @@ export function resolveAudioNodeMedia(node: CanvasNode): {
   }
 }
 
-/** 按坐标与拓扑顺序收集画布内全部就绪的视频节点，生成时间线片段列表。 */
+/** 按坐标与拓扑顺序收集画布内全部就绪的终端视频节点，生成时间线片段列表（自动排除已被下游就绪视频消费的源视频）。 */
 export function collectReadyVideoClips(
   nodes: readonly CanvasNode[],
   edges: readonly CanvasEdge[],
 ): CanvasTimelineClip[] {
-  const readyVideos = nodes.filter((n) => resolveVideoNodeMedia(n) !== null)
+  const allReadyVideos = nodes.filter((n) => resolveVideoNodeMedia(n) !== null)
+  if (allReadyVideos.length === 0) return []
+  const readyVideoIds = new Set(allReadyVideos.map((n) => n.id))
+  const readyPlainVideoIds = new Set(allReadyVideos.filter((n) => n.ref_type == null).map((n) => n.id))
+  const consumedByDownstream = new Set<string>()
+  for (const e of edges) {
+    if (readyVideoIds.has(e.source_id) && readyPlainVideoIds.has(e.target_id) && e.source_id !== e.target_id) {
+      consumedByDownstream.add(e.source_id)
+    }
+  }
+  const readyVideos = allReadyVideos.filter((n) => !consumedByDownstream.has(n.id))
   if (readyVideos.length === 0) return []
   const rank = new Map<string, number>()
   const byId = new Map(nodes.map((n) => [n.id, n]))

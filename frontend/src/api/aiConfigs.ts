@@ -28,6 +28,9 @@ export const PROVIDER_LABELS: Record<AIConfig['provider'], string> = {
   volcengine: '火山引擎 Seedance',
   minimax: 'MiniMax',
   aliyun_wan: '阿里云百炼 Wan',
+  kling: '可灵 Kling',
+  sync: 'Sync Labs',
+  self_hosted_lipsync: '自托管对口型（MuseTalk / LatentSync）',
 }
 
 export const MODEL_TYPE_LABELS: Record<ModelType, string> = {
@@ -36,15 +39,19 @@ export const MODEL_TYPE_LABELS: Record<ModelType, string> = {
   embedding: '向量模型',
   video: '视频模型',
   audio: '音频 / 配音',
+  lip_sync: '对口型',
 }
 
 const PROVIDER_MODEL_TYPES: Record<AIConfig['provider'], readonly ModelType[]> = {
-  openai_compat: ['text', 'image', 'embedding', 'video', 'audio'],
+  openai_compat: ['text', 'image', 'embedding', 'video', 'audio', 'lip_sync'],
   anthropic: ['text', 'image'],
   gemini: ['text', 'image', 'embedding'],
   volcengine: ['video'],
   minimax: ['video', 'audio'],
   aliyun_wan: ['video'],
+  kling: ['lip_sync'],
+  sync: ['lip_sync'],
+  self_hosted_lipsync: ['lip_sync'],
 }
 
 export function modelTypesFor(provider?: AIConfig['provider']): readonly ModelType[] {
@@ -57,6 +64,7 @@ export function providersFor(type: ModelType) {
 
 export const EMBEDDING_HELP = '用于知识库与剧情记忆的语义检索，不配置时使用关键词检索'
 export const AUDIO_HELP = '用于短剧画布配音与旁白合成，支持 OpenAI 兼容 /v1/audio/speech 及 MiniMax T2A'
+export const LIP_SYNC_HELP = '用于短剧画布后配音口型同步，支持可灵 Kling、Sync Labs、OpenAI 兼容及自托管 MuseTalk / LatentSync 服务'
 
 /** 从向量模型连通性测试的 message（「连接成功，向量维度 1536」）读出维度；没有时为 null */
 export function embeddingDimension(message: string): number | null {

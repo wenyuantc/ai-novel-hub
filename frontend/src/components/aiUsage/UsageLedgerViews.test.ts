@@ -31,6 +31,28 @@ it('展示视频实际秒数和每秒单价，保护作者单价', () => {
   expect(renderDetail({ ...video, pricing_status: 'private' })).not.toContain('每秒视频')
 })
 
+it('展示对口型实际秒数和每秒单价（不按 token 展示）', () => {
+  const lipSync: UsageRow = {
+    ...baseline,
+    provider: 'kling',
+    model: 'kling-lip-sync',
+    model_type: 'lip_sync',
+    kind: 'drama.canvas_lip_sync',
+    input_tokens: null,
+    cached_input_tokens: null,
+    output_tokens: null,
+    video_seconds: 8,
+    per_video_second: '0.35',
+    input_per_million: null,
+    output_per_million: null,
+    cached_input_per_million: null,
+  }
+  const html = renderDetail(lipSync)
+  expect(html).toContain('对口型 8 秒')
+  expect(html).toContain('每秒视频')
+  expect(html).not.toContain('tokens')
+})
+
 describe('调用账单的缓存命中', () => {
   it('在输入总量中展示命中用量、归属档位及零元单价', () => {
     const data: UsagePage = {

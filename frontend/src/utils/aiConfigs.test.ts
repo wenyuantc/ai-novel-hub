@@ -4,6 +4,7 @@ import {
   AI_CONFIG_COPY_SUFFIX,
   AI_CONFIG_DECRYPT_FAILED_MASK,
   AI_CONFIG_NAME_MAX,
+  allowsEmptyApiKey,
   apiKeyHint,
   apiKeyPlaceholder,
   buildCreateConfigPayload,
@@ -61,6 +62,7 @@ describe('模型配置复制纯逻辑', () => {
       provider: 'openai_compat',
       base_url: '',
       api_key: '',
+      clear_api_key: false,
       model: 'deepseek-chat',
       model_type: 'text',
       is_default: false,
@@ -104,6 +106,14 @@ describe('模型配置复制纯逻辑', () => {
     expect(apiKeyHint({ mode: 'copy', source: broken }, 'openai_compat')).toContain('解密失败')
     expect(apiKeyPlaceholder({ mode: 'copy', source: normal })).toBe('留空复用原 Key')
     expect(apiKeyPlaceholder({ mode: 'copy', source: empty })).toBe('sk-...')
+
+    // 对口型提供方：云端 kling / sync 强制要求 Key，自托管 self_hosted_lipsync 允许留空
+    expect(allowsEmptyApiKey('self_hosted_lipsync')).toBe(true)
+    expect(allowsEmptyApiKey('kling')).toBe(false)
+    expect(allowsEmptyApiKey('sync')).toBe(false)
+    expect(isApiKeyRequired({ mode: 'create' }, 'self_hosted_lipsync')).toBe(false)
+    expect(isApiKeyRequired({ mode: 'create' }, 'kling')).toBe(true)
+    expect(isApiKeyRequired({ mode: 'create' }, 'sync')).toBe(true)
   })
 
   it('buildCreateConfigPayload 正确区分沿用原 Key、覆盖新 Key 与非文本参数清理', () => {

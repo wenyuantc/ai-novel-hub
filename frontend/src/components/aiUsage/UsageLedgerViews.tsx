@@ -41,7 +41,10 @@ function accountLabel(name: string | null, id: number | null): string {
 }
 
 function RowUsage({ row }: { row: UsageRow }) {
-  if (row.model_type === 'video') return <span>视频 {row.video_seconds == null ? '时长未知' : row.video_seconds.toLocaleString('zh-CN') + ' 秒'}</span>
+  if (row.model_type === 'video' || row.model_type === 'lip_sync') {
+    const label = row.model_type === 'lip_sync' ? '对口型' : '视频'
+    return <span>{label} {row.video_seconds == null ? '时长未知' : row.video_seconds.toLocaleString('zh-CN') + ' 秒'}</span>
+  }
   if (row.model_type === 'image') return <span>图片 {usageCount(row.image_count, row.image_source)}</span>
   if (row.model_type === 'audio') return <span>音频配音</span>
   return <Space direction="vertical" size={0}>

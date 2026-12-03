@@ -289,7 +289,7 @@ export function useCanvasTasks({
       nodeId: string,
       submit: () => Promise<Task>,
       waitForCompletion = false,
-      options: { requiresAI?: boolean } = {},
+      options: { requiresAI?: boolean; resolveNodeIds?: (task: Task) => readonly string[] } = {},
     ): Promise<'done' | 'failed' | 'cancelled' | 'interrupted' | 'detached'> => {
       const requiresAI = options.requiresAI ?? true
       if (!canEditRef.current() || (requiresAI && !canUseAIRef.current())) return 'detached'
@@ -307,7 +307,8 @@ export function useCanvasTasks({
           return 'detached'
         }
         useTasksStore.getState().track(task)
-        followPromise = followTask(task, nodeId)
+        const aliases = options.resolveNodeIds ? options.resolveNodeIds(task) : []
+        followPromise = followTask(task, aliases[0] ?? nodeId, aliases.length > 0 ? aliases : [nodeId])
         refreshRef.current()
       } catch (err) {
         if (gen === generationRef.current && canEditRef.current()) {

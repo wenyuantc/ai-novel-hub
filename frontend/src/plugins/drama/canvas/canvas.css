@@ -1186,6 +1186,12 @@
   background: color-mix(in srgb, var(--color-accent) 10%, var(--color-surface-raised));
 }
 
+.drama-canvas-edge-role-badge.is-source-video {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface-raised));
+}
+
 .drama-canvas-edge-delete-btn {
   width: 24px;
   height: 24px;

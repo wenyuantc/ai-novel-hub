@@ -25,6 +25,7 @@ import {
   AUDIO_HELP,
   EMBEDDING_HELP,
   embeddingDimension,
+  LIP_SYNC_HELP,
   MODEL_TYPE_LABELS,
   modelTypesFor,
   PROVIDER_LABELS,
@@ -49,6 +50,7 @@ import {
   AI_CONFIG_NAME_MAX,
   type AIConfigFormValues,
   type AIConfigModalMode,
+  allowsEmptyApiKey,
   apiKeyHint,
   apiKeyPlaceholder,
   buildConfigBaseBody,
@@ -101,6 +103,12 @@ const MODEL_HINTS: Record<ModelType, Partial<Record<ProviderName, string>>> = {
     openai_compat: '例如：tts-1、tts-1-hd、gpt-4o-mini-tts',
     minimax: '例如：speech-02-hd、speech-02-turbo',
   },
+  lip_sync: {
+    kling: '例如：kling-lip-sync',
+    sync: '例如：lipsync-2、lipsync-2-pro',
+    openai_compat: '填写兼容对口型服务提供的模型名',
+    self_hosted_lipsync: '例如：musetalk-v1.5、latentsync-1.6',
+  },
 }
 
 const MODEL_TYPE_COLORS: Record<ModelType, string> = {
@@ -109,6 +117,7 @@ const MODEL_TYPE_COLORS: Record<ModelType, string> = {
   embedding: 'cyan',
   video: 'blue',
   audio: 'magenta',
+  lip_sync: 'volcano',
 }
 
 export default function AIConfigPage() {
@@ -168,8 +177,12 @@ export default function AIConfigPage() {
     try {
       if (modalState.mode === 'edit') {
         const base = buildConfigBaseBody(v)
-        // 编辑时 Key 留空表示不修改
-        await aiConfigApi.update(modalState.config.id, key ? { ...base, api_key: key } : base)
+        const shouldClear = Boolean(v.clear_api_key) && allowsEmptyApiKey(v.provider) && !key
+        // 编辑时 Key 留空表示不修改；仅本地/自托管支持显式清空已保存 Key
+        await aiConfigApi.update(
+          modalState.config.id,
+          shouldClear ? { ...base, clear_api_key: true } : key ? { ...base, api_key: key } : base,
+        )
         message.success('已保存')
       } else {
         await aiConfigApi.create(buildCreateConfigPayload(v, copySource))
@@ -433,7 +446,15 @@ export default function AIConfigPage() {
             name="model_type"
             label="模型类型"
             rules={[{ required: true }]}
-            extra={modelType === 'embedding' ? EMBEDDING_HELP : modelType === 'audio' ? AUDIO_HELP : undefined}
+            extra={
+              modelType === 'embedding'
+                ? EMBEDDING_HELP
+                : modelType === 'audio'
+                  ? AUDIO_HELP
+                  : modelType === 'lip_sync'
+                    ? LIP_SYNC_HELP
+                    : undefined
+            }
           >
             <Radio.Group
               optionType="button"
@@ -451,7 +472,10 @@ export default function AIConfigPage() {
           </Form.Item>
           <Form.Item name="provider" label="接口类型" rules={[{ required: true }]}>
             <Select
-              onChange={() => setModels([])}
+              onChange={(nextProvider: ProviderName) => {
+                setModels([])
+                if (!allowsEmptyApiKey(nextProvider)) form.setFieldValue('clear_api_key', false)
+              }}
               options={providersFor(modelType).map((p) => ({
                 value: p,
                 label: PROVIDER_LABELS[p],
@@ -464,21 +488,45 @@ export default function AIConfigPage() {
             extra={
               provider === 'aliyun_wan'
                 ? '填写百炼工作空间所在地域的接口地址，例如 https://你的工作空间ID.cn-beijing.maas.aliyuncs.com/api/v1。'
+                : provider === 'self_hosted_lipsync'
+                  ? '填写自托管 MuseTalk / LatentSync 服务地址（需实现 /v1/lip-sync 提交、轮询与下载；本机/内网地址需开启 ALLOW_PRIVATE_AI_ENDPOINTS）。'
+                : modelType === 'lip_sync' && provider === 'openai_compat'
+                  ? '填写提供 /lip-sync 的兼容对口型网关地址，包含版本前缀（如 /v1）。'
+                : provider === 'kling'
+                  ? '留空使用可灵官方默认地址 https://api.klingai.com/v1；使用代理时填写。'
+                : provider === 'sync'
+                  ? '留空使用 Sync Labs 官方默认地址 https://api.sync.so/v2；使用代理时填写。'
                 : modelType === 'video' && provider === 'openai_compat'
-                ? '填写提供 /videos 的兼容服务地址，包含版本前缀（如 /v1）。'
+                  ? '填写提供 /videos 的兼容服务地址，包含版本前缀（如 /v1）。'
                 : provider === 'openai_compat'
                   ? '可填写中转地址或本地 LLM，例如 https://api.deepseek.com/v1、http://host.docker.internal:11434/v1（Docker 部署下的本机 Ollama，需部署方开启 ALLOW_PRIVATE_AI_ENDPOINTS）；留空使用 OpenAI 官方地址'
                 : '一般留空使用官方地址；使用代理时填写'
             }
-            rules={[{ required: modelType === 'video' && (provider === 'openai_compat' || provider === 'aliyun_wan'), message: '请输入视频服务地址' },
-              { type: 'url', message: '请输入合法的 URL（以 http:// 或 https:// 开头）' }]}
+            rules={[
+              {
+                required:
+                  (modelType === 'video' && (provider === 'openai_compat' || provider === 'aliyun_wan')) ||
+                  (modelType === 'lip_sync' && (provider === 'openai_compat' || provider === 'self_hosted_lipsync')),
+                message: modelType === 'lip_sync' ? '请输入对口型服务地址' : '请输入视频服务地址',
+              },
+              { type: 'url', message: '请输入合法的 URL（以 http:// 或 https:// 开头）' },
+            ]}
           >
-            <Input placeholder={modelType === 'video' ? undefined : 'https://api.openai.com/v1'} maxLength={500} />
+            <Input
+              placeholder={
+                provider === 'self_hosted_lipsync'
+                  ? 'http://127.0.0.1:8088/v1'
+                  : modelType === 'video' || modelType === 'lip_sync'
+                    ? undefined
+                    : 'https://api.openai.com/v1'
+              }
+              maxLength={500}
+            />
           </Form.Item>
           <Form.Item
             name="api_key"
             label="API Key"
-            dependencies={['provider']}
+            dependencies={['provider', 'clear_api_key']}
             extra={apiKeyHint(modalState, provider, modelType)}
             rules={[
               {
@@ -490,13 +538,30 @@ export default function AIConfigPage() {
               },
             ]}
           >
-            <Input.Password placeholder={apiKeyPlaceholder(modalState)} autoComplete="new-password" />
+            <Input.Password
+              placeholder={apiKeyPlaceholder(modalState, provider)}
+              autoComplete="new-password"
+              onChange={(event) => {
+                if (event.target.value.trim()) form.setFieldValue('clear_api_key', false)
+              }}
+            />
           </Form.Item>
+          {editing && allowsEmptyApiKey(provider) && Boolean(editing.api_key_masked) && (
+            <Form.Item name="clear_api_key" valuePropName="checked" style={{ marginTop: -12 }}>
+              <Checkbox
+                onChange={(event) => {
+                  if (event.target.checked) form.setFieldValue('api_key', '')
+                }}
+              >
+                清空已保存的 API Key（用于无鉴权本地服务）
+              </Checkbox>
+            </Form.Item>
+          )}
           <Form.Item
             label="模型"
             required
-            extra={modelType === 'video' && provider === 'openai_compat'
-              ? `列表可能包含其他类型的模型，请选择视频模型；也可手动输入${models.length ? `（已获取 ${models.length} 个）` : ''}`
+            extra={(modelType === 'video' || modelType === 'lip_sync') && provider === 'openai_compat'
+              ? `列表可能包含其他类型的模型，请选择${modelType === 'lip_sync' ? '对口型' : '视频'}模型；也可手动输入${models.length ? `（已获取 ${models.length} 个）` : ''}`
               : models.length ? `可选 ${models.length} 个模型，也可手动输入` : undefined}
           >
             <Space.Compact style={{ width: '100%', display: 'flex' }}>
@@ -520,7 +585,7 @@ export default function AIConfigPage() {
                   }
                 />
               </Form.Item>
-              {(modelType !== 'video' || provider === 'openai_compat') && <Button
+              {((modelType !== 'video' && modelType !== 'lip_sync') || provider === 'openai_compat') && <Button
                 htmlType="button"
                 icon={<CloudDownloadOutlined />}
                 loading={fetchingModels}

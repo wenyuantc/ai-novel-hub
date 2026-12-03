@@ -76,7 +76,7 @@ describe('画布排版、端口规则、对齐与工作流抽取纯逻辑', () =
     expect(allowedTypesForPort({ type: 'image', ref_type: null }, 'source')).toEqual(['video', 'image'])
     expect(allowedTypesForPort({ type: 'image', ref_type: 'look' }, 'source')).toEqual(['video', 'image'])
     expect(allowedTypesForPort({ type: 'audio', ref_type: null }, 'source')).toEqual(['video'])
-    expect(allowedTypesForPort({ type: 'video', ref_type: null }, 'source')).toEqual([])
+    expect(allowedTypesForPort({ type: 'video', ref_type: null }, 'source')).toEqual(['video'])
     expect(allowedTypesForPort({ type: 'video', ref_type: 'shot' }, 'source')).toEqual([
       'image',
       'video',
@@ -94,6 +94,7 @@ describe('画布排版、端口规则、对齐与工作流抽取纯逻辑', () =
       'stage3d',
       'script',
       'audio',
+      'video',
     ])
     expect(allowedTypesForPort({ type: 'stage3d', ref_type: null }, 'source')).toEqual(['video', 'image'])
     expect(allowedTypesForPort({ type: 'stage3d', ref_type: null }, 'target')).toEqual([])

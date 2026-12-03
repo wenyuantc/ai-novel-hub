@@ -35,11 +35,13 @@ const CATALOG: AIConfig[] = [
   makeConfig({ id: 21, model_type: 'video', model: 'seedance-2', instance_key: 'inst-vid-alt' }),
   makeConfig({ id: 30, model_type: 'audio', model: 'tts-1', is_default: true, instance_key: 'inst-aud-def' }),
   makeConfig({ id: 31, model_type: 'audio', model: 'tts-1-hd', instance_key: 'inst-aud-alt' }),
+  makeConfig({ id: 40, model_type: 'lip_sync', provider: 'kling', model: 'kling-lip-sync', is_default: true, instance_key: 'inst-ls-def' }),
+  makeConfig({ id: 41, model_type: 'lip_sync', provider: 'sync', model: 'lipsync-2', instance_key: 'inst-ls-alt' }),
 ]
 
 describe('canvasModels 纯函数契约', () => {
-  it('画布支持文本、图片、视频、音频四类模型（不含向量模型）', () => {
-    expect(CANVAS_MODEL_TYPES).toEqual(['text', 'image', 'video', 'audio'])
+  it('画布支持文本、图片、视频、音频、对口型五类模型（不含向量模型）', () => {
+    expect(CANVAS_MODEL_TYPES).toEqual(['text', 'image', 'video', 'audio', 'lip_sync'])
   })
 
   it('confirmCanvasModel 校验模型类型与 instance_key，防数值 ID 复用误扣费', () => {
@@ -48,11 +50,13 @@ describe('canvasModels 纯函数契约', () => {
       image: 11,
       video: 21,
       audio: null,
-      instances: { text: 'inst-txt-alt', image: 'old-instance', video: 'inst-vid-alt', audio: null },
+      lip_sync: 41,
+      instances: { text: 'inst-txt-alt', image: 'old-instance', video: 'inst-vid-alt', audio: null, lip_sync: 'inst-ls-alt' },
     }
     expect(confirmCanvasModel(prefs, 'text', CATALOG)).toBe(2)
     expect(confirmCanvasModel(prefs, 'video', CATALOG)).toBe(21)
     expect(confirmCanvasModel(prefs, 'audio', CATALOG)).toBeNull()
+    expect(confirmCanvasModel(prefs, 'lip_sync', CATALOG)).toBe(41)
     expect(confirmCanvasModel(prefs, 'image', CATALOG)).toBeUndefined()
     expect(confirmCanvasModel({ ...prefs, text: 11, instances: { text: 'inst-img-alt' } }, 'text', CATALOG)).toBeUndefined()
     expect(resolveConfirmedCanvasModelId(prefs, 'text', CATALOG)).toBe(2)
@@ -65,7 +69,8 @@ describe('canvasModels 纯函数契约', () => {
       image: 11,
       video: null,
       audio: 31,
-      instances: { text: 'inst-txt-alt', image: 'inst-img-alt', video: null, audio: 'inst-aud-alt' },
+      lip_sync: 41,
+      instances: { text: 'inst-txt-alt', image: 'inst-img-alt', video: null, audio: 'inst-aud-alt', lip_sync: 'inst-ls-alt' },
     }
     const binding: CanvasModelBinding = {
       ready: true,

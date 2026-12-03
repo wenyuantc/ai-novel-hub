@@ -283,15 +283,20 @@ export function filterExecutableHistoryOps(
       }
       case 'update_edge': {
         if (!working.edges.some((e) => e.source_id === op.source_id && e.target_id === op.target_id)) continue
-        const src = working.nodes.find((n) => n.id === op.source_id)
-        const dst = working.nodes.find((n) => n.id === op.target_id)
+        const byId = new Map(working.nodes.map((n) => [n.id, n]))
+        const src = byId.get(op.source_id)
+        const dst = byId.get(op.target_id)
         if (
           !src ||
           !dst ||
-          !validateEdgeRole(src, dst, op.role, working.edges, {
-            sourceId: op.source_id,
-            targetId: op.target_id,
-          }).ok
+          !validateEdgeRole(
+            src,
+            dst,
+            op.role,
+            working.edges,
+            { sourceId: op.source_id, targetId: op.target_id },
+            byId,
+          ).ok
         ) {
           continue
         }

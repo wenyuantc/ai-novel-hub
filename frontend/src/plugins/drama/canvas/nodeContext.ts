@@ -21,6 +21,7 @@ export interface FlowNodeData extends Record<string, unknown> {
   incomingTextCount: number
   incomingImageCount: number
   incomingAudioCount?: number
+  incomingVideoCount?: number
   outgoingCount: number
 }
 
@@ -40,7 +41,7 @@ export interface DramaEdgeData extends Record<string, unknown> {
   canEdit: boolean
   targetRunning: boolean
   role: EdgeRole
-  sourceKind: 'text' | 'image' | 'audio' | null
+  sourceKind: 'text' | 'image' | 'audio' | 'video' | null
   targetType: NodeType
   onDeleteEdge: (sourceId: string, targetId: string) => void
   onChangeEdgeRole: (sourceId: string, targetId: string, role: EdgeRole) => void
@@ -72,6 +73,7 @@ export interface CanvasNodeActions {
   onOpenLightingModal: (nodeId: string) => void
   onOpenCharacterSheet: (nodeId: string) => void
   onOpenVideoErase: (nodeId: string) => void
+  onOpenVideoLipSync: (nodeId: string) => void
   onRunNode: (nodeId: string) => void
   onCancelNode: (nodeId: string) => void
   onOpenInspector: (nodeId: string) => void
@@ -129,6 +131,7 @@ export const CanvasNodeActionContext = createContext<CanvasNodeActions>({
   onOpenLightingModal: noop,
   onOpenCharacterSheet: noop,
   onOpenVideoErase: noop,
+  onOpenVideoLipSync: noop,
   onRunNode: noop,
   onCancelNode: noop,
   onOpenInspector: noop,

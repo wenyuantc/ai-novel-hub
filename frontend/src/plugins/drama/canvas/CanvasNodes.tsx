@@ -1,5 +1,6 @@
 import {
   AppstoreOutlined,
+  AudioOutlined,
   BgColorsOutlined,
   BulbOutlined,
   CameraOutlined,
@@ -87,6 +88,9 @@ function NodeHeader({
   const isRunning = Boolean(taskState) || latest?.status === 'pending' || latest?.status === 'generating'
   const erasing = taskState?.task.kind === 'drama.canvas_video_erase'
     || (isRunning && typeof latest?.params.erase_mode === 'string')
+  const lipSyncing = taskState?.task.kind === 'drama.canvas_lip_sync'
+    || (isRunning && latest?.params.fingerprint_kind === 'lip_sync')
+  const isLipSyncNode = !isRef && node.type === 'video' && node.settings.video_mode === 'lip_sync'
   const canReviewVideo = actions.canComment && node.type === 'video' && !refDeleted && Boolean(
     isRef ? node.reference?.media_object_id : node.current_result?.media_object_id,
   )
@@ -123,7 +127,12 @@ function NodeHeader({
         )}
         {isRunning && (
           <Tag color="processing" style={{ marginInlineEnd: 0 }}>
-            {taskState?.reconnecting ? '重连中' : erasing ? '擦除中' : '生成中'}
+            {taskState?.reconnecting ? '重连中' : erasing ? '擦除中' : lipSyncing ? '对口型中' : '生成中'}
+          </Tag>
+        )}
+        {isLipSyncNode && !isRunning && (
+          <Tag color="volcano" style={{ marginInlineEnd: 0 }}>
+            对口型
           </Tag>
         )}
         {!isRef && !isRunning && latest?.status === 'failed' && (
@@ -160,24 +169,24 @@ function NodeHeader({
           </Tooltip>
         )}
         {isRunning && capabilities.canEdit && taskState && (
-          <Tooltip title={erasing ? '取消擦除' : '取消生成'}>
+          <Tooltip title={erasing ? '取消擦除' : lipSyncing ? '取消对口型' : '取消生成'}>
             <Button
               size="small"
               type="text"
               danger
-              aria-label={erasing ? '取消擦除' : '取消生成'}
+              aria-label={erasing ? '取消擦除' : lipSyncing ? '取消对口型' : '取消生成'}
               icon={<StopOutlined />}
               onClick={() => actions.onCancelNode(node.id)}
             />
           </Tooltip>
         )}
         {!isRef && !isRunning && !isRenderedDerived && capabilities.canGenerate && (
-          <Tooltip title="生成">
+          <Tooltip title={isLipSyncNode ? '开始对口型' : '生成'}>
             <Button
               size="small"
               type="text"
               loading={submitting}
-              aria-label="生成节点"
+              aria-label={isLipSyncNode ? '开始对口型' : '生成节点'}
               icon={<ThunderboltOutlined />}
               onClick={() => actions.onRunNode(node.id)}
             />
@@ -316,7 +325,15 @@ function NodePorts({
             type="source"
             position={Position.Right}
             className={`drama-canvas-handle is-source${isValidSource ? ' is-valid-drop' : ''}`}
-            title={out === 'text' ? '输出文本（拖线到空白处可直接建下游节点）' : '输出参考图片（拖线到空白处可直接建下游节点）'}
+            title={
+              out === 'text'
+                ? '输出文本（拖线到空白处可直接建下游节点）'
+                : out === 'audio'
+                  ? '输出配音音轨（拖线到视频节点用于对口型）'
+                  : out === 'video'
+                    ? '输出源视频（拖线到下游视频节点用于后配音对口型）'
+                    : '输出参考图片（拖线到空白处可直接建下游节点）'
+            }
           />
           {canConnect && (
             <button
@@ -343,6 +360,7 @@ function NodeStatusFooter({
   incomingTextCount,
   incomingImageCount,
   incomingAudioCount = 0,
+  incomingVideoCount = 0,
   inlinePromptOpen,
   onTogglePrompt,
   extra,
@@ -351,6 +369,7 @@ function NodeStatusFooter({
   incomingTextCount: number
   incomingImageCount: number
   incomingAudioCount?: number
+  incomingVideoCount?: number
   inlinePromptOpen: boolean
   onTogglePrompt: () => void
   extra?: React.ReactNode
@@ -362,6 +381,7 @@ function NodeStatusFooter({
   if (incomingTextCount > 0) inputParts.push(`${incomingTextCount} 文本`)
   if (incomingImageCount > 0) inputParts.push(`${incomingImageCount} 图`)
   if (incomingAudioCount > 0) inputParts.push(`${incomingAudioCount} 音轨`)
+  if (incomingVideoCount > 0) inputParts.push(`${incomingVideoCount} 源视频`)
 
   const settingParts: string[] = []
   if (node.settings.aspect_ratio) settingParts.push(node.settings.aspect_ratio)
@@ -413,6 +433,7 @@ function areBusinessNodePropsEqual(
     prev.data.incomingTextCount === next.data.incomingTextCount &&
     prev.data.incomingImageCount === next.data.incomingImageCount &&
     prev.data.incomingAudioCount === next.data.incomingAudioCount &&
+    prev.data.incomingVideoCount === next.data.incomingVideoCount &&
     prev.data.outgoingCount === next.data.outgoingCount
   )
 }
@@ -854,7 +875,7 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
 export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }: NodeProps<BusinessFlowNode>) {
   const palette = usePalette()
   const actions = useContext(CanvasNodeActionContext)
-  const { node, taskState, submitting, incomingTextCount, incomingImageCount, incomingAudioCount } = data
+  const { node, taskState, submitting, incomingTextCount, incomingImageCount, incomingAudioCount, incomingVideoCount = 0 } = data
   const connState = useConnectionTargetState(node.id, actions)
   const [inlinePromptOpen, setInlinePromptOpen] = useState(false)
 
@@ -938,7 +959,9 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
                 ? '来源已删除，不可作为输入'
                 : isRef
                   ? '分镜暂无选定视频（右侧可输出提示词）'
-                  : '暂无视频，可连入文本/图片生成或拖入上传'}
+                  : node.settings.video_mode === 'lip_sync'
+                    ? '待对口型：连入上游源视频与配音音频，或点击下方对口型配置'
+                    : '暂无视频，可连入文本/图片生成或拖入上传'}
             </div>
           )}
         </div>
@@ -1010,6 +1033,12 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
         {isRef && mediaId && actions.capabilities.canEdit && (
           <div className="drama-canvas-node-footer nodrag">
             <span className="drama-canvas-meta-chip">分镜视频</span>
+            {actions.capabilities.canGenerate && (
+              <Button size="small" type="link" icon={<AudioOutlined />} disabled={isRunning || submitting}
+                onClick={(event) => { event.stopPropagation(); actions.onOpenVideoLipSync(node.id) }}>
+                对口型
+              </Button>
+            )}
             <Button size="small" type="link" icon={<ClearOutlined />} disabled={isRunning || submitting}
               onClick={(event) => { event.stopPropagation(); actions.onOpenVideoErase(node.id) }}>
               去字幕/水印
@@ -1036,29 +1065,40 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
           incomingTextCount={incomingTextCount}
           incomingImageCount={incomingImageCount}
           incomingAudioCount={incomingAudioCount}
+          incomingVideoCount={incomingVideoCount}
           inlinePromptOpen={inlinePromptOpen}
           onTogglePrompt={() => setInlinePromptOpen((v) => !v)}
           extra={
-            mediaId && !isRunning && actions.capabilities.canEdit ? (
+            !isRunning && actions.capabilities.canEdit && (mediaId || node.settings.video_mode === 'lip_sync' || incomingVideoCount > 0) ? (
               <>
-                <Button size="small" type="link" icon={<ClearOutlined />} disabled={submitting}
-                  onClick={(event) => { event.stopPropagation(); actions.onOpenVideoErase(node.id) }}>
-                  去字幕/水印
-                </Button>
-                <Tooltip title="抽取当前视频尾帧为图片节点，并自动以首帧连接下一镜头视频节点">
-                  <Button
-                    size="small"
-                    type="link"
-                    icon={<StepForwardOutlined />}
-                    style={{ paddingInline: 4 }}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      actions.onExtractFrame(node.id, 'last', true)
-                    }}
-                  >
-                    抽尾帧续拍
+                {actions.capabilities.canGenerate && (
+                  <Button size="small" type="link" icon={<AudioOutlined />} disabled={submitting}
+                    onClick={(event) => { event.stopPropagation(); actions.onOpenVideoLipSync(node.id) }}>
+                    对口型
                   </Button>
-                </Tooltip>
+                )}
+                {mediaId && (
+                  <>
+                    <Button size="small" type="link" icon={<ClearOutlined />} disabled={submitting}
+                      onClick={(event) => { event.stopPropagation(); actions.onOpenVideoErase(node.id) }}>
+                      去字幕/水印
+                    </Button>
+                    <Tooltip title="抽取当前视频尾帧为图片节点，并自动以首帧连接下一镜头视频节点">
+                      <Button
+                        size="small"
+                        type="link"
+                        icon={<StepForwardOutlined />}
+                        style={{ paddingInline: 4 }}
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          actions.onExtractFrame(node.id, 'last', true)
+                        }}
+                      >
+                        抽尾帧续拍
+                      </Button>
+                    </Tooltip>
+                  </>
+                )}
               </>
             ) : null
           }
