@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧无限画布 stage3d、时间线、FFmpeg 导出、工作流与 AI 导演规范"}
+{"file": ".trellis/spec/backend/media-storage.md", "reason": "两阶段暂存上传 store_staged/promote_staged/discard_staged 与魔数校验契约"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "单书备份 v25 向后兼容契约"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端懒加载分包隔离、主题零硬编码色与测试门禁规范"}

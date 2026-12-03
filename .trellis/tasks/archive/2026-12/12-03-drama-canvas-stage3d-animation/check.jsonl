@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/backend/drama.md", "reason": "核对 stage3d 动画契约、派生节点防误跑、时间线兼容与 AI 导演回归"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "核对后端 ruff/pytest 质量门禁与 README/spec 同步"}
+{"file": ".trellis/spec/backend/media-storage.md", "reason": "核对 S3DF 帧包校验、FFmpeg 硬化参数与崩溃零孤儿清理"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核对前端 lint/build/vitest、分包隔离与零硬编码色守卫"}
