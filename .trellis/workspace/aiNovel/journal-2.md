@@ -1063,3 +1063,28 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 101: 3D 导演台关键帧打斗动画、FFmpeg 预演 MP4、悬浮 AI 搭景与双模式全屏
+<!-- trellis-session: v=2 fp=bf8bd70c2329609e -->
+
+**Date**: 2026-12-03
+**Task**: 3D 导演台关键帧打斗动画、FFmpeg 预演 MP4、悬浮 AI 搭景与双模式全屏
+**Branch**: `main`
+
+### Summary
+
+为短剧无限画布 3D 导演台新增跨语言关键帧动画引擎与 60fps 零分配播放、S3DF FFmpeg H.264 预演 MP4 导出、能力感知多关键帧采样建链、drama_canvas_design_stage3d 自然语言搭景编舞工具、LibTV 风格可选模型悬浮 AI 搭景面板及浏览器内/显示器双模式全屏，通过全量前后端回归测试与分包零泄漏审计。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `7c1b755` | feat(drama): add stage3d animation engine, S3DF FFmpeg export and AI staging tool |
+| `3012246` | feat(frontend): add 3D stage timeline, MP4/keyframe export, floating AI dock and fullscreen |
+| `7c6ae24` | test(drama): add backend/frontend tests for stage3d animation, FFmpeg export and AI dock |
+| `a4c51fd` | docs: sync drama stage3d animation, MP4 export and AI dock specs |
+
+### Status
+
+[OK] **Completed**
