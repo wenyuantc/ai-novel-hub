@@ -68,6 +68,7 @@ export interface CanvasNodeActions {
   onOpenEpisodeWriteback: (nodeId: string) => void
   onOpenImageStudio: (nodeId: string, mediaObjectId: string) => void
   onOpenDirectorRig: (nodeId: string) => void
+  onOpenStage3DModal: (nodeId: string, initialCameraId?: string | null) => void
   onOpenLightingModal: (nodeId: string) => void
   onOpenCharacterSheet: (nodeId: string) => void
   onOpenVideoErase: (nodeId: string) => void
@@ -124,6 +125,7 @@ export const CanvasNodeActionContext = createContext<CanvasNodeActions>({
   onOpenEpisodeWriteback: noop,
   onOpenImageStudio: noop,
   onOpenDirectorRig: noop,
+  onOpenStage3DModal: noop,
   onOpenLightingModal: noop,
   onOpenCharacterSheet: noop,
   onOpenVideoErase: noop,

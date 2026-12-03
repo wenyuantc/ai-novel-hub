@@ -79,6 +79,7 @@ export function buildDramaCanvasQuickPrompts(context: {
   if (!context.drama_canvas_id) return []
   return [
     '按导演四阶段模式：先基于当前短剧设定拆解分镜并搭建画布节点流',
+    '在画布中套用 3D 空间导演构图流并写好风格与运镜提示词',
     '将当前画布已完成的视频自动编排进时间线，挂载关联配音与字幕',
     '将当前画布已编排好的时间线导出为 720p 成片 MP4',
     '把当前画布已完成的角色/场景图和分镜视频批量入库到短剧资产库',

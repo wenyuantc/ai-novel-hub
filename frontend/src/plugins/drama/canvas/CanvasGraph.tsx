@@ -35,6 +35,7 @@ import { CanvasCommentPins } from './CanvasCommentPins'
 import { NoteCanvasNode } from './CanvasNoteNode'
 import { GroupCanvasNode, ImageCanvasNode, TextCanvasNode, VideoCanvasNode } from './CanvasNodes'
 import { ScriptCanvasNode } from './CanvasScriptNode'
+import { Stage3DCanvasNode } from './CanvasStage3DNode'
 import { CanvasBottomControls, CanvasMultiSelectBar } from './CanvasToolbarOverlays'
 import {
   parseDragRefPayload,
@@ -48,7 +49,7 @@ import {
   type AlignMode,
   type MeasuredSizeMap,
 } from './layout'
-import { buildNoteSettings, edgeKey, outputKind, validateConnection } from './model'
+import { buildNoteSettings, edgeKey, isStage3DRenderedSnapshot, outputKind, validateConnection } from './model'
 import {
   CanvasNodeActionContext,
   type CanvasFlowEdge,
@@ -64,6 +65,7 @@ const CANVAS_NODE_TYPES = {
   text: TextCanvasNode,
   script: ScriptCanvasNode,
   image: ImageCanvasNode,
+  stage3d: Stage3DCanvasNode,
   audio: AudioCanvasNode,
   video: VideoCanvasNode,
   note: NoteCanvasNode,
@@ -360,7 +362,9 @@ function CanvasGraphInner(props: CanvasGraphProps) {
       if (n.group_id && groupMemberCount.has(n.group_id)) {
         const stat = groupMemberCount.get(n.group_id)!
         stat.total += 1
-        if (n.ref_type == null && n.type !== 'note') stat.runnable += 1
+        if (n.ref_type == null && n.type !== 'note' && n.type !== 'stage3d' && !isStage3DRenderedSnapshot(n)) {
+          stat.runnable += 1
+        }
       }
     }
 
@@ -394,17 +398,30 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     const businessNodes: CanvasFlowNode[] = canvas.nodes.map((node) => {
       const stat = portStats.get(node.id)
       const measured = measuredSizes[node.id]
-      const fallbackW = node.type === 'note' ? 260 : node.type === 'script' ? 340 : node.type === 'audio' ? 300 : DEFAULT_NODE_WIDTH
+      const fallbackW =
+        node.type === 'note'
+          ? 260
+          : node.type === 'stage3d'
+            ? 310
+            : node.type === 'script'
+              ? 340
+              : node.type === 'audio'
+                ? 300
+                : DEFAULT_NODE_WIDTH
       const fallbackH =
-        node.type === 'note' ? 200 : node.type === 'text'
-          ? 196
-          : node.type === 'script'
-            ? 320
-            : node.type === 'audio'
-              ? 248
-              : node.type === 'image'
-                ? 250
-                : 260
+        node.type === 'note'
+          ? 200
+          : node.type === 'stage3d'
+            ? 290
+            : node.type === 'text'
+              ? 196
+              : node.type === 'script'
+                ? 320
+                : node.type === 'audio'
+                  ? 248
+                  : node.type === 'image'
+                    ? 250
+                    : 260
       return {
         id: node.id,
         type: node.type,
@@ -1042,8 +1059,16 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   )
 
   const selectedRunnableCount = useMemo(
-    () => canvas.nodes.filter((n) => selectedNodeIds.has(n.id) && n.type !== 'note'
-      && n.ref_type == null && !runningNodeIds.has(n.id)).length,
+    () =>
+      canvas.nodes.filter(
+        (n) =>
+          selectedNodeIds.has(n.id) &&
+          n.type !== 'note' &&
+          n.type !== 'stage3d' &&
+          !isStage3DRenderedSnapshot(n) &&
+          n.ref_type == null &&
+          !runningNodeIds.has(n.id),
+      ).length,
     [canvas.nodes, selectedNodeIds, runningNodeIds],
   )
 
@@ -1278,6 +1303,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           onSplitSheet={actions.onSplitSheet}
           onOpenImageStudio={actions.onOpenImageStudio}
           onOpenDirectorRig={actions.onOpenDirectorRig}
+          onOpenStage3DModal={actions.onOpenStage3DModal}
           onOpenLightingModal={actions.onOpenLightingModal}
           onOpenCharacterSheet={actions.onOpenCharacterSheet}
           onOpenPromote={actions.onOpenPromote}

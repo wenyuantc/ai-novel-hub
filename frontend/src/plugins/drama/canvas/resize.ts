@@ -24,6 +24,7 @@ export const NODE_RESIZE_BOUNDS: Readonly<Record<ResizableKind, ResizeBounds>> =
   script: { minWidth: 320, maxWidth: 1000, minHeight: 240, maxHeight: 1200 },
   audio: { minWidth: 260, maxWidth: 720, minHeight: 200, maxHeight: 720 },
   note: { minWidth: 200, maxWidth: 1000, minHeight: 160, maxHeight: 1000 },
+  stage3d: { minWidth: 280, maxWidth: 1000, minHeight: 220, maxHeight: 960 },
   group: { minWidth: 300, maxWidth: MAX_CANVAS_DIM, minHeight: 200, maxHeight: MAX_CANVAS_DIM },
 }
 

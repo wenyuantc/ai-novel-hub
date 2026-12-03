@@ -5,6 +5,7 @@ import {
   BorderOuterOutlined,
   BulbOutlined,
   CameraOutlined,
+  CodeSandboxOutlined,
   CommentOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -38,7 +39,7 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { usePalette } from '../../../theme/usePalette'
 import { allowedTypesForPort } from './layout'
-import { nodeTypeLabel, outputKind, resolveCurrentSheetMeta } from './model'
+import { isStage3DRenderedSnapshot, nodeTypeLabel, outputKind, resolveCurrentSheetMeta } from './model'
 import type { CanvasCapabilities } from './taskState'
 import type { CanvasEdge, CanvasGroup, CanvasNode, EdgeRole, GroupColor, NodeType, ResolvedSheetMeta } from './types'
 
@@ -67,6 +68,7 @@ const GROUP_COLOR_OPTIONS: Array<{ key: GroupColor; label: string }> = [
 
 function typeIcon(type: NodeType) {
   if (type === 'note') return <SnippetsOutlined />
+  if (type === 'stage3d') return <CodeSandboxOutlined />
   if (type === 'text') return <FileTextOutlined />
   if (type === 'script') return <OrderedListOutlined />
   if (type === 'image') return <PictureOutlined />
@@ -113,6 +115,7 @@ export interface CanvasContextMenuProps {
   onSplitSheet?: (nodeId: string, meta: ResolvedSheetMeta) => void
   onOpenImageStudio: (nodeId: string, mediaObjectId: string) => void
   onOpenDirectorRig: (nodeId: string) => void
+  onOpenStage3DModal?: (nodeId: string, initialCameraId?: string | null) => void
   onOpenLightingModal?: (nodeId: string) => void
   onOpenCharacterSheet?: (nodeId: string) => void
   onOpenPromote: (nodeId: string) => void
@@ -185,7 +188,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     const types: NodeType[] =
       sourceNode && menu.connectFrom
         ? allowedTypesForPort(sourceNode, menu.connectFrom.handleType)
-        : ['text', 'script', 'image', 'audio', 'video', 'note']
+        : ['text', 'script', 'image', 'stage3d', 'audio', 'video', 'note']
     const directionHint =
       menu.connectFrom?.handleType === 'target'
         ? '新建上游节点并自动连入'
@@ -223,11 +226,13 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
                     ? '拆镜/9宫格'
                     : t === 'image'
                       ? '生图/上传'
-                      : t === 'audio'
-                        ? '配音/上传'
-                        : t === 'note'
-                          ? '导演笔记/备忘'
-                          : '生视频/上传'}
+                      : t === 'stage3d'
+                        ? '3D布景/摆姿'
+                        : t === 'audio'
+                          ? '配音/上传'
+                          : t === 'note'
+                            ? '导演笔记/备忘'
+                            : '生视频/上传'}
               </span>
             </button>
           ))
@@ -336,7 +341,9 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     if (!group) return null
     const members = props.nodes.filter((n) => n.group_id === group.id)
     const isGroupRunning = props.runningGroupIds.has(group.id)
-    const hasRunnable = members.some((n) => n.ref_type == null && n.type !== 'note')
+    const hasRunnable = members.some(
+      (n) => n.ref_type == null && n.type !== 'note' && n.type !== 'stage3d' && !isStage3DRenderedSnapshot(n),
+    )
 
     return (
       <div
@@ -434,15 +441,22 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     const targetIds = isMulti ? [...props.selectedNodeIds] : [node.id]
     const isRef = node.ref_type != null
     const isNote = node.type === 'note'
+    const isStage3d = node.type === 'stage3d'
+    const isRenderedSnapshot = isStage3DRenderedSnapshot(node)
     const isRunning = props.runningNodeIds.has(node.id)
     const downstreamTypes = allowedTypesForPort(node, 'source')
     const inCount = props.edges.filter((e) => e.target_id === node.id).length
     const outCount = props.edges.filter((e) => e.source_id === node.id).length
-    const previewImgId = node.type === 'image'
-      ? isRef
-        ? node.reference?.deleted ? null : node.reference?.media_object_id ?? null
-        : node.current_result?.media_object_id ?? null
-      : null
+    const previewImgId =
+      node.type === 'image'
+        ? isRef
+          ? node.reference?.deleted
+            ? null
+            : (node.reference?.media_object_id ?? null)
+          : (node.current_result?.media_object_id ?? null)
+        : node.type === 'stage3d'
+          ? (node.current_result?.media_object_id ?? null)
+          : null
     const sheetMeta = resolveCurrentSheetMeta(node)
     const canCharacterSheet =
       capabilities.canGenerate &&
@@ -461,7 +475,39 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
         <div className="drama-canvas-menu-section-title">
           {isMulti ? `已选 ${targetIds.length} 个节点` : `${nodeTypeLabel(node.type)}节点操作`}
         </div>
-        {!isMulti && !isRef && !isNote && capabilities.canGenerate && (
+        {!isMulti && isStage3d && props.onOpenStage3DModal && (
+          <button
+            type="button"
+            className="drama-canvas-menu-item"
+            onClick={() => run(() => props.onOpenStage3DModal?.(node.id))}
+          >
+            <span className="drama-canvas-menu-item-main">
+              <CodeSandboxOutlined />
+              <span>{capabilities.canEdit ? '进入 3D 空间导演台' : '预览 3D 导演台'}</span>
+            </span>
+          </button>
+        )}
+        {!isMulti &&
+          isRenderedSnapshot &&
+          typeof node.current_result?.params.source_stage3d_node_id === 'string' &&
+          props.onOpenStage3DModal && (
+            <button
+              type="button"
+              className="drama-canvas-menu-item"
+              onClick={() => {
+                const params = node.current_result?.params
+                const parentId = typeof params?.source_stage3d_node_id === 'string' ? params.source_stage3d_node_id : null
+                const camId = typeof params?.camera_id === 'string' ? params.camera_id : null
+                if (parentId) run(() => props.onOpenStage3DModal?.(parentId, camId))
+              }}
+            >
+              <span className="drama-canvas-menu-item-main">
+                <CodeSandboxOutlined />
+                <span>回到 3D 导演台重渲该机位</span>
+              </span>
+            </button>
+          )}
+        {!isMulti && !isRef && !isNote && !isStage3d && !isRenderedSnapshot && capabilities.canGenerate && (
           <button
             type="button"
             className={`drama-canvas-menu-item${isRunning ? ' is-danger' : ''}`}
@@ -842,7 +888,7 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
       {capabilities.canEdit && (
         <>
           <div className="drama-canvas-menu-section-title">在此处新建</div>
-          {(['text', 'script', 'image', 'audio', 'video', 'note'] as NodeType[]).map((t) => (
+          {(['text', 'script', 'image', 'stage3d', 'audio', 'video', 'note'] as NodeType[]).map((t) => (
             <button
               key={t}
               type="button"

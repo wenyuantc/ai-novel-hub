@@ -1,6 +1,7 @@
 import {
   AppstoreOutlined,
   ArrowLeftOutlined,
+  CodeSandboxOutlined,
   DownloadOutlined,
   EditOutlined,
   FileTextOutlined,
@@ -82,6 +83,7 @@ import {
   cloneNodeSettings,
   createNodeId,
   buildNoteSettings,
+  isStage3DRenderedSnapshot,
   nodeDisplayTitle,
   edgeRoleLabel,
   opSummary,
@@ -126,10 +128,13 @@ import { useCanvasComments } from './useCanvasComments'
 import type { CanvasAudioSeekRequest, CanvasCommentAnchor, CanvasCommentControls, CanvasVideoReviewTarget, ImageReviewTarget } from './reviewTypes'
 import type { CanvasCommentThread } from './types'
 import { BUILTIN_WORKFLOW_PRESETS } from './workflowPresets'
+import { createDefaultStage3DSettings } from './stage3d/presets'
+import type { Stage3DSettings } from './stage3d/types'
 import './canvas.css'
 
 const CanvasVideoEraseModal = lazy(() => import('./CanvasVideoEraseModal'))
 const CanvasVideoReviewModal = lazy(() => import('./CanvasVideoReviewModal'))
+const CanvasStage3DModal = lazy(() => import('./stage3d/CanvasStage3DModal'))
 
 const SAVE_STATUS_META: Record<
   CanvasControllerSnapshot['saveStatus'],
@@ -243,6 +248,7 @@ function CanvasWorkspace({
   const reviewSeekNonce = useRef(0)
   const [imageStudioTarget, setImageStudioTarget] = useState<{ nodeId: string; mediaObjectId: string } | null>(null)
   const [directorRigNodeId, setDirectorRigNodeId] = useState<string | null>(null)
+  const [stage3dModalTarget, setStage3dModalTarget] = useState<{ nodeId: string; initialCameraId?: string | null } | null>(null)
   const [lightingModalNodeId, setLightingModalNodeId] = useState<string | null>(null)
   const [characterSheetNodeId, setCharacterSheetNodeId] = useState<string | null>(null)
   const [videoEraseNodeId, setVideoEraseNodeId] = useState<string | null>(null)
@@ -418,7 +424,17 @@ function CanvasWorkspace({
     [canvas.edges],
   )
   const staleNodeIds = useMemo(
-    () => canvas.nodes.filter((n) => n.type !== 'note' && n.ref_type == null && Boolean(n.is_stale)).map((n) => n.id),
+    () =>
+      canvas.nodes
+        .filter(
+          (n) =>
+            n.type !== 'note' &&
+            n.type !== 'stage3d' &&
+            !isStage3DRenderedSnapshot(n) &&
+            n.ref_type == null &&
+            Boolean(n.is_stale),
+        )
+        .map((n) => n.id),
     [canvas.nodes],
   )
   const nodeMap = useMemo(() => new Map(canvas.nodes.map((n) => [n.id, n])), [canvas.nodes])
@@ -489,8 +505,20 @@ function CanvasWorkspace({
       const id = createNodeId()
       const addOp: CanvasOp = ref
         ? { op: 'add_node', id, type, x: pos.x, y: pos.y, ref_type: ref.ref_type, ref_id: ref.ref_id }
-        : { op: 'add_node', id, type, x: pos.x, y: pos.y, text: '',
-            settings: type === 'note' ? { color: 'amber' } : {} }
+        : {
+            op: 'add_node',
+            id,
+            type,
+            x: pos.x,
+            y: pos.y,
+            text: '',
+            settings:
+              type === 'note'
+                ? { color: 'amber' }
+                : type === 'stage3d'
+                  ? { stage3d: createDefaultStage3DSettings() }
+                  : {},
+          }
 
       const ops: CanvasOp[] = [addOp]
       if (connectFrom) {
@@ -1187,7 +1215,15 @@ function CanvasWorkspace({
       const ready = await ensureSavedBeforeNodeAction()
       if (!ready) return 'failed' as const
       const latestNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nodeId)
-      if (!latestNode || latestNode.type === 'note' || latestNode.ref_type != null) return 'detached' as const
+      if (
+        !latestNode ||
+        latestNode.type === 'note' ||
+        latestNode.type === 'stage3d' ||
+        isStage3DRenderedSnapshot(latestNode) ||
+        latestNode.ref_type != null
+      ) {
+        return 'detached' as const
+      }
       const resultCount = latestNode.type === 'image' ? (latestNode.settings.candidate_count ?? 1) : 1
       if (latestNode.result_count + resultCount > settings.max_results_per_node) {
         message.warning(`每个节点最多保留 ${settings.max_results_per_node} 条结果，请先删除旧结果`)
@@ -2038,6 +2074,82 @@ function CanvasWorkspace({
     ],
   )
 
+  const handleOpenStage3DModal = useCallback(
+    (nodeId: string, initialCameraId?: string | null) => {
+      const targetNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === nodeId)
+      if (!targetNode || targetNode.type !== 'stage3d') {
+        message.warning('关联的 3D 导演台节点已不存在')
+        return
+      }
+      setStage3dModalTarget({ nodeId, initialCameraId: initialCameraId ?? null })
+    },
+    [controller, message],
+  )
+
+  const handleSaveStage3DScene = useCallback(
+    async (
+      nodeId: string,
+      nextStage3d: Stage3DSettings,
+      options?: { forceOverwrite?: boolean },
+    ): Promise<{ ok: boolean; canvas?: CanvasDetail; conflict?: boolean; error?: string }> => {
+      if (!canEditNow()) {
+        return { ok: false, error: '当前没有画布编辑权限' }
+      }
+      try {
+        if (options?.forceOverwrite) {
+          const latest = await canvasApi.get(cid)
+          const normalizedLatest = { ...latest, groups: latest.groups ?? [] }
+          const updated = await canvasApi.applyOps(
+            cid,
+            normalizedLatest.revision,
+            [{ op: 'update_node', id: nodeId, settings: { stage3d: nextStage3d } }],
+            canEditNow,
+          )
+          const normalizedUpdated = { ...updated, groups: updated.groups ?? [] }
+          controller.reconcileServerCanvas(normalizedUpdated, normalizedLatest)
+          return { ok: true, canvas: cloneCanvas(normalizedUpdated) }
+        }
+
+        const ready = await ensureSavedBeforeNodeAction()
+        if (!ready) {
+          const snap = controller.getSnapshot()
+          return {
+            ok: false,
+            conflict: Boolean(snap.conflict),
+            error: snap.conflict
+              ? '检测到并发版本冲突，请选择拉取最新舞台或覆盖保存'
+              : snap.error || '请先等待画布保存完成',
+          }
+        }
+        controller.enqueue([{ op: 'update_node', id: nodeId, settings: { stage3d: nextStage3d } }], {
+          label: '更新 3D 导演台舞台',
+        })
+        const flushed = await controller.flush()
+        const snap = controller.getSnapshot()
+        if (!flushed) {
+          return {
+            ok: false,
+            conflict: Boolean(snap.conflict),
+            error: snap.conflict
+              ? '检测到并发版本冲突，请选择拉取最新舞台或覆盖保存'
+              : snap.error || '保存 3D 导演台失败',
+          }
+        }
+        return { ok: true, canvas: cloneCanvas(snap.serverCanvas) }
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) }
+      }
+    },
+    [canEditNow, cid, controller, ensureSavedBeforeNodeAction],
+  )
+
+  const handleReconcileStage3DCanvas = useCallback(
+    (fresh: CanvasDetail, baseBeforeRequest: CanvasDetail) => {
+      controller.reconcileServerCanvas({ ...fresh, groups: fresh.groups ?? [] }, baseBeforeRequest)
+    },
+    [controller],
+  )
+
   const handleSaveNodeLighting = useCallback(
     (nodeId: string, nextLighting: CanvasLightingSettings | null, nextAiConfigId?: number | null) => {
       if (!canEditNow()) return
@@ -2129,6 +2241,7 @@ function CanvasWorkspace({
       onOpenEpisodeWriteback: (nid) => setPromoteTarget({ nodeId: nid, resultId: null, mode: 'episode_shots' }),
       onOpenImageStudio: (nid, mediaObjectId) => setImageStudioTarget({ nodeId: nid, mediaObjectId }),
       onOpenDirectorRig: (nid) => setDirectorRigNodeId(nid),
+      onOpenStage3DModal: handleOpenStage3DModal,
       onOpenLightingModal: (nid) => setLightingModalNodeId(nid),
       onOpenCharacterSheet: (nid) => setCharacterSheetNodeId(nid),
       onOpenVideoErase: handleOpenVideoErase,
@@ -2173,6 +2286,7 @@ function CanvasWorkspace({
       handleSplitGrid,
       handleSplitSheet,
       handleExpandShots,
+      handleOpenStage3DModal,
       handleOpenVideoErase,
       handleRunNode,
       handleCancelNode,
@@ -2199,6 +2313,9 @@ function CanvasWorkspace({
   const directorRigNode = directorRigNodeId
     ? canvas.nodes.find((n) => n.id === directorRigNodeId) ?? null
     : null
+  const stage3dModalNode = stage3dModalTarget
+    ? canvas.nodes.find((n) => n.id === stage3dModalTarget.nodeId) ?? null
+    : null
   const lightingModalNode = lightingModalNodeId
     ? canvas.nodes.find((n) => n.id === lightingModalNodeId) ?? null
     : null
@@ -2215,7 +2332,9 @@ function CanvasWorkspace({
     [canvasModels.values, aiConfigs],
   )
   const selectedNodeCanvasModelId = useMemo(() => {
-    if (!selectedNode || selectedNode.type === 'note' || selectedNode.ref_type != null) return null
+    if (!selectedNode || selectedNode.type === 'note' || selectedNode.type === 'stage3d' || selectedNode.ref_type != null) {
+      return null
+    }
     const modelType: CanvasModelType = selectedNode.type === 'script' ? 'text' : selectedNode.type
     return resolveConfirmedCanvasModelId(canvasModels.values, modelType, aiConfigs)
   }, [selectedNode, canvasModels.values, aiConfigs])
@@ -2288,6 +2407,9 @@ function CanvasWorkspace({
               </Button>
               <Button size="small" icon={<PictureOutlined />} onClick={() => addNodeAt('image')}>
                 + 图片
+              </Button>
+              <Button size="small" icon={<CodeSandboxOutlined />} onClick={() => addNodeAt('stage3d')}>
+                + 3D 导演台
               </Button>
               <Button size="small" icon={<SoundOutlined />} onClick={() => addNodeAt('audio')}>
                 + 音频
@@ -2540,7 +2662,7 @@ function CanvasWorkspace({
           focusedCommentId={selectedCommentId}
           shortcutsBlocked={commentsOpen || Boolean(videoReviewTarget) || Boolean(previewTarget)
             || renameOpen || shortcutsOpen || Boolean(imageStudioTarget) || Boolean(directorRigNodeId)
-            || Boolean(lightingModalNodeId) || Boolean(characterSheetNodeId)
+            || Boolean(stage3dModalTarget) || Boolean(lightingModalNodeId) || Boolean(characterSheetNodeId)
             || Boolean(videoEraseNodeId) || Boolean(promoteTarget) || Boolean(saveWfDraft)}
           canvas={canvas}
           selectedNodeId={selectedNodeId}
@@ -2622,6 +2744,7 @@ function CanvasWorkspace({
               onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
               onOpenVideoErase={handleOpenVideoErase}
               onOpenLightingModal={(nid) => setLightingModalNodeId(nid)}
+              onOpenStage3DModal={handleOpenStage3DModal}
               onOpenCharacterSheet={(nid) => setCharacterSheetNodeId(nid)}
               onSplitSheet={(nid, meta) => void handleSplitSheet(nid, meta)}
               canComment={review.canComment}
@@ -2758,6 +2881,7 @@ function CanvasWorkspace({
             onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
             onOpenVideoErase={handleOpenVideoErase}
             onOpenLightingModal={(nid) => setLightingModalNodeId(nid)}
+            onOpenStage3DModal={handleOpenStage3DModal}
             onOpenCharacterSheet={(nid) => setCharacterSheetNodeId(nid)}
             onSplitSheet={(nid, meta) => void handleSplitSheet(nid, meta)}
               canComment={review.canComment}
@@ -2852,6 +2976,24 @@ function CanvasWorkspace({
           onClose={() => setDirectorRigNodeId(null)}
           onSubmit={(req) => handleSubmitImageEdit(directorRigNode.id, req)}
         />
+      )}
+
+      {/* 轻量 WebGL 3D 空间导演台（条件按需懒加载，不进入入口主包与画布首屏包） */}
+      {stage3dModalNode && stage3dModalTarget && (
+        <Suspense fallback={<Spin aria-label="正在加载 3D 空间导演台" />}>
+          <CanvasStage3DModal
+            key={`${stage3dModalNode.id}-${stage3dModalTarget.initialCameraId ?? 'default'}`}
+            canvasId={cid}
+            canvas={canvas}
+            node={stage3dModalNode}
+            initialCameraId={stage3dModalTarget.initialCameraId}
+            sources={sourcesLoader.data ?? null}
+            readOnly={!capabilities.canEdit}
+            onSaveScene={handleSaveStage3DScene}
+            onReconcileCanvas={handleReconcileStage3DCanvas}
+            onClose={() => setStage3dModalTarget(null)}
+          />
+        </Suspense>
       )}
 
       {/* 电影灯光控制器弹窗（专业摄影控制面板） */}

@@ -114,7 +114,55 @@ export interface CanvasMiniMapPalette {
     script: CanvasMiniMapNodeTone
     audio: CanvasMiniMapNodeTone
     note: CanvasMiniMapNodeTone
+    stage3d: CanvasMiniMapNodeTone
   }
+}
+
+export type Stage3DActorColorKey =
+  | 'cobalt'
+  | 'vermilion'
+  | 'emerald'
+  | 'amber'
+  | 'violet'
+  | 'teal'
+  | 'rose'
+  | 'slate'
+
+export interface CanvasStage3DPalette {
+  viewportBg: string
+  clayRenderBg: string
+  depthRenderBg: string
+  floorColor: string
+  gridCenter: string
+  gridLine: string
+  keyLight: string
+  fillLight: string
+  rimLight: string
+  hemisphereSky: string
+  hemisphereGround: string
+  actorColors: Record<Stage3DActorColorKey, string>
+  actorJointNeutral: string
+  actorVisor: string
+  handPropColor: string
+  handPropAccent: string
+  propFill: string
+  propFloor: string
+  propWood: string
+  propEdge: string
+  selectionOutline: string
+  cameraBody: string
+  cameraFrustum: string
+  cameraActiveFrustum: string
+  gizmoX: string
+  gizmoY: string
+  gizmoZ: string
+  gizmoActive: string
+  cropMask: string
+  cropBorder: string
+  ruleOfThirds: string
+  badgeBg: string
+  badgeText: string
+  badgeBorder: string
 }
 
 export interface CanvasLightingPalette {
@@ -163,6 +211,8 @@ export interface ChartPalette {
   canvasComments: CanvasCommentPalette
   /** 专业摄影电影布光舞台配色 */
   canvasLighting: CanvasLightingPalette
+  /** 轻量 WebGL 3D 导演台配色（视口、白模、骨骼偶与机位视锥唯一色彩源） */
+  canvasStage3d: CanvasStage3DPalette
 }
 
 const LIGHT: ChartPalette = {
@@ -193,6 +243,7 @@ const LIGHT: ChartPalette = {
       script: { fill: '#f9f6fc', header: '#7c5ca8', body: '#e8dff3', stroke: '#c8b8df' },
       audio: { fill: '#f4fafb', header: '#357f8c', body: '#d8ecef', stroke: '#add0d6' },
       note: { fill: '#fff6dc', header: '#a16d14', body: '#f8e9bd', stroke: '#c9aa58' },
+      stage3d: { fill: '#eef5f7', header: '#2e6f7a', body: '#d4e6ea', stroke: '#9abec6' },
     },
   },
   canvasNotes: {
@@ -241,6 +292,51 @@ const LIGHT: ChartPalette = {
     badgeText: '#8c4c14',
     badgeBorder: 'rgba(217, 119, 36, 0.34)',
   },
+  canvasStage3d: {
+    viewportBg: '#e9ede6',
+    clayRenderBg: '#eef1ec',
+    depthRenderBg: '#000000',
+    floorColor: '#dfe4db',
+    gridCenter: '#7d8f85',
+    gridLine: '#c1cabf',
+    keyLight: '#fff8ee',
+    fillLight: '#d8e6f8',
+    rimLight: '#eef6f3',
+    hemisphereSky: '#f7faf5',
+    hemisphereGround: '#8b9588',
+    actorColors: {
+      cobalt: '#2f6db5',
+      vermilion: '#c94c38',
+      emerald: '#2d8a64',
+      amber: '#c88322',
+      violet: '#7650b5',
+      teal: '#1f8a94',
+      rose: '#b84b76',
+      slate: '#5e6f73',
+    },
+    actorJointNeutral: '#d7ddd4',
+    actorVisor: '#23322c',
+    handPropColor: '#48575c',
+    handPropAccent: '#b08642',
+    propFill: '#cbd2c8',
+    propFloor: '#c5ccc2',
+    propWood: '#b39574',
+    propEdge: '#7d8a80',
+    selectionOutline: '#285548',
+    cameraBody: '#344740',
+    cameraFrustum: '#56756b',
+    cameraActiveFrustum: '#c96f24',
+    gizmoX: '#cf433c',
+    gizmoY: '#338a57',
+    gizmoZ: '#2f6db5',
+    gizmoActive: '#d99326',
+    cropMask: 'rgba(22, 30, 26, 0.56)',
+    cropBorder: 'rgba(255, 254, 249, 0.88)',
+    ruleOfThirds: 'rgba(255, 254, 249, 0.32)',
+    badgeBg: 'rgba(46, 111, 122, 0.12)',
+    badgeText: '#1f545e',
+    badgeBorder: 'rgba(46, 111, 122, 0.34)',
+  },
 }
 
 const DARK: ChartPalette = {
@@ -271,6 +367,7 @@ const DARK: ChartPalette = {
       script: { fill: '#30293a', header: '#a282cf', body: '#413751', stroke: '#63537a' },
       audio: { fill: '#243538', header: '#5ea7b3', body: '#324a4f', stroke: '#4c7178' },
       note: { fill: '#433a22', header: '#e6be73', body: '#51452a', stroke: '#a38b54' },
+      stage3d: { fill: '#213338', header: '#62b3c2', body: '#2e4850', stroke: '#4d7c88' },
     },
   },
   canvasNotes: {
@@ -318,6 +415,51 @@ const DARK: ChartPalette = {
     badgeBg: 'rgba(243, 164, 71, 0.16)',
     badgeText: '#f5be78',
     badgeBorder: 'rgba(243, 164, 71, 0.4)',
+  },
+  canvasStage3d: {
+    viewportBg: '#18201d',
+    clayRenderBg: '#232c28',
+    depthRenderBg: '#000000',
+    floorColor: '#222b26',
+    gridCenter: '#6d8276',
+    gridLine: '#344139',
+    keyLight: '#fff4e3',
+    fillLight: '#bdd8f7',
+    rimLight: '#d8f0ea',
+    hemisphereSky: '#dce6de',
+    hemisphereGround: '#3d4a41',
+    actorColors: {
+      cobalt: '#5b9be6',
+      vermilion: '#e8725d',
+      emerald: '#52b88d',
+      amber: '#e6a847',
+      violet: '#a682e6',
+      teal: '#4bc0cb',
+      rose: '#e07ca3',
+      slate: '#8fa3a8',
+    },
+    actorJointNeutral: '#5c6b62',
+    actorVisor: '#e5eadf',
+    handPropColor: '#90a3a8',
+    handPropAccent: '#dbbd88',
+    propFill: '#546159',
+    propFloor: '#445049',
+    propWood: '#8c7258',
+    propEdge: '#8a9c90',
+    selectionOutline: '#a9c6af',
+    cameraBody: '#b6c9be',
+    cameraFrustum: '#7d9e90',
+    cameraActiveFrustum: '#f0a24b',
+    gizmoX: '#eb6c65',
+    gizmoY: '#65c48c',
+    gizmoZ: '#65a2eb',
+    gizmoActive: '#f0c45d',
+    cropMask: 'rgba(10, 14, 12, 0.68)',
+    cropBorder: 'rgba(229, 234, 223, 0.9)',
+    ruleOfThirds: 'rgba(229, 234, 223, 0.34)',
+    badgeBg: 'rgba(98, 179, 194, 0.16)',
+    badgeText: '#8fd2de',
+    badgeBorder: 'rgba(98, 179, 194, 0.42)',
   },
 }
 

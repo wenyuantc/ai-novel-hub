@@ -1,0 +1,348 @@
+/* 轻量 WebGL 3D 导演台编辑弹窗样式：严禁硬编码颜色值，全部使用主题变量与 palette.canvasStage3d。 */
+
+.drama-stage3d-modal .ant-modal-content {
+  padding: 0;
+  overflow: hidden;
+  background: var(--color-surface);
+}
+
+.drama-stage3d-modal .ant-modal-header {
+  margin: 0;
+  padding: 12px 18px;
+  background: var(--color-surface-raised);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.drama-stage3d-modal .ant-modal-body {
+  padding: 0;
+}
+
+.drama-stage3d-shell {
+  display: flex;
+  flex-direction: column;
+  height: min(82vh, 760px);
+  min-height: 540px;
+  background: var(--color-surface);
+  color: var(--color-surface-foreground);
+}
+
+.drama-stage3d-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  background: var(--color-surface-raised);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+
+.drama-stage3d-toolbar-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.drama-stage3d-workspace {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr) 316px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.drama-stage3d-sidebar,
+.drama-stage3d-inspector {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--color-surface-raised);
+  padding: 10px 12px;
+  gap: 10px;
+}
+
+.drama-stage3d-sidebar {
+  border-right: 1px solid var(--color-border);
+}
+
+.drama-stage3d-inspector {
+  border-left: 1px solid var(--color-border);
+}
+
+.drama-stage3d-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-surface-foreground);
+}
+
+.drama-stage3d-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.drama-stage3d-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: var(--color-surface);
+  cursor: pointer;
+  font-size: 12px;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.drama-stage3d-list-item:hover {
+  background: var(--color-panel);
+}
+
+.drama-stage3d-list-item.is-selected {
+  background: var(--color-active);
+  border-color: var(--color-primary);
+}
+
+.drama-stage3d-list-item-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.drama-stage3d-list-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drama-stage3d-color-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.drama-stage3d-center {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.drama-stage3d-viewport-wrap {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  overflow: hidden;
+  user-select: none;
+}
+
+.drama-stage3d-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+.drama-stage3d-viewport-fallback,
+.drama-stage3d-context-lost {
+  position: absolute;
+  inset: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 6;
+}
+
+.drama-stage3d-crop-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.drama-stage3d-crop-mask {
+  position: absolute;
+}
+
+.drama-stage3d-crop-frame {
+  position: absolute;
+  border: 1.5px solid;
+  box-sizing: border-box;
+}
+
+.drama-stage3d-rule-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+}
+
+.drama-stage3d-rule-h.is-1 {
+  top: 33.333%;
+}
+
+.drama-stage3d-rule-h.is-2 {
+  top: 66.666%;
+}
+
+.drama-stage3d-rule-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.drama-stage3d-rule-v.is-1 {
+  left: 33.333%;
+}
+
+.drama-stage3d-rule-v.is-2 {
+  left: 66.666%;
+}
+
+.drama-stage3d-crop-hud {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.drama-stage3d-viewport-hint {
+  position: absolute;
+  left: 12px;
+  bottom: 10px;
+  z-index: 4;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  font-size: 11px;
+  color: var(--color-muted);
+  pointer-events: none;
+  opacity: 0.9;
+}
+
+.drama-stage3d-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.drama-stage3d-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease;
+}
+
+.drama-stage3d-swatch:hover {
+  transform: scale(1.1);
+}
+
+.drama-stage3d-swatch.is-active {
+  border-color: var(--color-surface-foreground);
+  box-shadow: 0 0 0 2px var(--color-surface-raised) inset;
+}
+
+.drama-stage3d-vec3-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.drama-stage3d-pose-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.drama-stage3d-joint-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 6px;
+}
+
+.drama-stage3d-joint-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.drama-stage3d-field-label {
+  font-size: 11px;
+  color: var(--color-muted);
+  margin-bottom: 4px;
+  display: block;
+}
+
+.drama-stage3d-summary-card {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--color-muted);
+}
+
+.drama-stage3d-status-bar {
+  padding: 6px 14px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1080px) {
+  .drama-stage3d-workspace {
+    grid-template-columns: 196px minmax(0, 1fr) 280px;
+  }
+}
+
+@media (max-width: 820px) {
+  .drama-stage3d-shell {
+    height: auto;
+    max-height: 86vh;
+    overflow-y: auto;
+  }
+  .drama-stage3d-workspace {
+    grid-template-columns: 1fr;
+    overflow: visible;
+  }
+  .drama-stage3d-viewport-wrap {
+    height: 360px;
+  }
+  .drama-stage3d-sidebar,
+  .drama-stage3d-inspector {
+    border: none;
+    border-top: 1px solid var(--color-border);
+  }
+}

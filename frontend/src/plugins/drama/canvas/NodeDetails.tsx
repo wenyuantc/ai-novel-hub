@@ -4,6 +4,7 @@ import {
   CheckCircleOutlined,
   ClearOutlined,
   CloseOutlined,
+  CodeSandboxOutlined,
   CommentOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -30,6 +31,7 @@ import {
   Select,
   Space,
   Spin,
+  Switch,
   Tag,
   Tooltip,
   Typography,
@@ -47,7 +49,8 @@ import { canvasApi } from './api'
 import { useDramaSettings } from '../settings'
 import { CanvasNoteEditor } from './CanvasNoteNode'
 import { describeLightingRig } from './lighting'
-import { nodeDisplayTitle, nodeTypeLabel, refTypeLabel, resolveCurrentSheetMeta } from './model'
+import { isStage3DRenderedSnapshot, nodeDisplayTitle, nodeTypeLabel, refTypeLabel, resolveCurrentSheetMeta } from './model'
+import { sanitizeStage3DSettings } from './stage3d/schema'
 import {
   findPromoteTarget,
   promoteTargetsForNode,
@@ -72,7 +75,7 @@ const IMAGE_RATIOS: ImageAspectRatio[] = ['16:9', '9:16', '1:1', '4:3', '3:4']
 const VIDEO_RATIOS: VideoAspectRatio[] = ['16:9', '9:16', '1:1']
 const VIDEO_RESOLUTIONS: VideoResolution[] = ['480p', '720p', '1080p']
 const RESULT_SOURCE_LABELS: Record<ResultSource, string> = {
-  uploaded: '上传', extracted: '抽帧', edited: '编辑', generated: '生成',
+  uploaded: '上传', extracted: '抽帧', edited: '编辑', generated: '生成', rendered: '3D 渲染',
 }
 const RESULT_STATUS_LABELS: Record<ResultStatus, string> = {
   pending: '排队中', generating: '处理中', ready: '已完成', failed: '失败', cancelled: '已取消',
@@ -190,6 +193,7 @@ export default function NodeDetailsPanel({
   onOpenPromote,
   onOpenVideoErase,
   onOpenLightingModal,
+  onOpenStage3DModal,
   onOpenCharacterSheet,
   onSplitSheet,
   canComment = false,
@@ -221,6 +225,7 @@ export default function NodeDetailsPanel({
   onOpenPromote: (nodeId: string, resultId: number | null) => void
   onOpenVideoErase: (nodeId: string) => void
   onOpenLightingModal?: (nodeId: string) => void
+  onOpenStage3DModal?: (nodeId: string, initialCameraId?: string | null) => void
   onOpenCharacterSheet?: (nodeId: string) => void
   onSplitSheet?: (nodeId: string, meta: ResolvedSheetMeta) => void
   canComment?: boolean
@@ -234,6 +239,9 @@ export default function NodeDetailsPanel({
   const resultsFull = node.result_count >= settings.max_results_per_node
   const isRef = node.ref_type != null
   const isNote = node.type === 'note'
+  const isStage3d = node.type === 'stage3d'
+  const isRenderedSnapshot = isStage3DRenderedSnapshot(node)
+  const stage3dCfg = isStage3d ? sanitizeStage3DSettings(node.settings.stage3d) : null
   const sheetMeta = resolveCurrentSheetMeta(node)
   const isRunning =
     Boolean(taskState) ||
@@ -296,7 +304,7 @@ export default function NodeDetailsPanel({
   ])
 
   useEffect(() => {
-    if (isNote || isRef || !persisted || saveStatus === 'saving') return
+    if (isNote || isRef || isStage3d || !persisted || saveStatus === 'saving') return
     let active = true
     void canvasApi
       .previewInputs(canvasId, node.id, effectivePreviewConfigId)
@@ -309,7 +317,7 @@ export default function NodeDetailsPanel({
     return () => {
       active = false
     }
-  }, [canvasId, node.id, isNote, isRef, persisted, effectivePreviewConfigId, edgeVersion, saveStatus, node.text])
+  }, [canvasId, node.id, isNote, isRef, isStage3d, persisted, effectivePreviewConfigId, edgeVersion, saveStatus, node.text])
 
   const updateSetting = <K extends keyof CanvasNodeSettings>(key: K, value: CanvasNodeSettings[K]) => {
     if (!capabilities.canEdit || isRef) return
@@ -447,8 +455,196 @@ export default function NodeDetailsPanel({
             </>
           )}
         </Space>
+      ) : isStage3d && stage3dCfg ? (
+        <>
+          <Alert
+            type="info"
+            showIcon
+            message="3D 导演台节点在浏览器端实时布景摆姿并离屏出图，不直接消耗 AI 生图额度；可将渲染结果连入下游图片或视频节点。"
+          />
+          <div className="drama-canvas-result-box">
+            <div>人偶数量：{stage3dCfg.actors.length} · 道具数量：{stage3dCfg.props.length} · 虚拟机位：{stage3dCfg.cameras.length}</div>
+            {(() => {
+              const cam = stage3dCfg.cameras.find((c) => c.id === stage3dCfg.active_camera_id) ?? stage3dCfg.cameras[0]
+              return cam ? (
+                <div style={{ marginTop: 4 }}>
+                  当前机位：{cam.name}（{Math.round(cam.focal_mm)}mm · {cam.aspect_ratio}）
+                </div>
+              ) : null
+            })()}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              自动向下游注入 3D 空间构图词
+            </Typography.Text>
+            <Switch
+              size="small"
+              disabled={!capabilities.canEdit}
+              checked={stage3dCfg.inject_spatial_prompt}
+              onChange={(checked) => {
+                onSettingsChange(node.id, {
+                  ...node.settings,
+                  stage3d: { ...stage3dCfg, inject_spatial_prompt: checked },
+                })
+              }}
+            />
+          </div>
+          <Space wrap size={6}>
+            {onOpenStage3DModal && (
+              <Button
+                type="primary"
+                icon={<CodeSandboxOutlined />}
+                onClick={() => onOpenStage3DModal(node.id)}
+              >
+                {capabilities.canEdit ? '进入 3D 空间导演台' : '预览 3D 导演台'}
+              </Button>
+            )}
+            {capabilities.canEdit && (
+              <>
+                <Button icon={<CopyOutlined />} onClick={() => onDuplicateNode(node.id)}>
+                  复制
+                </Button>
+                <Popconfirm
+                  title="删除该 3D 导演台节点及其渲染历史？"
+                  okText="删除"
+                  cancelText="取消"
+                  onConfirm={() => onDeleteNode(node.id)}
+                >
+                  <Button danger icon={<DeleteOutlined />}>
+                    删除
+                  </Button>
+                </Popconfirm>
+              </>
+            )}
+          </Space>
+          <Divider style={{ margin: '4px 0' }} />
+          <div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <Typography.Text strong style={{ fontSize: 13 }}>
+                渲染历史（{results.length}/{settings.max_results_per_node}）
+              </Typography.Text>
+              <Button
+                size="small"
+                type="link"
+                onClick={() => {
+                  setResultsLoading(true)
+                  setResultsVersion((v) => v + 1)
+                }}
+              >
+                刷新
+              </Button>
+            </div>
+            {resultsError && <Alert type="error" showIcon message={resultsError} style={{ marginBottom: 8 }} />}
+            {resultsLoading && results.length === 0 ? (
+              <Spin size="small" />
+            ) : results.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有离屏渲染结果" />
+            ) : (
+              <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                {results.map((item) => {
+                  const isCurrent = node.current_result_id === item.id
+                  return (
+                    <div
+                      key={item.id}
+                      className={`drama-canvas-history-item${isCurrent ? ' is-current' : ''}`}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                        <Space size={4} wrap>
+                          {isCurrent && (
+                            <Tag color="success" icon={<CheckCircleOutlined />}>
+                              当前
+                            </Tag>
+                          )}
+                          <Tag>{RESULT_SOURCE_LABELS[item.source]}</Tag>
+                          {typeof item.params.camera_name === 'string' && <Tag>{item.params.camera_name}</Tag>}
+                          {item.params.channel === 'depth' && <Tag>Depth</Tag>}
+                        </Space>
+                        <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                          {formatTime(item.created_at, 'MM-DD HH:mm')}
+                        </Typography.Text>
+                      </div>
+                      {item.media_object_id && (
+                        <div className="drama-canvas-media-frame">
+                          <MediaImage
+                            objectId={item.media_object_id}
+                            variant="thumb"
+                            loading="lazy"
+                            alt="3D 离屏渲染历史"
+                            className="drama-canvas-media-img"
+                          />
+                        </div>
+                      )}
+                      {capabilities.canEdit && (
+                        <Space wrap size={4}>
+                          {item.status === 'ready' && !isCurrent && (
+                            <Button
+                              size="small"
+                              type="primary"
+                              ghost
+                              onClick={() => onSetCurrentResult(node.id, item.id)}
+                            >
+                              设为当前
+                            </Button>
+                          )}
+                          <Popconfirm
+                            title="删除这条 3D 渲染历史？"
+                            okText="删除"
+                            cancelText="取消"
+                            onConfirm={() => void onDeleteResult(node.id, item.id)}
+                          >
+                            <Button size="small" danger>
+                              删除
+                            </Button>
+                          </Popconfirm>
+                        </Space>
+                      )}
+                    </div>
+                  )
+                })}
+              </Space>
+            )}
+          </div>
+        </>
       ) : (
         <>
+          {isRenderedSnapshot && (
+            <Alert
+              type="info"
+              showIcon
+              message="此图片节点为 3D 导演台派生的固定机位构图参考快照，不参与直接 AI 生成；请连接下游图片/视频节点，或返回源 3D 导演台重渲。"
+              action={
+                typeof node.current_result?.params.source_stage3d_node_id === 'string' && onOpenStage3DModal ? (
+                  <Button
+                    size="small"
+                    type="primary"
+                    ghost
+                    onClick={() => {
+                      const params = node.current_result?.params
+                      const parentId =
+                        typeof params?.source_stage3d_node_id === 'string' ? params.source_stage3d_node_id : null
+                      const camId = typeof params?.camera_id === 'string' ? params.camera_id : null
+                      if (parentId) onOpenStage3DModal(parentId, camId)
+                    }}
+                  >
+                    去 3D 台重渲
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
+          {isRenderedSnapshot && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                向下游注入本机位 3D 空间构图词
+              </Typography.Text>
+              <Switch
+                size="small"
+                disabled={!capabilities.canEdit}
+                checked={node.settings.inject_spatial_prompt ?? true}
+                onChange={(checked) => updateSetting('inject_spatial_prompt', checked)}
+              />
+            </div>
+          )}
           <div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               {node.type === 'text' ? '文本 / 指令' : '补充提示词（追加在上游文本之后）'}
@@ -631,7 +827,7 @@ export default function NodeDetailsPanel({
                   {erasing ? '取消擦除' : '取消生成'}
                 </Button>
               ) : (
-                capabilities.canGenerate && (
+                capabilities.canGenerate && !isRenderedSnapshot && (
                   <Button
                     type="primary"
                     icon={<ThunderboltOutlined />}
@@ -759,6 +955,16 @@ export default function NodeDetailsPanel({
                     message={`当前模型最多接受 ${inputs.max_reference_images ?? 0} 张参考图，以下 ${inputs.dropped_image_nodes.length} 张将被忽略：`}
                     description={inputs.dropped_image_nodes.map((item) => item.title || item.node_id.slice(0, 6)).join('、')}
                   />
+                )}
+                {inputs.spatial_prompts && inputs.spatial_prompts.length > 0 && (
+                  <div>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                      已自动注入 3D 空间构图词（{inputs.spatial_prompts.length}）
+                    </Typography.Text>
+                    <div className="drama-canvas-result-box" style={{ marginTop: 4 }}>
+                      {inputs.spatial_prompts.join('\n')}
+                    </div>
+                  </div>
                 )}
                 {inputs.prompt ? (
                   <div className="drama-canvas-result-box" aria-label="汇集后的提示词预览">

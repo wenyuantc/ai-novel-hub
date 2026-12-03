@@ -27,6 +27,7 @@ import type {
   CanvasResult,
   CanvasSources,
   CanvasSplitGridOut,
+  CanvasStage3DRenderOut,
   CanvasSummary,
   CanvasVideoEraseCapabilities,
   CanvasVideoEraseRequest,
@@ -37,6 +38,7 @@ import type {
   RefType,
   ScriptShotItem,
 } from './types'
+import type { Stage3DRenderMeta } from './stage3d/types'
 
 const BASE = '/plugins/drama'
 
@@ -199,6 +201,23 @@ export const canvasApi = {
     const form = new FormData()
     form.append('file', file)
     return dramaWrite<CanvasResult>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/upload`, {
+      method: 'POST',
+      body: form,
+      isCurrent,
+    })
+  },
+
+  uploadStage3DRender: (
+    canvasId: number,
+    nodeId: string,
+    file: Blob,
+    meta: Stage3DRenderMeta,
+    isCurrent?: () => boolean,
+  ) => {
+    const form = new FormData()
+    form.append('file', file, `stage3d-${meta.camera_id}-${meta.channel}.png`)
+    form.append('meta', JSON.stringify(meta))
+    return dramaWrite<CanvasStage3DRenderOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/stage3d-render`, {
       method: 'POST',
       body: form,
       isCurrent,

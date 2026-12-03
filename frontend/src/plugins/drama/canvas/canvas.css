@@ -3230,6 +3230,30 @@ textarea.drama-canvas-note-source,
   gap: 6px;
 }
 
+.drama-canvas-stage3d-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: var(--color-muted);
+  margin-top: 6px;
+}
+
+.drama-canvas-stage3d-cam-name {
+  margin-left: auto;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-surface-foreground);
+  font-weight: 500;
+}
+
+.drama-canvas-stage3d-actions {
+  margin-top: 8px;
+}
+
 @media (max-width: 720px) {
   .drama-canvas-lighting-grid,
   .drama-canvas-lighting-panel.is-compact .drama-canvas-lighting-grid {

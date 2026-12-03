@@ -7,9 +7,11 @@ import {
   canAcceptIncoming,
   cloneNodeSettings,
   createNodeId,
+  isStage3DRenderedSnapshot,
   outputKind,
   type CanvasLimits,
 } from './model'
+import { stripStage3DCharacterBindings } from './stage3d/schema'
 import type {
   CanvasEdge,
   CanvasGroup,
@@ -80,20 +82,31 @@ export function estimateNodeSize(
   measured?: MeasuredSizeMap,
 ): { width: number; height: number } {
   const m = measured?.[node.id]
-  const fallbackWidth = node.type === 'note' ? 260 : node.type === 'script' ? 340 : node.type === 'audio' ? 300 : DEFAULT_NODE_WIDTH
+  const fallbackWidth =
+    node.type === 'note'
+      ? 260
+      : node.type === 'stage3d'
+        ? 310
+        : node.type === 'script'
+          ? 340
+          : node.type === 'audio'
+            ? 300
+            : DEFAULT_NODE_WIDTH
   const width = m?.width && m.width > 0 ? m.width : (node.width ?? fallbackWidth)
   const fallbackHeight =
     node.type === 'note'
       ? 200
-      : node.type === 'text'
-      ? 196
-      : node.type === 'script'
-        ? 320
-        : node.type === 'audio'
-          ? 248
-          : node.type === 'image'
-            ? 250
-            : 260
+      : node.type === 'stage3d'
+        ? 290
+        : node.type === 'text'
+          ? 196
+          : node.type === 'script'
+            ? 320
+            : node.type === 'audio'
+              ? 248
+              : node.type === 'image'
+                ? 250
+                : 260
   const height = m?.height && m.height > 0 ? m.height : (node.height ?? fallbackHeight)
   return { width, height }
 }
@@ -113,8 +126,8 @@ export function allowedTypesForPort(
   }
   if (!canAcceptIncoming(node)) return []
   if (node.type === 'text' || node.type === 'script' || node.type === 'audio') return ['text', 'script']
-  if (node.type === 'video') return ['text', 'image', 'script', 'audio']
-  return ['text', 'image', 'script']
+  if (node.type === 'video') return ['text', 'image', 'stage3d', 'script', 'audio']
+  return ['text', 'image', 'stage3d', 'script']
 }
 
 /** 计算点击端口「+」衍生新节点时的防重叠坐标。 */
@@ -682,7 +695,10 @@ export function extractWorkflowGraph(
         if (n.settings.title !== undefined) cleanedSettings.title = n.settings.title
         cleanedSettings.color = n.settings.color ?? 'amber'
       }
-      if (normalizedType !== 'text' && normalizedType !== 'note' && n.settings.aspect_ratio) {
+      if (normalizedType === 'stage3d' && n.settings.stage3d) {
+        cleanedSettings.stage3d = stripStage3DCharacterBindings(n.settings.stage3d)
+      }
+      if (normalizedType !== 'text' && normalizedType !== 'note' && normalizedType !== 'stage3d' && n.settings.aspect_ratio) {
         cleanedSettings.aspect_ratio = n.settings.aspect_ratio
       }
       if (normalizedType === 'image') {
@@ -690,6 +706,9 @@ export function extractWorkflowGraph(
         if (n.settings.grid_rows !== undefined) cleanedSettings.grid_rows = n.settings.grid_rows
         if (n.settings.sheet_mode !== undefined) cleanedSettings.sheet_mode = n.settings.sheet_mode
         if (n.settings.lighting) cleanedSettings.lighting = cloneLightingSettings(n.settings.lighting)
+        if (n.settings.inject_spatial_prompt !== undefined) {
+          cleanedSettings.inject_spatial_prompt = n.settings.inject_spatial_prompt
+        }
       }
       if (normalizedType === 'video') {
         if (n.settings.duration_seconds !== undefined) {
@@ -771,7 +790,14 @@ export function computeTopologicalLevels(
   nodes: readonly CanvasNode[],
   edges: readonly CanvasEdge[],
 ): string[][] {
-  const runnable = nodes.filter((n) => targetNodeIds.has(n.id) && n.ref_type == null && n.type !== 'note')
+  const runnable = nodes.filter(
+    (n) =>
+      targetNodeIds.has(n.id) &&
+      n.ref_type == null &&
+      n.type !== 'note' &&
+      n.type !== 'stage3d' &&
+      !isStage3DRenderedSnapshot(n),
+  )
   if (runnable.length === 0) return []
   const runnableSet = new Set(runnable.map((n) => n.id))
   const inDegree = new Map<string, number>()

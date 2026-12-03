@@ -2,6 +2,8 @@
 
 import type { DramaSettings } from '../settings'
 import { cloneLightingSettings } from './lighting'
+import { createDefaultStage3DSettings } from './stage3d/presets'
+import { cloneStage3DSettings } from './stage3d/schema'
 import type {
   CanvasDetail,
   CanvasEdge,
@@ -36,13 +38,26 @@ export function outputKind(node: Pick<MinimalNode, 'type' | 'ref_type'>): 'text'
   if (node.type === 'note') return null
   if (node.ref_type === 'shot') return 'text'
   if (node.type === 'text' || node.type === 'script') return 'text'
-  if (node.type === 'image') return 'image'
+  if (node.type === 'image' || node.type === 'stage3d') return 'image'
   if (node.type === 'audio') return 'audio'
   return null
 }
 
 export function canAcceptIncoming(node: Pick<MinimalNode, 'ref_type' | 'type'>): boolean {
-  return node.ref_type == null && node.type !== 'note'
+  return node.ref_type == null && node.type !== 'note' && node.type !== 'stage3d'
+}
+
+/** 判断节点是否为由 3D 导演台派生的固定机位构图参考快照图片节点（不参与 AI 生成）。 */
+export function isStage3DRenderedSnapshot(
+  node: Pick<CanvasNode, 'type' | 'ref_type' | 'current_result'>,
+): boolean {
+  return (
+    node.type === 'image' &&
+    node.ref_type == null &&
+    node.current_result != null &&
+    node.current_result.status === 'ready' &&
+    node.current_result.source === 'rendered'
+  )
 }
 
 /** 便签 settings 是整对象替换；改标题或底色时保留另一字段，且不夹带生成参数。 */
@@ -79,6 +94,9 @@ export function validateEdgeRole(
 ): { ok: true } | { ok: false; reason: string } {
   if (source.type === 'note' || target.type === 'note') {
     return { ok: false, reason: '便签节点不支持连入或连出' }
+  }
+  if (target.type === 'stage3d') {
+    return { ok: false, reason: '3D 导演台节点不支持上游连入' }
   }
   const kind = outputKind(source)
   if (role === 'first_frame' || role === 'last_frame') {
@@ -126,6 +144,7 @@ export function validateConnection(
     return { ok: false, reason: '便签节点不支持连入或连出' }
   }
   if (sourceId === targetId) return { ok: false, reason: '节点不能连接到自身' }
+  if (target.type === 'stage3d') return { ok: false, reason: '3D 导演台节点不支持上游连入' }
   if (target.ref_type != null) return { ok: false, reason: '不能连入引用节点' }
   if (edges.some((e) => e.source_id === sourceId && e.target_id === targetId)) {
     return { ok: false, reason: '该连线已存在' }
@@ -166,6 +185,7 @@ export function validateConnection(
 
 export function nodeTypeLabel(type: NodeType): string {
   if (type === 'note') return '便签'
+  if (type === 'stage3d') return '3D 导演台'
   if (type === 'text') return '文本'
   if (type === 'image') return '图片'
   if (type === 'script') return '剧本分镜'
@@ -189,6 +209,12 @@ export function nodeDisplayTitle(
     const firstLine = node.text.trim().split(/\r?\n/, 1)[0].replace(/^#{1,6}\s*/, '').trim()
     if (firstLine) return firstLine.length > 18 ? `${firstLine.slice(0, 18)}…` : firstLine
     return `便签节点 #${node.id.slice(0, 6)}`
+  }
+  if (node.type === 'stage3d') {
+    const st = node.settings?.stage3d
+    const activeCam = st?.cameras.find((c) => c.id === st.active_camera_id) ?? st?.cameras[0]
+    if (activeCam?.name) return `3D 导演台 · ${activeCam.name}`
+    return `3D 导演台 #${node.id.slice(0, 6)}`
   }
   if (node.ref_type) {
     if (node.reference?.deleted) return `${refTypeLabel(node.ref_type)} · 来源已删除`
@@ -313,12 +339,15 @@ export function cloneTimeline(timeline: CanvasTimeline | undefined): CanvasTimel
   }
 }
 
-/** 深拷贝节点 settings（含嵌套 lighting 与 key/fill/rim 光源），避免撤销栈、剪贴板或队列之间共享可变引用。 */
+/** 深拷贝节点 settings（含嵌套 lighting 与 stage3d 场景），避免撤销栈、剪贴板或队列之间共享可变引用。 */
 export function cloneNodeSettings(settings: CanvasNodeSettings | undefined): CanvasNodeSettings {
   if (!settings) return {}
   const next: CanvasNodeSettings = { ...settings }
   if (settings.lighting) {
     next.lighting = cloneLightingSettings(settings.lighting)
+  }
+  if (settings.stage3d) {
+    next.stage3d = cloneStage3DSettings(settings.stage3d)
   }
   return next
 }
@@ -481,8 +510,16 @@ export function applyOpLocally(
         height: op.height ?? null,
         ref_type: refType,
         ref_id: refId,
-        text: refType ? '' : (op.text ?? ''),
-        settings: refType ? {} : cloneNodeSettings(op.settings),
+        text: refType || op.type === 'stage3d' ? '' : (op.text ?? ''),
+        settings: refType
+          ? {}
+          : op.type === 'stage3d'
+            ? {
+                stage3d: op.settings?.stage3d
+                  ? cloneStage3DSettings(op.settings.stage3d)
+                  : createDefaultStage3DSettings(),
+              }
+            : cloneNodeSettings(op.settings),
         current_result_id: null,
         current_result: null,
         latest_result: null,

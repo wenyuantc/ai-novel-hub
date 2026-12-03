@@ -1,9 +1,10 @@
 /** 短剧无限创作画布前端类型定义，与后端 canvas_schemas.py 一一对应。 */
 
 import type { Task } from '../../../api/types'
+import type { Stage3DSettings } from './stage3d/types'
 
 export type ResultKind = 'text' | 'image' | 'video' | 'audio' | 'script'
-export type NodeType = ResultKind | 'note'
+export type NodeType = ResultKind | 'note' | 'stage3d'
 export type RefType = 'look' | 'scene' | 'prop' | 'shot'
 export type EdgeRole = 'default' | 'first_frame' | 'last_frame' | 'reference' | 'audio'
 export type GroupColor = 'default' | 'blue' | 'green' | 'amber' | 'purple' | 'rose'
@@ -11,7 +12,7 @@ export type NoteColor = GroupColor
 export type CanvasCommentTargetType = 'canvas' | 'image' | 'video' | 'audio' | 'node'
 export type CanvasCommentStatus = 'all' | 'unresolved' | 'resolved'
 export type ResultStatus = 'pending' | 'generating' | 'ready' | 'failed' | 'cancelled'
-export type ResultSource = 'generated' | 'uploaded' | 'extracted' | 'edited'
+export type ResultSource = 'generated' | 'uploaded' | 'extracted' | 'edited' | 'rendered'
 export type CandidateCount = 1 | 2 | 4
 export type ImageEditMode = 'inpaint' | 'outpaint' | 'upscale' | 'remove_bg' | 'camera_angle' | 'lighting'
 export type CharacterSheetMode = 'turnaround_3view' | 'expression_2x2'
@@ -68,6 +69,8 @@ export interface CanvasNodeSettings {
   emotion?: string
   shot_count?: number
   generate_audio?: boolean
+  stage3d?: Stage3DSettings
+  inject_spatial_prompt?: boolean
 }
 
 export interface ResolvedSheetMeta {
@@ -390,13 +393,27 @@ export interface CanvasSourceChapter {
   text: string
 }
 
+export interface CanvasSourceCharacter {
+  id: number
+  name: string
+  default_look_id: number | null
+  media_object_id: string | null
+}
+
 export interface CanvasSources {
+  characters?: CanvasSourceCharacter[]
   looks: CanvasSourceLook[]
   scenes: CanvasSourceScene[]
   props: CanvasSourceProp[]
   shots: CanvasSourceShot[]
   episodes?: CanvasSourceEpisode[]
   chapters?: CanvasSourceChapter[]
+}
+
+export interface CanvasStage3DRenderOut {
+  canvas: CanvasDetail
+  node: CanvasNode
+  result: CanvasResult
 }
 
 export interface ScriptShotItem {
@@ -517,6 +534,7 @@ export interface CanvasInputsPreview {
   node_id: string
   node_type: NodeType
   upstream_texts: string[]
+  spatial_prompts?: string[]
   instruction: string
   prompt: string
   first_frame_node?: CanvasUpstreamImageItem | null

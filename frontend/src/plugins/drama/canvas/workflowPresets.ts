@@ -1,6 +1,7 @@
 /** 内置短剧画布工作流预设（开箱即用，与用户个人模板统一插入语义）。 */
 
 import { createDefaultLightingSettings } from './lighting'
+import { createDefaultStage3DSettings } from './stage3d/presets'
 import type { CanvasWorkflowPreset } from './types'
 
 export const BUILTIN_WORKFLOW_PRESETS: readonly CanvasWorkflowPreset[] = [
@@ -236,6 +237,75 @@ export const BUILTIN_WORKFLOW_PRESETS: readonly CanvasWorkflowPreset[] = [
       edges: [
         { source_key: 'n1', target_key: 'n2' },
         { source_key: 'n2', target_key: 'n3', role: 'reference' },
+      ],
+    },
+  },
+  {
+    id: 'preset-stage3d-director',
+    name: '3D 空间导演构图流',
+    description: '3D 导演台多机位摆姿构图 + 风格描述 → 精准构图生图 → 动态分镜视频，适合动作对峙与多机位走位控制。',
+    graph: {
+      groups: [
+        {
+          key: 'g1',
+          title: '3D 空间导演构图流',
+          color: 'purple',
+          x: 0,
+          y: 0,
+          width: 1140,
+          height: 560,
+        },
+      ],
+      nodes: [
+        {
+          key: 'n1',
+          type: 'stage3d',
+          x: 28,
+          y: 56,
+          width: 310,
+          height: null,
+          text: '',
+          settings: { stage3d: createDefaultStage3DSettings('duel_confrontation') },
+          group_key: 'g1',
+        },
+        {
+          key: 'n2',
+          type: 'text',
+          x: 28,
+          y: 368,
+          width: 310,
+          height: null,
+          text: '电影写实武侠质感，冷峻青灰石阶与侧逆光尘雾，人物衣袂凌厉，严格遵循 3D 构图与站位透视。',
+          settings: {},
+          group_key: 'g1',
+        },
+        {
+          key: 'n3',
+          type: 'image',
+          x: 432,
+          y: 176,
+          width: 280,
+          height: null,
+          text: '按上游 3D 空间参考图精准成图，保持角色体型与兵器相对位置一致。',
+          settings: { aspect_ratio: '16:9' },
+          group_key: 'g1',
+        },
+        {
+          key: 'n4',
+          type: 'video',
+          x: 804,
+          y: 176,
+          width: 280,
+          height: null,
+          text: '顺应剑势缓慢弧线环绕推进，火星与衣摆微动，保持构图稳定。',
+          settings: { aspect_ratio: '16:9', duration_seconds: 5, resolution: '720p' },
+          group_key: 'g1',
+        },
+      ],
+      edges: [
+        { source_key: 'n1', target_key: 'n3', role: 'reference' },
+        { source_key: 'n2', target_key: 'n3' },
+        { source_key: 'n3', target_key: 'n4', role: 'first_frame' },
       ],
     },
   },

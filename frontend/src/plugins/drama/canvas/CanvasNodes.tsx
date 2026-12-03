@@ -5,6 +5,7 @@ import {
   CameraOutlined,
   ClearOutlined,
   CheckOutlined,
+  CodeSandboxOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -32,7 +33,7 @@ import MediaVideo from '../../../components/media/MediaVideo'
 import { usePalette } from '../../../theme/usePalette'
 import { CanvasNodeResizer } from './CanvasNodeResizer'
 import { describeLightingRig } from './lighting'
-import { canAcceptIncoming, nodeTypeLabel, outputKind, refTypeLabel, resolveCurrentSheetMeta } from './model'
+import { canAcceptIncoming, isStage3DRenderedSnapshot, nodeTypeLabel, outputKind, refTypeLabel, resolveCurrentSheetMeta } from './model'
 import {
   CanvasNodeActionContext,
   type BusinessFlowNode,
@@ -80,6 +81,7 @@ function NodeHeader({
   const canReviewVideo = actions.canComment && node.type === 'video' && !refDeleted && Boolean(
     isRef ? node.reference?.media_object_id : node.current_result?.media_object_id,
   )
+  const isRenderedSnapshot = isStage3DRenderedSnapshot(node)
   const canPromote =
     capabilities.canPromote &&
     !isRef &&
@@ -123,6 +125,9 @@ function NodeHeader({
             {typeof node.current_result.params.erase_mode === 'string' ? '已擦除' : '编辑'}
           </Tag>
         )}
+        {!isRef && !isRunning && isRenderedSnapshot && (
+          <Tag style={{ marginInlineEnd: 0 }}>3D 机位快照</Tag>
+        )}
         {!isRef && !isRunning && node.is_stale && (
           <Tooltip title={node.stale_reason || '上游节点或提示词已更新，建议重新生成'}>
             <Tag color="warning" style={{ marginInlineEnd: 0 }}>
@@ -152,7 +157,7 @@ function NodeHeader({
             />
           </Tooltip>
         )}
-        {!isRef && !isRunning && capabilities.canGenerate && (
+        {!isRef && !isRunning && !isRenderedSnapshot && capabilities.canGenerate && (
           <Tooltip title="生成">
             <Button
               size="small"
@@ -631,6 +636,41 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
               )
             })}
           </div>
+        )}
+        {!isRef && isStage3DRenderedSnapshot(node) && (
+          <button
+            type="button"
+            className="drama-canvas-lighting-badge nodrag nopan"
+            style={{
+              background: palette.canvasStage3d.badgeBg,
+              color: palette.canvasStage3d.badgeText,
+              borderColor: palette.canvasStage3d.badgeBorder,
+            }}
+            title="点击返回源 3D 导演台对应机位调整并重新渲染"
+            onClick={(event) => {
+              event.stopPropagation()
+              const params = node.current_result?.params
+              const parentId =
+                params && typeof params.source_stage3d_node_id === 'string'
+                  ? params.source_stage3d_node_id
+                  : null
+              const camId = params && typeof params.camera_id === 'string' ? params.camera_id : null
+              if (parentId) {
+                actions.onOpenStage3DModal(parentId, camId)
+              } else {
+                actions.onOpenInspector(node.id)
+              }
+            }}
+          >
+            <CodeSandboxOutlined />
+            <span>
+              3D 快照 ·{' '}
+              {typeof node.current_result?.params.camera_name === 'string'
+                ? node.current_result.params.camera_name
+                : '虚拟机位'}
+              {node.current_result?.params.channel === 'depth' ? ' · Depth' : ' · Clay'}
+            </span>
+          </button>
         )}
         {!isRef && node.settings.lighting && (
           <button

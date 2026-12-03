@@ -7,7 +7,7 @@ import { usePalette } from '../../../theme/usePalette'
 import type { CanvasFlowNode } from './nodeContext'
 import type { CanvasGroup, CanvasNode, GroupColor, NoteColor } from './types'
 
-type MiniMapNodeKind = 'group' | 'text' | 'image' | 'ref' | 'video' | 'script' | 'audio' | 'note'
+type MiniMapNodeKind = 'group' | 'text' | 'image' | 'ref' | 'video' | 'script' | 'audio' | 'note' | 'stage3d'
 
 interface MiniMapNodeMeta {
   kind: MiniMapNodeKind
@@ -185,9 +185,10 @@ const DramaMiniMapNode = memo(function DramaMiniMapNode({
   )
 })
 
-const LEGEND_ITEMS: ReadonlyArray<{ key: 'text' | 'image' | 'ref' | 'video' | 'note'; label: string }> = [
+const LEGEND_ITEMS: ReadonlyArray<{ key: 'text' | 'image' | 'ref' | 'video' | 'note' | 'stage3d'; label: string }> = [
   { key: 'text', label: '文本' },
   { key: 'image', label: '图片' },
+  { key: 'stage3d', label: '3D' },
   { key: 'ref', label: '引用' },
   { key: 'video', label: '视频' },
   { key: 'note', label: '便签' },
@@ -219,7 +220,11 @@ export const CanvasMiniMap = memo(function CanvasMiniMap({
     }
     for (const n of nodes) {
       const kind: MiniMapNodeKind = n.ref_type != null ? 'ref' : n.type
-      map.set(n.id, { kind, noteColor: n.type === 'note' ? n.settings.color ?? 'amber' : undefined, running: n.type !== 'note' && runningNodeIds.has(n.id) })
+      map.set(n.id, {
+        kind,
+        noteColor: n.type === 'note' ? n.settings.color ?? 'amber' : undefined,
+        running: n.type !== 'note' && n.type !== 'stage3d' && runningNodeIds.has(n.id),
+      })
     }
     return map
   }, [nodes, groups, runningNodeIds])

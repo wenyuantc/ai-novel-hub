@@ -374,5 +374,93 @@
     "source": "n1",
     "target": "n2",
     "allowed": false
+  },
+  {
+    "name": "stage3d连image允许",
+    "nodes": [
+      { "id": "n1", "type": "stage3d", "ref_type": null },
+      { "id": "n2", "type": "image", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "stage3d连video允许",
+    "nodes": [
+      { "id": "n1", "type": "stage3d", "ref_type": null },
+      { "id": "n2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": true
+  },
+  {
+    "name": "stage3d连text拒绝",
+    "nodes": [
+      { "id": "n1", "type": "stage3d", "ref_type": null },
+      { "id": "n2", "type": "text", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "stage3d连audio拒绝",
+    "nodes": [
+      { "id": "n1", "type": "stage3d", "ref_type": null },
+      { "id": "n2", "type": "audio", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "stage3d连note拒绝",
+    "nodes": [
+      { "id": "n1", "type": "stage3d", "ref_type": null },
+      { "id": "n2", "type": "note", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "text连stage3d拒绝",
+    "nodes": [
+      { "id": "n1", "type": "text", "ref_type": null },
+      { "id": "n2", "type": "stage3d", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "image连stage3d拒绝",
+    "nodes": [
+      { "id": "n1", "type": "image", "ref_type": null },
+      { "id": "n2", "type": "stage3d", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
+  },
+  {
+    "name": "stage3d连stage3d拒绝",
+    "nodes": [
+      { "id": "n1", "type": "stage3d", "ref_type": null },
+      { "id": "n2", "type": "stage3d", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "n1",
+    "target": "n2",
+    "allowed": false
   }
 ]
