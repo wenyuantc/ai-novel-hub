@@ -753,10 +753,45 @@
   gap: 6px;
 }
 
+.drama-stage3d-pose-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.drama-stage3d-pose-tab {
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 6px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.drama-stage3d-pose-tab:hover {
+  color: var(--color-surface-foreground);
+  border-color: var(--color-primary);
+}
+
+.drama-stage3d-pose-tab.is-active {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-primary-foreground);
+  font-weight: 500;
+}
+
 .drama-stage3d-pose-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .drama-stage3d-joint-row {

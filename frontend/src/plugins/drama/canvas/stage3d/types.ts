@@ -8,6 +8,8 @@ import type { Stage3DActorColorKey } from '../../../../theme/palette'
 
 export type Stage3DColor = Stage3DActorColorKey
 
+export type Stage3DPoseCategory = 'acting' | 'combat' | 'drama' | 'stunt'
+
 export type Stage3DPosePreset =
   | 'custom'
   | 'idle'
@@ -18,6 +20,22 @@ export type Stage3DPosePreset =
   | 'guard'
   | 'sit_talk'
   | 'look_back'
+  | 'arms_crossed'
+  | 'sword_thrust'
+  | 'high_guard'
+  | 'punch_strike'
+  | 'high_kick'
+  | 'pistol_aim'
+  | 'point_accuse'
+  | 'kneel_plead'
+  | 'bow_salute'
+  | 'hands_up'
+  | 'hold_head'
+  | 'lean_think'
+  | 'crouch_sneak'
+  | 'jump_leap'
+  | 'stagger_hit'
+  | 'dodge_lean'
 
 export type Stage3DHandProp = 'none' | 'sword' | 'spear' | 'dagger' | 'pistol' | 'shield' | 'fan' | 'cup'
 

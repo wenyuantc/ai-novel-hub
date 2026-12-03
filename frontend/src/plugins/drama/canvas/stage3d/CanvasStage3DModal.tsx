@@ -87,6 +87,7 @@ import {
   STAGE3D_COLOR_OPTIONS,
   STAGE3D_HAND_PROP_OPTIONS,
   STAGE3D_JOINT_CONSTRAINTS,
+  STAGE3D_POSE_CATEGORIES,
   STAGE3D_POSE_PRESETS,
   STAGE3D_PROP_CATALOG,
   STAGE3D_SCENE_PRESETS,
@@ -116,6 +117,7 @@ import {
   type Stage3DEasing,
   type Stage3DGizmoMode,
   type Stage3DJointKey,
+  type Stage3DPoseCategory,
   type Stage3DPresetKey,
   type Stage3DProp,
   type Stage3DPropKind,
@@ -277,6 +279,7 @@ export default function CanvasStage3DModal({
   const [viewMode, setViewMode] = useState<Stage3DViewMode>(initialCameraId ? 'camera' : 'free')
   const [gizmoMode, setGizmoMode] = useState<Stage3DGizmoMode>('translate')
   const [showSkeleton, setShowSkeleton] = useState(true)
+  const [poseCategory, setPoseCategory] = useState<'all' | Stage3DPoseCategory>('all')
   const [channel, setChannel] = useState<Stage3DChannel>('clay')
   const [saving, setSaving] = useState(false)
   const [renderingText, setRenderingText] = useState<string | null>(null)
@@ -2195,7 +2198,7 @@ export default function CanvasStage3DModal({
 
                 <div>
                   <div className="drama-stage3d-section-head" style={{ marginBottom: 6 }}>
-                    <span>电影动作预设</span>
+                    <span>电影动作预设 ({STAGE3D_POSE_PRESETS.length})</span>
                     {!effectiveReadOnly && (
                       <Space size={2}>
                         <Tooltip title="左右镜像当前姿态（同步互换左右手持物）">
@@ -2238,24 +2241,40 @@ export default function CanvasStage3DModal({
                       </Space>
                     )}
                   </div>
-                  <div className="drama-stage3d-pose-grid">
-                    {STAGE3D_POSE_PRESETS.map((preset) => (
-                      <Button
-                        key={preset.key}
-                        size="small"
-                        disabled={effectiveReadOnly || isPlaying}
-                        type={selectedActor.pose_preset === preset.key ? 'primary' : 'default'}
-                        onClick={() =>
-                          updateActorPose(selectedActor.id, (a) => ({
-                            ...a,
-                            pose_preset: preset.key,
-                            joints: { ...preset.joints },
-                          }))
-                        }
+                  <div className="drama-stage3d-pose-tabs" role="tablist" aria-label="动作预设分类">
+                    {STAGE3D_POSE_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.key}
+                        type="button"
+                        role="tab"
+                        aria-selected={poseCategory === cat.key}
+                        className={`drama-stage3d-pose-tab${poseCategory === cat.key ? ' is-active' : ''}`}
+                        onClick={() => setPoseCategory(cat.key)}
                       >
-                        {preset.label}
-                      </Button>
+                        {cat.label}
+                      </button>
                     ))}
+                  </div>
+                  <div className="drama-stage3d-pose-grid">
+                    {STAGE3D_POSE_PRESETS.filter((p) => poseCategory === 'all' || p.category === poseCategory).map(
+                      (preset) => (
+                        <Button
+                          key={preset.key}
+                          size="small"
+                          disabled={effectiveReadOnly || isPlaying}
+                          type={selectedActor.pose_preset === preset.key ? 'primary' : 'default'}
+                          onClick={() =>
+                            updateActorPose(selectedActor.id, (a) => ({
+                              ...a,
+                              pose_preset: preset.key,
+                              joints: { ...preset.joints },
+                            }))
+                          }
+                        >
+                          {preset.label}
+                        </Button>
+                      ),
+                    )}
                   </div>
                 </div>
 

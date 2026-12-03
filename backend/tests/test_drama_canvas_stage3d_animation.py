@@ -118,6 +118,16 @@ def test_stage3d_animation_golden_vectors_and_boundary_math():
     )
     assert "1.80s" in prompt_timed
 
+    # 7. 全量 25 种 pose_preset（custom + 24 套电影动作预设）均具中文标签且关节角严格通过 Schema 校验
+    from typing import get_args
+
+    all_poses = get_args(canvas_stage3d.Stage3DPosePreset)
+    assert len(all_poses) == 25
+    for pose_key in all_poses:
+        assert pose_key in canvas_stage3d._POSE_LABELS
+        assert pose_key in canvas_stage3d_anim.POSE_PRESET_JOINTS
+        canvas_stage3d.Stage3DJoints.model_validate(canvas_stage3d_anim.POSE_PRESET_JOINTS[pose_key])
+
 
 def test_s3df_parser_security_and_manifest_upload_limit():
     """校验 S3DF 逐帧尺寸/格式/尾随字节/帧数安全防线及 manifest 50MiB 上传限额登记。"""

@@ -41,6 +41,9 @@ const VALID_COLORS = new Set<Stage3DColor>([
 ])
 const VALID_POSES = new Set<Stage3DPosePreset>([
   'custom', 'idle', 'walk', 'run', 'combat_stance', 'sword_slash', 'guard', 'sit_talk', 'look_back',
+  'arms_crossed', 'sword_thrust', 'high_guard', 'punch_strike', 'high_kick', 'pistol_aim',
+  'point_accuse', 'kneel_plead', 'bow_salute', 'hands_up', 'hold_head', 'lean_think',
+  'crouch_sneak', 'jump_leap', 'stagger_hit', 'dodge_lean',
 ])
 const VALID_HAND_PROPS = new Set<Stage3DHandProp>([
   'none', 'sword', 'spear', 'dagger', 'pistol', 'shield', 'fan', 'cup',

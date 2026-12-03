@@ -58,9 +58,11 @@ import {
 import { computeStage3DSpatialSummary, inferCameraAngleHint, projectPointToCamera } from './spatialSummary'
 
 describe('Stage3D 动作预设、3-DOF 肩关节镜像与参数规范化', () => {
-  it('8 套内置动作预设全部处于 18 自由度关节约束合法区间内', () => {
-    expect(STAGE3D_POSE_PRESETS).toHaveLength(8)
+  it('24 套内置电影动作预设全部处于 18 自由度关节约束合法区间且均具中文标签与分类', () => {
+    expect(STAGE3D_POSE_PRESETS).toHaveLength(24)
     for (const preset of STAGE3D_POSE_PRESETS) {
+      expect(preset.label.length).toBeGreaterThan(0)
+      expect(['acting', 'combat', 'drama', 'stunt']).toContain(preset.category)
       for (const c of STAGE3D_JOINT_CONSTRAINTS) {
         const val = preset.joints[c.key]
         expect(val).toBeGreaterThanOrEqual(c.min)

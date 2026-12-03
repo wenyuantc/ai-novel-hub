@@ -9,6 +9,7 @@ import type { CanvasNode, CanvasOp } from '../types'
 import {
   DEFAULT_STAGE3D_JOINTS,
   STAGE3D_JOINT_CONSTRAINTS,
+  STAGE3D_POSE_PRESETS,
   createDefaultStage3DSettings,
 } from './presets'
 import {
@@ -345,7 +346,12 @@ export function computeStage3DAnimationFingerprint(
 
 // ---------------- 10 套动作片段库、6 套运镜预设与 2 套动画舞台预设（与后端数值完全对齐） ----------------
 
+const EXTRA_POSE_JOINTS: Partial<Record<Stage3DPosePreset, Stage3DJoints>> = Object.fromEntries(
+  STAGE3D_POSE_PRESETS.map((p) => [p.key, { ...p.joints }]),
+)
+
 const ANIM_POSE_JOINTS: Record<Stage3DPosePreset, Stage3DJoints> = {
+  ...(EXTRA_POSE_JOINTS as Record<Stage3DPosePreset, Stage3DJoints>),
   idle: { ...DEFAULT_STAGE3D_JOINTS },
   custom: { ...DEFAULT_STAGE3D_JOINTS },
   walk: {
