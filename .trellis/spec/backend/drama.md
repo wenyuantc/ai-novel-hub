@@ -447,3 +447,52 @@
 
 - 后端：`test_drama_canvas_stage3d.py`（迁移 `0093 <-> 0094`、`sqlite_restore`、两阶段渲染、空间词、备份 v25）与 `test_drama_canvas_stage3d_animation.py`（跨语言黄金向量与边界数学、`S3DF` 逐帧安全防线与 `manifest` 50MiB 限额、真实 FFmpeg MP4 合成 + 3 行原子晋升 + `client_request_id` 幂等 + 失败零残留 + 时间线兼容 + 禁跑 + 复制脱离 + 时刻/机位独立过期、视频能力探测、`PageContext.drama_stage3d_node_id`、`drama_canvas_design_stage3d` `replace`/`patch`/编舞、`stage3d_fight_anim_shot` 与动画 v25 备份往返）；联跑 `test_drama_canvas_m6_agent.py`（11 工具 Gemini SDK 验收）、`test_drama_canvas_ai_director.py` 与 `test_drama_canvas_transfer.py`。
 - 前端：`stage3d/stage3d.test.ts`（8 套静态动作、10 套动画片段、6 套运镜、Python 三级黄金指纹锁死、`S3DF` 打包、能力感知自动建链、`Stage3DAgentDock` 6 重门禁/两阶段锁/单步撤回状态机、动态目录全文件零硬编码色扫描）、`model.test.ts`、`exportController.test.ts`、`agent.test.ts`、`noHardcodedColors.test.ts`，以及构建产物 `dist/assets/` 有向静态传递依赖审计验证 `index-*.js` 与 `CanvasPage-*.js` 零泄漏。
+
+## 场景：画布视频后配音对口型（`drama.canvas_lip_sync`）
+
+### 1. 范围与触发
+
+数据库迁移 `0095`（`0095_ai_config_lip_sync.py`）将 `lip_sync` 加入 `ai_configs.model_type`（含 4 组对口型服务商 `kling`/`sync`/`openai_compat`/`self_hosted_lipsync`）、`ai_usage_calls.model_type`、`ai_usage_prices.model_type`、`ai_external_jobs.kind`、`drama_canvas_model_preferences.lip_sync_config_id`（第 5 模型槽位）及全部相关 CHECK/外键约束；降级回 `0094` 前对 10 张关联表执行非空/残留拦截防有损回滚，`sqlite_restore.py` 对 `revision >= 95` 校验 0095 约束集。单书备份升级至 v26（`APP_SCHEMA = "0095"`），`_migrate_v25_to_v26` 拒绝 `< 26` 旧版备份夹带 `video_mode`/`lip_sync` 设置或普通 `video -> video`（`ref_type is None`）连线。
+
+### 2. 接口与签名
+
+| 操作 | 契约 |
+| --- | --- |
+| 对口型能力探测 | `GET /canvases/{cid}/lip-sync/capabilities?ai_config_id=<id?>` → `CanvasVideoLipSyncCapabilitiesOut`（返回可用状态、是否支持 `face_box`/`time_range`/`sync_mode`、支持的对齐策略、是否需要公网媒体地址、最大秒数与字节限额） |
+| 发起对口型任务 | `POST /canvases/{cid}/nodes/{nid}/lip-sync`（body: `CanvasVideoLipSyncIn {audio_node_id?, face_box?, start_ms?, end_ms?, sync_mode?, output_mode: "new_version"\|"new_node", ai_config_id?, expected_config_instance_key?}`）→ `202 CanvasVideoLipSyncOut {canvas, node, task}` |
+| 画布模型偏好 | `GET/PUT /canvases/{cid}/model-preferences` 扩展第 5 槽位 `lip_sync_config_id`（严禁将非 `lip_sync` 配置写入该槽位，且对口型任务严禁读取 `node.settings.ai_config_id`） |
+| 上游输入预览 | `GET /canvases/{cid}/nodes/{nid}/inputs` 扩展返回 `video_nodes: CanvasUpstreamVideoItem[]` |
+| 后台任务处理器 | `CanvasLipSyncHandler`（`kinds = ("drama.canvas_lip_sync",)`、`resume_after_interrupt = True`、`abort_status_aware = True`、`retryable = False`；`build_job` + `run` + `on_abort`） |
+
+### 3. 数据、并发与执行契约
+
+- **复用 `video` 节点与双模式 DAG**：不新增 `DramaCanvasNode.type`。支持两种模式：① 原地模式（在已有 `video` 节点上选定/连入 `audio` 节点，受理写锁内原子建环检并创建/更新真实 `audio -> video (role="audio")` 边，生成 `source="edited"` 新版本并保留原无声视频随时回退）；② 下游 DAG 模式（允许普通 `video -> video (role="default")`，单目标至多 1 条普通源视频边与 1 条 `audio` 边；`settings.video_mode = "lip_sync"`，纯参数 `settings.lip_sync = {face_box?, start_ms?, end_ms?, sync_mode?}` 严禁存节点 UUID）。
+- **防反复重编码劣化**：原地对口型在 `result.params.source_video_result_id` 冻结原始无声视频结果 ID，二次改词重跑恒以原视频为源；若该原始结果已被删除则 fail-closed 返回 `409 (code="lip_sync_source_missing")`（前端弹窗引导另选源或派生新节点）。
+- **指纹、过期与回切语义（`canvas_fingerprint.py`）**：`video_mode == "lip_sync"` 或 `current_result.params.fingerprint_kind == "lip_sync"` 时按对口型专属指纹计算（纳入源视频结果摘要、上游 `audio` 结果摘要及 `lip_sync` 参数）；上游改词重配音或调整 `face_box`/`start_ms`/`end_ms`/`sync_mode` 自动置 `is_stale = True`；原地模式下从对口型版本手动回切至原无声版本后按普通视频指纹评估，不误标 `is_stale`。
+- **时间线去重与防误跑**：`video_mode == "lip_sync"` 节点调用普通 `/run` 明确 400 拒绝，整组/批量/过期重跑与智能体通过统一分发走对口型链路；自动收集时间线（`canvas_timeline.py` / `model.ts` `collectReadyVideoClips`）在下游普通 `video` 节点已就绪时自动排除被消费的上游无声源视频，仅纳入终端视频。
+- **并发、占用与取消**：受理时锁定目标/源视频/源音频节点与关联 `DramaShotVideo`（活跃期禁止删除相关分镜/集/视频/画布结果，返回 409）；`task.input` 写入 `external_job_ids: [job_id]` 且处理器声明 `abort_status_aware = True`，取消运行中任务时 `on_abort` 透传 `terminal_status` 触发 `external_jobs.cancel_jobs()` 调用供应商 `cancel()`；`drama.canvas_lip_sync` 不可直接 `/tasks/{id}/retry`（409 拒绝），重跑统一走节点入口并重新预检预算与权限。
+- **前端约束**：`CanvasVideoLipSyncModal`（及样式）条件懒加载为独立 chunk（不污染 `index-*.js` / `CanvasPage-*.js`），全链路零硬编码色值（仅 CSS 变量与 AntD token）；弹窗打开时在 `CanvasPage` `onKeyDown` 与 `<CanvasGraph shortcutsBlocked>` 双层拦截快捷键。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| 向对口型接口或画布 `lip_sync` 槽位传入非 `lip_sync` 配置 | 400 拒绝，严禁静默回退默认或复用普通视频模型 |
+| 供应商不支持 `face_box` / 时间区间 / 所选 `sync_mode` | 适配器 `validate()` 与前端弹窗均显式拒绝，禁止静默丢弃用户参数 |
+| 云端 `kling`/`sync` 缺 `PUBLIC_BASE_URL`（本地磁盘）或创建时 `api_key` 为空 | 明确报错 400 拒绝；`self_hosted_lipsync`/`openai_compat` 允许空 Key 且支持 `clear_api_key=True` |
+| 原地模式冻结源视频结果已删除 | fail-closed 返回 `409` 且 `code="lip_sync_source_missing"` |
+| 单目标连入第 2 条普通源视频边或第 2 条 `audio` 边，或形成环路 | 前后端统一拒绝（`connectionCases.json` 共享用例锁死） |
+| 活跃对口型任务期间删除目标/源节点结果、关联 `DramaShotVideo`/`DramaShot`/`DramaEpisode` 或尝试 `/retry` | 409 拒绝 |
+
+### 5. 正常、基本与异常示例
+
+正常：将已生成的角色正面特写视频与新配音的中文台词音频节点连入对口型弹窗（或通过下游 `video -> video` 节点），框选人脸并提交异步任务，生成 `source="edited"` 新版本，原无声视频保留在历史中可随时回切；修改台词重配音后下游自动标 `is_stale` 并一键重跑。基本：自托管 MuseTalk/LatentSync 服务无需 `PUBLIC_BASE_URL`，通过受控 `.tmp/lip_sync_staging` 暂存目录流式 multipart 上传，任务结束及 `media_cleanup.sweep` 定时清理残留目录。异常：运行中点击取消触发 `on_abort` 通知远端取消；协作者启用 `allow_owner_ai` 时费用准确计入作者账号与作品预算并按秒结算。
+
+### 6. 必需测试
+
+- 后端：`test_lip_sync_adapters_contract.py`（4 适配器载荷/状态映射/能力硬拒/取消/直传流式契约）、`test_drama_canvas_lip_sync.py`（迁移 `0094 <-> 0095`、`sqlite_restore`、10 表有损降级拦截、AIConfig 空 Key 与按秒计价、原地与下游 DAG 端到端、冻结源防劣化与 `409 lip_sync_source_missing`、修改台词过期重跑与回切不误报、终端视频时间线去重、单书 v26 往返与 v25 拦截、`on_abort` 取消、409 禁重试、忙碌期分镜/视频删除拦截、协作者 `allow_owner_ai` 计费、Gemini schema 兼容与 `media_cleanup.sweep` 孤儿暂存回收）、`test_drama_registration.py`、`test_drama_canvas_models.py`、`test_drama_canvas_ops.py`、`test_drama_canvas_transfer.py`。
+- 前端：`lipSync.test.ts`（`video -> video` 连线与角色、`allowedTypesForPort`、`cloneLipSyncSettings`、工作流导出、`resolveLipSyncModelConfig` 隔离、`collectReadyVideoClips` 终端去重、`taskState` 三节点占用）、`model.test.ts`、`layout.test.ts`、`canvasModels.test.ts`、`CanvasModelBar.test.ts`、`UsageLedgerViews.test.ts`、`aiConfigs.test.ts`、`kb.test.ts`、`noHardcodedColors.test.ts`。
+
+### 7. 错误写法与正确方式
+
+错误：对口型任务回退读取 `node.settings.ai_config_id`（误把普通视频生成模型发给对口型）；处理器漏写 `abort_status_aware = True` 导致 `on_abort` 取消时收不到 `terminal_status` 跳过远端取消；`_migrate_v25_to_v26` 校验 `video -> video` 未排除 `ref_type == "shot"` 误杀旧版分镜引用边；`media/cleanup.py` 读取不存在的 `MediaStorageLocation.config` 导致 `sweep()` 抛 `AttributeError`。正确：对口型模型独立走 `lip_sync` 类型与 `lip_sync_config_id` 槽位；显式声明 `abort_status_aware = True` 并在 `task.input` 登记 `external_job_ids`；仅将 `ref_type is None` 的 `video -> video` 归为 v26 新边；本地暂存根目录统一取 `db.info.get("media_settings").media_dir`。

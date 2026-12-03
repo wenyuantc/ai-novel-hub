@@ -41,3 +41,11 @@
 - `test_video_adapters_contract.py` 检查四种请求结构、状态映射与边界；样例不替代有额度的真实厂商账号验收。
 - `test_external_jobs.py`、`test_ai_video_probe.py` 检查提交、费用幂等、取消、超时和私有结果。硬杀接管由 `test_task_engine_auto_resume.py` 验证。
 - `test_ai_external_jobs_migration.py` 检查升级、降级保护、旧数据与备份。原音频/视频文件仍依赖媒体存储备份。
+
+## 对口型模型（`model_type="lip_sync"`）
+
+- 迁移 `0095` 扩展 `ai_configs.model_type` 与 `ai_external_jobs.kind` 支持 `"lip_sync"`。服务商支持 `kling`（可灵对口型，需 AK/SK）、`sync`（Sync Labs，需 API Key）、`openai_compat`（兼容网关，允许无鉴权本地服务）与 `self_hosted_lipsync`（自托管 MuseTalk / LatentSync HTTP 服务，支持 multipart 流式直传与 `clear_api_key=True` 清空密钥）。
+- 驱动层位于 `app/ai/providers/lip_sync/`（`LipSyncProvider`、`LipSyncOptions`、`LipSyncFaceBox`、`LipSyncCapabilities`）；每个适配器在提交前执行 `validate(req)` 显式拒绝不支持的 `face_box`、时间区间或 `sync_mode`，禁止静默忽略。
+- `app/ai/lip_sync_job_inputs.py` 负责从素材 UUID 解析并生成外链或受控暂存目录（`<media_dir>/.tmp/lip_sync_staging/`）；台账 `AiExternalJob.request` 严禁持久化 API Key 或带签名的临时 URL。硬杀残留暂存目录由 `media/cleanup.py` 的 `sweep()` 读取 `db.info["media_settings"].media_dir` 调用 `sweep_orphan_lip_sync_staging` 自动回收。
+- 对口型计费与视频一致：复用 `ai_usage_prices.video_price_nano`（接口字段 `per_video_second`）与 `ai_usage_calls.video_seconds` 按实际输出秒数结算，并在发起前走账号/作品预算预检与协作者 `allow_owner_ai` 围栏。
+- 验证：`test_lip_sync_adapters_contract.py` 覆盖 4 类适配器协议、能力拒绝与取消语义；`test_drama_canvas_lip_sync.py` 覆盖完整画布异步闭环、中断续等/取消与计费。

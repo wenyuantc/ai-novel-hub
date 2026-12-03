@@ -459,11 +459,11 @@ Linux DO、GitHub 登录、验证器动态码、一次性恢复码和带审计�
 
 ### 40. 独立对口型（Lip-sync）节点与后配音口型同步（P2）
 
-当前状态：未开始。当前画布依赖部分视频模型的原生音画同出或音频参考参数；对于已生成好的无声视频、更换台词的旧视频或不支持音频驱动的视频模型，无法事后独立对口型。
+当前状态：已完成。新增独立 `AIConfig.model_type = "lip_sync"` 模型类型与画布顶部第 5 槽位，支持对已有无声视频或下游 DAG 视频节点执行异步后配音口型同步、历史版本回退与上游台词重配音过期追踪。
 
-- [ ] 在后端抽象 `LipSyncProvider` 与 `LipSyncOptions` 驱动层，支持对接主流对口型外部 API（如可灵对口型、Sync、OpenAI/自定义兼容网关及自托管 MuseTalk/LatentSync HTTP 服务），复用现有 `AiExternalJob` 外部异步任务台账、中断续等、预算预检与协作计费围栏。
-- [ ] 在画布中为 `video` 节点提供「对口型」处理模式或独立操作入口：接收上游 `video`（源视频）+ `audio`（目标台词音频），支持指定人脸检测框/角色区域与时间起止区间，异步生成口型对齐后的新视频结果并纳入节点历史版本（不覆盖原视频）。
-- [ ] 将上游 `audio` 结果摘要纳入 `canvas_fingerprint.py` 输入指纹：当修改台词重新配音后，下游对口型视频节点自动标记 `is_stale` 并支持一键重跑。
+- [x] 在后端抽象 `LipSyncProvider` 与 `LipSyncOptions` 驱动层（`backend/app/ai/providers/lip_sync/`），支持可灵对口型（`kling`）、Sync Labs（`sync`）、OpenAI 兼容网关（`openai_compat`）及自托管 MuseTalk / LatentSync HTTP 服务（`self_hosted_lipsync`，支持受控暂存目录流式 multipart 直传与 `media_cleanup.sweep` 自动回收），复用现有 `AiExternalJob` 外部异步任务台账、中断续等、显式能力拒收（零静默丢参）、预算预检、按秒计费与协作计费围栏，并新增 Alembic 迁移 `0095`、10 表有损降级保护与 `sqlite_restore` 约束校验。
+- [x] 在画布中复用 `video` 节点提供「原地对口型（生成 `source="edited"` 新版本并冻结原始无声视频防链式劣化，保留原视频随时回退）」与「下游 DAG 对口型（允许普通 `video -> video (default)` 源视频连线与 `video_mode="lip_sync"`）」双模式入口，并支持单人脸归一化框选（`face_box`）、时间起止区间（`start_ms`/`end_ms`）、音视频时长对齐策略（`cut_off`/`loop`/`bounce`/`silence`）、运行中远端取消（`abort_status_aware=True`）、时间线终端节点自动去重与单书备份 v26 无损往返。
+- [x] 将上游 `audio` 与源视频结果摘要及对口型参数纳入 `canvas_fingerprint.py` 专属输入指纹：修改台词重配音或调整对口型参数后自动标记 `is_stale` 并支持一键重跑，原地回切原无声版本不误报过期。验证边界：自动化回归已通过（后端 `ruff check .` 零问题，对口型契约/端到端/画布/AI 配置/用量/迁移/备份/文档一致性及媒体清理关联回归全绿；前端 `eslint .` 零告警、`tsc -b && vite build`、`CanvasVideoLipSyncModal` 独立 15KB 懒加载分包与 `@xyflow/react` 隔离、`noHardcodedColors` 零豁免及全量 Vitest `336 文件 / 2,520 passed` 全绿），PostgreSQL 隔离迁移复核（未配置 `AINOVEL_POSTGRES_TEST_URL`）与真实云端对口型厂商账号视觉口型对齐效果待对应环境现场走查。
 
 验收示例：将一段已生成的角色正面特写视频与新合成的中文台词音频节点连入对口型任务，异步完成后新版本视频口型与台词节奏对齐，原无声版本仍保留在历史记录中可随时回切。
 
