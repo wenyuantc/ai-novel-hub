@@ -258,6 +258,31 @@ async def store(db: AsyncSession, *, owner_id: int, scope: str, kind: str, mime:
                               plugin_id=plugin_id, origin=origin, object_id=object_id, write_guard=write_guard)
 
 
+async def store_staged(
+    db: AsyncSession, *, owner_id: int, scope: str, kind: str, mime: str, source: AsyncIterator[bytes],
+    max_bytes: int, project_id: int | None = None, plugin_id: str | None = None,
+    origin: str = "upload", object_id: str | None = None, duration_ms: int | None = None,
+    write_guard: Callable[[AsyncSession], Awaitable[None]] | None = None,
+) -> tuple[MediaObject, int]:
+    """在独立短事务预留并无锁写入存储（原件及缩略图保持 pending），交由业务写锁事务调用 promote_staged 原子转 ready。"""
+    with ExitStack() as stack:
+        content = await _prepare(stack, source, mime=mime, kind=kind, max_bytes=max_bytes)
+        if content.duration_ms is None and duration_ms is not None and duration_ms > 0:
+            content.duration_ms = duration_ms
+        parts = [content]
+        if kind == "image":
+            thumb = await asyncio.to_thread(_read_image, content, thumbnail=True)
+            stack.callback(thumb.file.close)
+            parts.append(thumb)
+        if db.in_transaction():
+            await db.rollback()
+        row = await _publish(
+            db, parts, owner_id=owner_id, project_id=project_id, scope=scope,
+            plugin_id=plugin_id, origin=origin, object_id=object_id, write_guard=write_guard, staged=True,
+        )
+        return row, len(parts)
+
+
 async def store_derived(db: AsyncSession, parent: MediaObject, variant: str, mime: str, data: bytes) -> MediaObject:
     if (parent.kind, variant) not in {("video", "poster"), ("image", "thumb")}:
         raise BadRequestError("媒体派生类型无效")

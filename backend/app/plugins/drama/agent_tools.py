@@ -70,6 +70,7 @@ from app.plugins.drama.services import (
     canvas_export,
     canvas_media,
     canvas_refs,
+    canvas_stage3d,
     canvas_storyboard,
     canvas_timeline,
     canvas_writeback,
@@ -146,6 +147,27 @@ _BUILTIN_WORKFLOWS: dict[str, dict[str, Any]] = {
             {"from_key": "motion", "to_key": "video", "role": "default"},
         ],
     },
+    "stage3d_director_shot": {
+        "title": "3D 空间导演构图流",
+        "color": "purple",
+        "nodes": [
+            {
+                "key": "stage",
+                "type": "stage3d",
+                "text": "",
+                "settings": {"stage3d": canvas_stage3d.default_stage3d_settings("duel_confrontation")},
+            },
+            {"key": "prompt", "type": "text", "text": "古装武侠雨夜高台对峙，电影级写实光影与服饰细节"},
+            {"key": "frame", "type": "image", "text": "", "settings": {"aspect_ratio": "16:9"}},
+            {"key": "shot", "type": "video", "text": "缓推镜头，衣袂与剑光微动", "settings": {"aspect_ratio": "16:9"}},
+        ],
+        "edges": [
+            {"from_key": "stage", "to_key": "frame", "role": "reference"},
+            {"from_key": "prompt", "to_key": "frame", "role": "default"},
+            {"from_key": "frame", "to_key": "shot", "role": "first_frame"},
+            {"from_key": "prompt", "to_key": "shot", "role": "default"},
+        ],
+    },
 }
 
 
@@ -168,6 +190,8 @@ async def _require_project_canvas(
 def _default_node_size(node_type: str) -> tuple[float, float]:
     if node_type == "note":
         return 260.0, 200.0
+    if node_type == "stage3d":
+        return 320.0, 260.0
     if node_type == "script":
         return 340.0, 320.0
     if node_type == "audio":
@@ -358,10 +382,15 @@ def _node_script_shot_count(n: Any) -> int | None:
 
 
 def _format_canvas_node(n: Any, *, text_limit: int, compact: bool, omit_settings: bool = False) -> dict[str, Any]:
-    # 便签严格走字段白名单，绝不向模型暴露正文与标题
+    # 便签严格走字段白名单，绝不向模型暴露正文与标题；stage3d 仅输出紧凑摘要防止撑爆 7200 预算
     is_note = n.type == "note"
-    text_val = "" if is_note else (n.text[:text_limit] if text_limit > 0 else "")
-    settings_val = {"color": n.settings.get("color", "amber")} if is_note else n.settings
+    is_stage3d = n.type == "stage3d"
+    text_val = "" if (is_note or is_stage3d) else (n.text[:text_limit] if text_limit > 0 else "")
+    settings_val = (
+        {"color": n.settings.get("color", "amber")}
+        if is_note
+        else (canvas_stage3d.summarize_stage3d_for_agent(n.settings, n.current_result) if is_stage3d else n.settings)
+    )
     duration_ms = _node_duration_ms(n)
     script_shot_count = _node_script_shot_count(n)
     item: dict[str, Any] = {
@@ -752,6 +781,37 @@ class AgentNodeSettings(EmptyArgs):
     generate_audio: bool | None = Field(default=None, description="视频节点是否开启原生音轨")
     title: str | None = Field(default=None, max_length=100, description="仅便签节点：标题")
     color: NoteColor | None = Field(default=None, description="仅便签节点：6 种语义底色，默认 amber")
+    inject_spatial_prompt: bool | None = Field(
+        default=None, description="图片/3D 导演台节点：是否向提示词注入 3D 空间构图说明"
+    )
+    stage3d_preset: canvas_stage3d.Stage3DPresetKey | None = Field(
+        default=None,
+        description=(
+            "仅 3D 导演台节点（stage3d）：预设舞台模板 "
+            "empty | duel_confrontation | dialogue_two_shot | over_shoulder"
+        ),
+    )
+
+
+def _expand_agent_node_settings(
+    node_type: str, settings: AgentNodeSettings, *, existing: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    raw = settings.model_dump(exclude_none=True)
+    if node_type == "stage3d":
+        forbidden = set(raw) - {"stage3d_preset", "inject_spatial_prompt"}
+        if forbidden:
+            raise ValueError("3D 导演台节点仅支持通过 stage3d_preset 或 inject_spatial_prompt 配置")
+        if "stage3d_preset" in raw or not isinstance((existing or {}).get("stage3d"), dict):
+            stage3d_cfg = canvas_stage3d.default_stage3d_settings(raw.get("stage3d_preset", "duel_confrontation"))
+        else:
+            stage3d_cfg = dict(existing["stage3d"])
+        if "inject_spatial_prompt" in raw:
+            stage3d_cfg["inject_spatial_prompt"] = bool(raw["inject_spatial_prompt"])
+        return validate_node_settings("stage3d", {"stage3d": stage3d_cfg})
+    if "stage3d_preset" in raw:
+        raise ValueError("仅 3D 导演台节点支持设置 stage3d_preset")
+    merged = {**(existing or {}), **raw} if existing is not None else raw
+    return validate_node_settings(node_type, merged)
 
 
 class AgentBuildGroupItem(EmptyArgs):
@@ -762,14 +822,19 @@ class AgentBuildGroupItem(EmptyArgs):
 
 class AgentBuildNodeItem(EmptyArgs):
     key: str = Field(min_length=1, max_length=40, description="本批次节点临时键，供 edges 引用")
-    type: NodeType = Field(description="节点类型：text | script | image | audio | video | note（便签不能运行或连线）")
+    type: NodeType = Field(
+        description="节点类型：text | script | image | audio | video | note | stage3d（便签禁连线，stage3d 为出图源）"
+    )
     text: str = Field(default="", max_length=CANVAS_TEXT_MAX, description="提示词/台词/剧情文本或便签备注")
     group_key: str | None = Field(default=None, max_length=40, description="归属分组的 key")
     ref_type: RefType | None = Field(default=None, description="可选：引用剧内资产类型 look|scene|prop|shot")
     ref_id: int | None = Field(default=None, gt=0, description="可选：引用剧内资产 ID")
     settings: AgentNodeSettings = Field(
         default_factory=AgentNodeSettings,
-        description="节点参数（如 aspect_ratio/shot_count/voice；便签仅 title/color）",
+        description=(
+            "节点参数（如 aspect_ratio/shot_count/voice；"
+            "便签仅 title/color；stage3d 仅 stage3d_preset/inject_spatial_prompt）"
+        ),
     )
 
     @model_validator(mode="after")
@@ -778,7 +843,7 @@ class AgentBuildNodeItem(EmptyArgs):
             raise ValueError("生成节点文本不能超过 8000 字")
         if (self.ref_type is None) != (self.ref_id is None):
             raise ValueError("ref_type 与 ref_id 必须同时提供或同时省略")
-        validate_node_settings(self.type, self.settings.model_dump(exclude_none=True))
+        _expand_agent_node_settings(self.type, self.settings)
         return self
 
 
@@ -789,8 +854,8 @@ class AgentBuildEdgeItem(EmptyArgs):
         default="default",
         description=(
             "连线角色：default（text/script 连下游节点必用）| "
-            "reference（仅 image 或造型/场景/道具引用 → script/image/video）| "
-            "first_frame / last_frame（仅 image → video）| audio（仅 audio → video）"
+            "reference（image 或造型/场景/道具引用 → script/image/video，或 stage3d → image/video）| "
+            "first_frame / last_frame（image/stage3d → video）| audio（仅 audio → video）"
         ),
     )
 
@@ -839,30 +904,73 @@ class CanvasBuildGraphArgs(EmptyArgs):
         return self
 
 
-async def _build_graph_ops(
-    ctx: ToolCtx, args: CanvasBuildGraphArgs, *, deterministic_ids: bool
+@dataclass(frozen=True)
+class _ResolvedBuildNode:
+    key: str
+    type: str
+    text: str
+    group_key: str | None
+    ref_type: str | None
+    ref_id: int | None
+    settings: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _ResolvedBuildGraph:
+    canvas_id: int
+    groups: list[AgentBuildGroupItem]
+    nodes: list[_ResolvedBuildNode]
+    edges: list[AgentBuildEdgeItem]
+    anchor_x: float | None = None
+    anchor_y: float | None = None
+
+
+def _args_to_resolved_graph(args: CanvasBuildGraphArgs) -> _ResolvedBuildGraph:
+    return _ResolvedBuildGraph(
+        canvas_id=args.canvas_id,
+        groups=args.groups,
+        nodes=[
+            _ResolvedBuildNode(
+                key=n.key,
+                type=n.type,
+                text="" if n.ref_type is not None else n.text,
+                group_key=n.group_key,
+                ref_type=n.ref_type,
+                ref_id=n.ref_id,
+                settings={} if n.ref_type is not None else _expand_agent_node_settings(n.type, n.settings),
+            )
+            for n in args.nodes
+        ],
+        edges=args.edges,
+        anchor_x=args.anchor_x,
+        anchor_y=args.anchor_y,
+    )
+
+
+async def _build_graph_ops_from_resolved(
+    ctx: ToolCtx, graph: _ResolvedBuildGraph, *, deterministic_ids: bool
 ) -> tuple[DramaCanvas, list[dict[str, Any]], dict[str, str], dict[str, str]]:
-    _, canvas = await _require_project_canvas(ctx, args.canvas_id)
+    _, canvas = await _require_project_canvas(ctx, graph.canvas_id)
     limits = await get_drama_settings(ctx.db)
     node_count = await ctx.db.scalar(
         select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
     )
-    if (node_count or 0) + len(args.nodes) > limits.max_nodes_per_canvas:
+    if (node_count or 0) + len(graph.nodes) > limits.max_nodes_per_canvas:
         raise BadRequestError(
             f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"},
         )
     group_count = await ctx.db.scalar(
         select(func.count()).select_from(DramaCanvasGroup).where(DramaCanvasGroup.canvas_id == canvas.id)
     )
-    if args.groups and (group_count or 0) + len(args.groups) > limits.max_groups_per_canvas:
+    if graph.groups and (group_count or 0) + len(graph.groups) > limits.max_groups_per_canvas:
         raise BadRequestError(
             f"单块画布最多包含 {limits.max_groups_per_canvas} 个分组", extra={"code": "canvas_group_limit"},
         )
-    for node in args.nodes:
-        canvas_svc.validate_duration_settings(node.settings.model_dump(exclude_none=True), limits)
+    for node in graph.nodes:
+        canvas_svc.validate_duration_settings(node.settings, limits)
     seen_group_keys: set[str] = set()
     group_id_by_key: dict[str, str] = {}
-    for idx, g in enumerate(args.groups):
+    for idx, g in enumerate(graph.groups):
         if g.key in seen_group_keys:
             raise BadRequestError(f"分组 key 重复：{g.key}")
         seen_group_keys.add(g.key)
@@ -871,26 +979,26 @@ async def _build_graph_ops(
     seen_node_keys: set[str] = set()
     node_id_by_key: dict[str, str] = {}
     node_dicts: list[dict[str, Any]] = []
-    for idx, n in enumerate(args.nodes):
+    for idx, n in enumerate(graph.nodes):
         if n.key in seen_node_keys:
             raise BadRequestError(f"节点 key 重复：{n.key}")
         if n.group_key is not None and n.group_key not in group_id_by_key:
             raise BadRequestError(f"节点 {n.key} 引用了不存在的分组 key：{n.group_key}")
         seen_node_keys.add(n.key)
         node_id_by_key[n.key] = f"00000000-0000-4000-b000-{idx + 1:012d}" if deterministic_ids else str(uuid4())
-        node_dicts.append(n.model_dump())
+        node_dicts.append({"key": n.key, "type": n.type, "group_key": n.group_key})
 
-    ax, ay = await _next_anchor(ctx, canvas.id, args.anchor_x, args.anchor_y)
+    ax, ay = await _next_anchor(ctx, canvas.id, graph.anchor_x, graph.anchor_y)
     positions, group_boxes = _compute_layout(
         node_dicts,
-        [e.model_dump() for e in args.edges],
-        [g.model_dump() for g in args.groups],
+        [e.model_dump() for e in graph.edges],
+        [g.model_dump() for g in graph.groups],
         anchor_x=ax,
         anchor_y=ay,
     )
 
     ops: list[dict[str, Any]] = []
-    for g in args.groups:
+    for g in graph.groups:
         box = group_boxes[g.key]
         ops.append(
             {
@@ -904,7 +1012,7 @@ async def _build_graph_ops(
                 "height": box["height"],
             }
         )
-    for n in args.nodes:
+    for n in graph.nodes:
         nx, ny = positions[n.key]
         ops.append(
             {
@@ -917,20 +1025,19 @@ async def _build_graph_ops(
                 "ref_type": n.ref_type,
                 "ref_id": n.ref_id,
                 "text": "" if n.ref_type is not None else n.text,
-                "settings": {} if n.ref_type is not None else n.settings.model_dump(exclude_none=True),
+                "settings": {} if n.ref_type is not None else n.settings,
             }
         )
-    for e in args.edges:
+    for e in graph.edges:
         src_id = node_id_by_key.get(e.from_key, e.from_key)
         dst_id = node_id_by_key.get(e.to_key, e.to_key)
         ops.append({"op": "add_edge", "source_id": src_id, "target_id": dst_id, "role": e.role})
     return canvas, ops, node_id_by_key, group_id_by_key
 
 
-async def _preview_build_graph(ctx: ToolCtx, args: CanvasBuildGraphArgs) -> dict[str, Any]:
-    canvas, ops, _, _ = await _build_graph_ops(ctx, args, deterministic_ids=True)
+async def _preview_resolved_graph(ctx: ToolCtx, graph: _ResolvedBuildGraph) -> dict[str, Any]:
+    canvas, ops, _, _ = await _build_graph_ops_from_resolved(ctx, graph, deterministic_ids=True)
     orig_revision = canvas.revision
-    # 在预览保存点中真跑一次 apply_ops 校验全部 DAG/引用/上限约束，外层 preview 自动回滚！
     await canvas_svc.apply_ops(ctx.db, ctx.user_id, canvas.id, CanvasOpsRequest(revision=orig_revision, ops=ops))
     diff = [
         {
@@ -939,7 +1046,7 @@ async def _preview_build_graph(ctx: ToolCtx, args: CanvasBuildGraphArgs) -> dict
             "before": None,
             "after": g.color,
         }
-        for g in args.groups
+        for g in graph.groups
     ] + [
         {
             "field": f"canvas.{canvas.id}.add_node.{n.key}",
@@ -947,11 +1054,12 @@ async def _preview_build_graph(ctx: ToolCtx, args: CanvasBuildGraphArgs) -> dict
             "before": None,
             "after": (
                 "便签正文" if n.type == "note"
+                else "3D 导演台舞台" if n.type == "stage3d"
                 else f"引用 {n.ref_type}#{n.ref_id}" if n.ref_type
                 else n.text[:80] or "空节点"
             ),
         }
-        for n in args.nodes
+        for n in graph.nodes
     ] + [
         {
             "field": f"canvas.{canvas.id}.add_edge.{e.from_key}->{e.to_key}",
@@ -959,19 +1067,21 @@ async def _preview_build_graph(ctx: ToolCtx, args: CanvasBuildGraphArgs) -> dict
             "before": None,
             "after": f"{e.from_key} → {e.to_key}",
         }
-        for e in args.edges
+        for e in graph.edges
     ]
     return {
         "title": "在短剧画布中批量编排节点与连线",
-        "target": f"画布「{canvas.name}」(+{len(args.nodes)} 节点 / +{len(args.edges)} 连线)",
+        "target": f"画布「{canvas.name}」(+{len(graph.nodes)} 节点 / +{len(graph.edges)} 连线)",
         "diff": diff,
         "warnings": [],
         "guards": [{"table": "drama_canvases", "pk": {"id": canvas.id}, "revision": orig_revision}],
     }
 
 
-async def _op_build_graph(ctx: ToolCtx, args: CanvasBuildGraphArgs) -> dict[str, Any]:
-    canvas, ops, node_id_by_key, group_id_by_key = await _build_graph_ops(ctx, args, deterministic_ids=False)
+async def _op_resolved_graph(ctx: ToolCtx, graph: _ResolvedBuildGraph) -> dict[str, Any]:
+    canvas, ops, node_id_by_key, group_id_by_key = await _build_graph_ops_from_resolved(
+        ctx, graph, deterministic_ids=False
+    )
     detail = await canvas_svc.apply_ops(
         ctx.db, ctx.user_id, canvas.id, CanvasOpsRequest(revision=canvas.revision, ops=ops)
     )
@@ -981,8 +1091,16 @@ async def _op_build_graph(ctx: ToolCtx, args: CanvasBuildGraphArgs) -> dict[str,
         "revision": detail.revision,
         "created_nodes": node_id_by_key,
         "created_groups": group_id_by_key,
-        "edge_count": len(args.edges),
+        "edge_count": len(graph.edges),
     }
+
+
+async def _preview_build_graph(ctx: ToolCtx, args: CanvasBuildGraphArgs) -> dict[str, Any]:
+    return await _preview_resolved_graph(ctx, _args_to_resolved_graph(args))
+
+
+async def _op_build_graph(ctx: ToolCtx, args: CanvasBuildGraphArgs) -> dict[str, Any]:
+    return await _op_resolved_graph(ctx, _args_to_resolved_graph(args))
 
 
 # ---------------- 4. drama_canvas_update_nodes (small) ----------------
@@ -1049,14 +1167,24 @@ async def _build_update_ops(ctx: ToolCtx, args: CanvasUpdateNodesArgs):
                 }
             )
         if "settings" in fields and u.settings is not None:
-            merged = {**(node.settings or {}), **u.settings.model_dump(exclude_none=True)}
-            op["settings"] = validate_node_settings(node.type, merged)
+            try:
+                op["settings"] = _expand_agent_node_settings(node.type, u.settings, existing=node.settings or {})
+            except ValueError as exc:
+                raise BadRequestError(str(exc)) from exc
             diff.append(
                 {
                     "field": f"node.{u.node_id}.settings",
                     "label": f"节点 {u.node_id[:8]} 参数",
-                    "before": {"color": node.settings.get("color", "amber")} if node.type == "note" else node.settings,
-                    "after": {"color": op["settings"]["color"]} if node.type == "note" else op["settings"],
+                    "before": (
+                        {"color": node.settings.get("color", "amber")} if node.type == "note"
+                        else canvas_stage3d.summarize_stage3d_for_agent(node.settings, None) if node.type == "stage3d"
+                        else node.settings
+                    ),
+                    "after": (
+                        {"color": op["settings"]["color"]} if node.type == "note"
+                        else canvas_stage3d.summarize_stage3d_for_agent(op["settings"], None) if node.type == "stage3d"
+                        else op["settings"]
+                    ),
                 }
             )
         if "group_id" in fields:
@@ -1131,7 +1259,11 @@ class CanvasApplyWorkflowArgs(EmptyArgs):
         "script_to_grid_pipeline",
         "dialogue_av_shot",
         "first_last_frame_video",
-    ] | None = Field(default=None, description="内置工作流模板 ID（与 workflow_id 二选一）")
+        "stage3d_director_shot",
+    ] | None = Field(
+        default=None,
+        description="内置工作流模板 ID（含 3D 空间导演构图流 stage3d_director_shot，与 workflow_id 二选一）",
+    )
     workflow_id: int | None = Field(default=None, gt=0, description="个人已保存工作流模板 ID（与 preset_id 二选一）")
     group_title: str | None = Field(default=None, min_length=1, max_length=80)
     prompt_overrides: list[AgentPromptOverrideItem] = Field(
@@ -1145,19 +1277,25 @@ class CanvasApplyWorkflowArgs(EmptyArgs):
         return self
 
 
-async def _resolve_workflow_as_build(ctx: ToolCtx, args: CanvasApplyWorkflowArgs) -> tuple[str, CanvasBuildGraphArgs]:
+async def _resolve_workflow_as_graph(ctx: ToolCtx, args: CanvasApplyWorkflowArgs) -> tuple[str, _ResolvedBuildGraph]:
+    """将内置模板或个人数据库工作流解析为内部构建图。
+
+    个人已保存模板中的完整 stage3d 场景直接经内部严格模型校验，不强过 LLM AgentNodeSettings。
+    """
     override_map = {item.node_key: item.text for item in args.prompt_overrides}
     if args.preset_id is not None:
         tpl = _BUILTIN_WORKFLOWS[args.preset_id]
         gkey = "wf_group"
         title = args.group_title or tpl["title"]
         nodes = [
-            AgentBuildNodeItem(
+            _ResolvedBuildNode(
                 key=n["key"],
                 type=n["type"],
                 text=override_map.get(n["key"], n.get("text", "")),
                 group_key=gkey,
-                settings=AgentNodeSettings.model_validate(n.get("settings") or {}),
+                ref_type=None,
+                ref_id=None,
+                settings=validate_node_settings(n["type"], n.get("settings") or {}),
             )
             for n in tpl["nodes"]
         ]
@@ -1165,7 +1303,7 @@ async def _resolve_workflow_as_build(ctx: ToolCtx, args: CanvasApplyWorkflowArgs
             AgentBuildEdgeItem(from_key=e["from_key"], to_key=e["to_key"], role=e.get("role", "default"))
             for e in tpl["edges"]
         ]
-        return title, CanvasBuildGraphArgs(
+        return title, _ResolvedBuildGraph(
             canvas_id=args.canvas_id,
             groups=[AgentBuildGroupItem(key=gkey, title=title, color=tpl.get("color", "blue"))],
             nodes=nodes,
@@ -1193,33 +1331,46 @@ async def _resolve_workflow_as_build(ctx: ToolCtx, args: CanvasApplyWorkflowArgs
         )
         for g in (graph.get("groups") or [])
     ]
-    nodes = [
-        AgentBuildNodeItem(
-            key=n["key"],
-            type=n["type"],
-            text=override_map.get(n["key"], n.get("text", "")),
-            group_key=n.get("group_key"),
-            settings=AgentNodeSettings.model_validate(n.get("settings") or {}),
+    nodes: list[_ResolvedBuildNode] = []
+    for n in (graph.get("nodes") or []):
+        ntype = n["type"]
+        raw_settings = n.get("settings") or {}
+        cleaned = (
+            raw_settings
+            if ntype in ("note", "stage3d")
+            else {k: v for k, v in raw_settings.items() if k != "ai_config_id"}
         )
-        for n in (graph.get("nodes") or [])
-    ]
+        validated = validate_node_settings(ntype, cleaned)
+        if ntype == "stage3d" and isinstance(validated.get("stage3d"), dict):
+            validated = {"stage3d": canvas_stage3d.strip_stage3d_series_bindings(validated["stage3d"])}
+        nodes.append(
+            _ResolvedBuildNode(
+                key=n["key"],
+                type=ntype,
+                text=override_map.get(n["key"], n.get("text", "")),
+                group_key=n.get("group_key"),
+                ref_type=None,
+                ref_id=None,
+                settings=validated,
+            )
+        )
     edges = [
         AgentBuildEdgeItem(from_key=e["source_key"], to_key=e["target_key"], role=e.get("role", "default"))
         for e in (graph.get("edges") or [])
     ]
-    return wf.name, CanvasBuildGraphArgs(canvas_id=args.canvas_id, groups=groups, nodes=nodes, edges=edges)
+    return wf.name, _ResolvedBuildGraph(canvas_id=args.canvas_id, groups=groups, nodes=nodes, edges=edges)
 
 
 async def _preview_apply_workflow(ctx: ToolCtx, args: CanvasApplyWorkflowArgs) -> dict[str, Any]:
-    title, build_args = await _resolve_workflow_as_build(ctx, args)
-    preview = await _preview_build_graph(ctx, build_args)
+    title, graph = await _resolve_workflow_as_graph(ctx, args)
+    preview = await _preview_resolved_graph(ctx, graph)
     preview["title"] = f"套用画布工作流模板：{title}"
     return preview
 
 
 async def _op_apply_workflow(ctx: ToolCtx, args: CanvasApplyWorkflowArgs) -> dict[str, Any]:
-    title, build_args = await _resolve_workflow_as_build(ctx, args)
-    res = await _op_build_graph(ctx, build_args)
+    title, graph = await _resolve_workflow_as_graph(ctx, args)
+    res = await _op_resolved_graph(ctx, graph)
     res["workflow_title"] = title
     return res
 
@@ -1344,6 +1495,11 @@ async def _resolve_run_order(
     _, canvas = await _require_project_canvas(ctx, args.canvas_id)
     all_nodes = list(await ctx.db.scalars(select(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)))
     by_id = {n.id: n for n in all_nodes}
+    cur_result_ids = [n.current_result_id for n in all_nodes if n.current_result_id is not None]
+    cur_results_by_id: dict[int, DramaCanvasResult] = {}
+    if cur_result_ids:
+        for row in await ctx.db.scalars(select(DramaCanvasResult).where(DramaCanvasResult.id.in_(cur_result_ids))):
+            cur_results_by_id[row.id] = row
     target_set: set[str] = set()
     if args.group_id is not None:
         grp = await ctx.db.scalar(
@@ -1354,7 +1510,13 @@ async def _resolve_run_order(
         if grp is None:
             raise NotFoundError("指定分组不存在")
         for n in all_nodes:
-            if n.group_id == args.group_id and n.ref_type is None and n.type != "note":
+            cur_res = cur_results_by_id.get(n.current_result_id) if n.current_result_id is not None else None
+            if (
+                n.group_id == args.group_id
+                and n.ref_type is None
+                and n.type not in ("note", "stage3d")
+                and not canvas_stage3d.is_stage3d_rendered_snapshot(n, cur_res)
+            ):
                 target_set.add(n.id)
     for nid in args.node_ids:
         node = by_id.get(nid)
@@ -1362,8 +1524,13 @@ async def _resolve_run_order(
             raise NotFoundError(f"节点不存在：{nid}")
         if node.type == "note":
             raise BadRequestError(f"节点 {nid[:8]} 为便签节点，不能直接生成")
+        if node.type == "stage3d":
+            raise BadRequestError(f"节点 {nid[:8]} 为 3D 导演台节点，请在 3D 编辑器离屏出图，不支持直接 AI 生成")
         if node.ref_type is not None:
             raise BadRequestError(f"节点 {nid[:8]} 为只读引用节点，不能直接生成")
+        cur_res = cur_results_by_id.get(node.current_result_id) if node.current_result_id is not None else None
+        if canvas_stage3d.is_stage3d_rendered_snapshot(node, cur_res):
+            raise BadRequestError(f"节点 {nid[:8]} 为 3D 机位构图参考快照，不能直接生成，请运行其下游节点")
         target_set.add(nid)
     if not target_set:
         raise BadRequestError("目标范围内没有可生成的画布节点")
@@ -2607,9 +2774,11 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="drama_canvas_build_graph",
         description=(
-            "在短剧画布中批量新建分组、节点（text/script/image/audio/video/note 或资产引用）和角色连线，"
-            "自动按拓扑排布防重叠坐标；text/script 连下游用 role='default'，reference 仅用于 image/资产引用，"
-            "first_frame/last_frame 仅用于 image→video，audio 仅用于 audio→video，note 不可连线（需用户确认）。"
+            "在短剧画布中批量新建分组、节点（text/script/image/audio/video/note/stage3d 或资产引用）和角色连线，"
+            "自动按拓扑排布防重叠坐标；text/script 连下游用 role='default'，"
+            "reference 用于 image/资产引用→script/image/video 或 stage3d→image/video，"
+            "first_frame/last_frame 用于 image/stage3d→video，audio 仅用于 audio→video，"
+            "note 不可连线，stage3d 仅作为上游构图参考源不可连入（需用户确认）。"
         ),
         schema=CanvasBuildGraphArgs,
         kind="small",
@@ -2619,7 +2788,10 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="drama_canvas_update_nodes",
-        description="批量更新短剧画布已有节点的提示词文本、便签正文/标题/底色、参数设置、归属分组或连线角色（首帧/尾帧/参考/音轨）（需用户确认）。",
+        description=(
+            "批量更新短剧画布已有节点的提示词文本、便签正文/标题/底色、"
+            "参数设置（含 stage3d 预设与空间构图提示词开关）、归属分组或连线角色（首帧/尾帧/参考/音轨）（需用户确认）。"
+        ),
         schema=CanvasUpdateNodesArgs,
         kind="small",
         operation=_op_update_nodes,
@@ -2628,7 +2800,10 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="drama_canvas_apply_workflow",
-        description="向短剧画布一键套用内置或用户保存的工作流模板，支持按节点 key 覆写提示词（需用户确认）。",
+        description=(
+            "向短剧画布一键套用内置（含 3D 空间导演构图流 stage3d_director_shot）或用户保存的工作流模板，"
+            "支持按节点 key 覆写提示词（需用户确认）。"
+        ),
         schema=CanvasApplyWorkflowArgs,
         kind="small",
         operation=_op_apply_workflow,
@@ -2646,7 +2821,10 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     ),
     Tool(
         name="drama_canvas_run_nodes",
-        description="提议按上下游拓扑顺序依次启动指定节点或整组节点的后台生成任务；整组跳过便签，显式指定便签会拒绝（需用户确认）。",
+        description=(
+            "提议按上下游拓扑顺序依次启动指定节点或整组节点的后台生成任务；"
+            "整组自动跳过便签、stage3d 节点及 3D 派生参考快照，显式指定它们会拒绝（需用户确认）。"
+        ),
         schema=CanvasRunNodesArgs,
         kind="task",
         operation=_op_run_nodes,

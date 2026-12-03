@@ -723,9 +723,24 @@ def _migrate_v23_to_v24(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _migrate_v24_to_v25(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        nodes = tables.get("drama_canvas_nodes")
+        if isinstance(nodes, list) and any(isinstance(row, dict) and row.get("type") == "stage3d" for row in nodes):
+            raise BadRequestError("旧版备份不支持短剧画布 3D 导演台节点，请使用原始版本文件")
+        results = tables.get("drama_canvas_results")
+        if isinstance(results, list) and any(
+            isinstance(row, dict) and row.get("source") == "rendered" for row in results
+        ):
+            raise BadRequestError("旧版备份不支持短剧画布 3D 离屏渲染结果，请使用原始版本文件")
+    return data
+
+
 def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
     """按版本逐级升级到当前版本。"""
     # 必须先检查原始文件，不能让较早的迁移把未来资料静默丢弃。
+    if version < 25:
+        _migrate_v24_to_v25(data)
     if version < 24:
         _migrate_v23_to_v24(data)
     if version < 23:
@@ -768,6 +783,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         21: _migrate_v21_to_v22,
         22: _migrate_v22_to_v23,
         23: _migrate_v23_to_v24,
+        24: _migrate_v24_to_v25,
     }
     while version < VERSION:
         data = steps[version](data)

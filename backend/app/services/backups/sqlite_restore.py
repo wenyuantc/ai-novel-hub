@@ -2,12 +2,50 @@
 
 import argparse
 import os
+import re
 import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 from app.services.task_engine.sqlite_lease_pair import SQLiteLeasePairError, initialize_cold_copy
+
+
+def _extract_named_check(ddl: str | None, constraint_name: str) -> str | None:
+    """从 SQLite 建表 DDL 提取命名 CHECK 约束的完整括号表达式，避免注释或默认值误匹配。"""
+    if not ddl:
+        return None
+    cleaned = re.sub(r"--[^\n]*", " ", ddl)
+    cleaned = re.sub(r"/\*.*?\*/", " ", cleaned, flags=re.S)
+    pattern = re.compile(
+        rf'CONSTRAINT\s+["\'`]?{re.escape(constraint_name)}["\'`]?\s+CHECK\s*\(',
+        flags=re.IGNORECASE,
+    )
+    match = pattern.search(cleaned)
+    if match is None:
+        return None
+    depth = 1
+    pos = match.end()
+    while pos < len(cleaned) and depth > 0:
+        ch = cleaned[pos]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        pos += 1
+    if depth != 0:
+        return None
+    return cleaned[match.end() : pos - 1]
+
+
+def _check_allows_literal(ddl: str | None, constraint_name: str, column: str, literal: str) -> bool:
+    body = _extract_named_check(ddl, constraint_name)
+    if body is None:
+        return False
+    in_match = re.search(rf'\b{re.escape(column)}\s+IN\s*\(([^)]*)\)', body, flags=re.IGNORECASE)
+    if in_match is None:
+        return False
+    return re.search(rf"'{re.escape(literal)}'", in_match.group(1)) is not None
 
 
 def _snapshot_revision(path: Path) -> str:
@@ -22,6 +60,25 @@ def _snapshot_revision(path: Path) -> str:
         versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
         if len(versions) != 1 or not isinstance(revision := versions[0][0], str) or not revision.isdecimal():
             raise ValueError("无法识别快照的迁移版本")
+        if int(revision) >= 87 and {"drama_canvas_nodes", "drama_canvas_results"} <= tables:
+            nodes_ddl = db.execute(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='drama_canvas_nodes'"
+            ).fetchone()
+            results_ddl = db.execute(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='drama_canvas_results'"
+            ).fetchone()
+            has_stage3d_type = _check_allows_literal(
+                nodes_ddl[0] if nodes_ddl else None, "ck_drama_canvas_nodes_type", "type", "stage3d"
+            )
+            has_rendered_source = _check_allows_literal(
+                results_ddl[0] if results_ddl else None, "ck_drama_canvas_results_source", "source", "rendered"
+            )
+            if has_stage3d_type != (int(revision) >= 94) or has_rendered_source != (int(revision) >= 94):
+                raise ValueError("快照的短剧画布 3D 导演台约束和迁移版本不一致")
+            results_raw = results_ddl[0] or "" if results_ddl else ""
+            results_clean = re.sub(r"/\*.*?\*/", " ", re.sub(r"--[^\n]*", " ", results_raw), flags=re.S)
+            if int(revision) >= 94 and "AUTOINCREMENT" not in results_clean.upper():
+                raise ValueError("快照的短剧画布结果表缺少 AUTOINCREMENT 属性")
         canvas_preferences = "drama_canvas_model_preferences"
         if (canvas_preferences in tables) != (int(revision) >= 93):
             raise ValueError("快照的短剧画布模型偏好表与迁移版本不一致")

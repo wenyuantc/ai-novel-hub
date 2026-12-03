@@ -6,7 +6,8 @@
   2. 资产与分镜生成（分批提议运行剧本/图片/音频/视频节点，明确预计调用次数）；
   3. 多轨时间线编排与导出成片（必须先调用 drama_canvas_set_timeline 并等待用户确认写入时间线；确认续跑后，再调用 drama_canvas_export 启动本地 FFmpeg 导出，禁止在时间线为空时同批同时提交两项）；
   4. 资产与分镜自动入库（对照 drama_canvas_get 返回的同剧已有 ID，通过 drama_canvas_sync_assets 批量回写）。
-- 编排画布连线时严格遵守角色规则：`text`/`script` 节点连向下游一律用 `role="default"`；`role="reference"` 仅用于 `image`（或造型/场景/道具引用）连向 `script`/`image`/`video`；`first_frame`/`last_frame` 仅用于 `image` 连 `video`；`audio` 仅用于 `audio` 连 `video`；`note` 便签不可连线也不可运行。
+- 编排画布连线时严格遵守角色规则：`text`/`script` 节点连向下游一律用 `role="default"`；`role="reference"` 仅用于 `image`（或造型/场景/道具引用）连向 `script`/`image`/`video`，以及 `stage3d`（3D 导演台）连向 `image`/`video`；`first_frame`/`last_frame` 仅用于 `image`/`stage3d` 连 `video`；`audio` 仅用于 `audio` 连 `video`；`note` 便签不可连线也不可运行；`stage3d` 仅作为上游构图参考源，不支持连入。
+- 需要精准空间走位、人物骨骼摆姿或多机位构图控制时，可套用 `drama_canvas_apply_workflow(preset_id="stage3d_director_shot")` 或在 `drama_canvas_build_graph` 中创建 `stage3d` 节点（支持预设 `empty|duel_confrontation|dialogue_two_shot|over_shoulder` 及 `inject_spatial_prompt`）；`stage3d` 及 3D 派生固定构图参考快照不可直接 AI 运行，编排后应先提醒用户进入 3D 导演台摆姿并离屏出图，再运行其下游图片/视频节点。
 - 所有画布结构修改、运行生成、时间线编排、成片导出与资产入库均必须通过提案卡片交由用户确认，不静默执行。
 {{ safety_rules }}
 

@@ -51,6 +51,8 @@ MANIFEST = PluginManifest(
          MAX_COVER_BYTES + MULTIPART_OVERHEAD, "图片过大，上限为 10MB"),
         ("POST", "/plugins/drama/canvases/{cid}/nodes/{nid}/upload",
          MAX_VIDEO_UPLOAD_BYTES + MULTIPART_OVERHEAD, "上传文件过大，视频上限为 200MB"),
+        ("POST", "/plugins/drama/canvases/{cid}/nodes/{nid}/stage3d-render",
+         MAX_COVER_BYTES + MULTIPART_OVERHEAD, "3D 渲染参考图过大，上限为 10MB"),
     ),
     agent_tools=DRAMA_AGENT_TOOLS,
 )

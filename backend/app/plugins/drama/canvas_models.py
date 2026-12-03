@@ -22,14 +22,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
 
-CANVAS_NODE_TYPES = ("text", "image", "video", "audio", "script", "note")
+CANVAS_NODE_TYPES = ("text", "image", "video", "audio", "script", "note", "stage3d")
 CANVAS_REF_TYPES = ("look", "scene", "prop", "shot")
 CANVAS_GROUP_COLORS = ("default", "blue", "green", "amber", "purple", "rose")
 CANVAS_NOTE_COLORS = CANVAS_GROUP_COLORS
 CANVAS_COMMENT_TARGET_TYPES = ("canvas", "image", "video", "audio", "node")
 CANVAS_EDGE_ROLES = ("default", "first_frame", "last_frame", "reference", "audio")
 CANVAS_RESULT_STATUSES = ("pending", "generating", "ready", "failed", "cancelled")
-CANVAS_RESULT_SOURCES = ("generated", "uploaded", "extracted", "edited")
+CANVAS_RESULT_SOURCES = ("generated", "uploaded", "extracted", "edited", "rendered")
 CANVAS_EXPORT_STATUSES = ("pending", "processing", "ready", "failed")
 
 
@@ -84,7 +84,7 @@ class DramaCanvasNode(TimestampMixin, Base):
 
     __tablename__ = "drama_canvas_nodes"
     __table_args__ = (
-        CheckConstraint("type IN ('text','image','video','audio','script','note')", name="type"),
+        CheckConstraint("type IN ('text','image','video','audio','script','note','stage3d')", name="type"),
         CheckConstraint("(ref_type IS NULL) = (ref_id IS NULL)", name="ref_pair"),
         CheckConstraint("ref_type IS NULL OR ref_type IN ('look','scene','prop','shot')", name="ref_type"),
         CheckConstraint("ref_id IS NULL OR ref_id >= 0", name="ref_id"),
@@ -145,7 +145,7 @@ class DramaCanvasResult(TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("kind IN ('text','image','video','audio','script')", name="kind"),
         CheckConstraint("status IN ('pending','generating','ready','failed','cancelled')", name="status"),
-        CheckConstraint("source IN ('generated','uploaded','extracted','edited')", name="source"),
+        CheckConstraint("source IN ('generated','uploaded','extracted','edited','rendered')", name="source"),
         CheckConstraint("duration_ms IS NULL OR duration_ms > 0", name="duration"),
         CheckConstraint(
             "kind IN ('text','script') OR status <> 'ready' OR media_object_id IS NOT NULL",

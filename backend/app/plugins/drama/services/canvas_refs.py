@@ -13,6 +13,7 @@ from app.plugins.drama.canvas_schemas import (
     CANVAS_TEXT_MAX,
     CanvasRefOut,
     CanvasSourceChapterOut,
+    CanvasSourceCharacterOut,
     CanvasSourceEpisodeOut,
     CanvasSourceLookOut,
     CanvasSourcePropOut,
@@ -275,6 +276,13 @@ async def list_series_sources(db: AsyncSession, series: DramaSeries) -> CanvasSo
     """一次性返回本剧可拖入画布的全部造型、场景、道具和分镜。"""
     owner_user_id = await db.scalar(select(Project.user_id).where(Project.id == series.project_id))
 
+    character_rows = list(
+        await db.scalars(
+            select(DramaCharacter)
+            .where(DramaCharacter.series_id == series.id)
+            .order_by(DramaCharacter.sort, DramaCharacter.id)
+        )
+    )
     look_rows = list(
         await db.execute(
             select(DramaLook, DramaCharacter.name)
@@ -331,7 +339,25 @@ async def list_series_sources(db: AsyncSession, series: DramaSeries) -> CanvasSo
         )
     )
 
+    default_look_by_char: dict[int, DramaLook] = {}
+    for look, _ in look_rows:
+        if look.character_id not in default_look_by_char or look.is_default:
+            default_look_by_char[look.character_id] = look
+
     return CanvasSourcesOut(
+        characters=[
+            CanvasSourceCharacterOut(
+                id=ch.id,
+                name=ch.name,
+                default_look_id=default_look_by_char[ch.id].id if ch.id in default_look_by_char else None,
+                media_object_id=(
+                    asset_images.get(("look", default_look_by_char[ch.id].id))
+                    if ch.id in default_look_by_char
+                    else None
+                ),
+            )
+            for ch in character_rows
+        ],
         looks=[
             CanvasSourceLookOut(
                 id=look.id,

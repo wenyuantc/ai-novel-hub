@@ -47,11 +47,21 @@ def _nodes(pid: int):
     return select(cm.DramaCanvasNode.id).where(cm.DramaCanvasNode.canvas_id.in_(_canvases(pid)))
 
 
-def remap_node_settings(value: Any, _ctx: remap.RemapContext) -> dict[str, Any]:
+def remap_node_settings(value: Any, ctx: remap.RemapContext) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {}
-    # 个人模型配置 ID 属于原实例，导入后移除。
-    return {k: v for k, v in value.items() if k != "ai_config_id"}
+    # 个人模型配置 ID 属于原实例，导入后移除；stage3d 角色绑定在此处唯一重映射一次。
+    cleaned = {k: deepcopy(v) for k, v in value.items() if k != "ai_config_id"}
+    stage3d = cleaned.get("stage3d")
+    if isinstance(stage3d, dict):
+        char_map = ctx.maps.get("drama_characters", {})
+        actors = stage3d.get("actors")
+        if isinstance(actors, list):
+            for actor in actors:
+                if isinstance(actor, dict) and isinstance(actor.get("character_id"), int):
+                    old_cid = actor["character_id"]
+                    actor["character_id"] = char_map.get(old_cid)
+    return cleaned
 
 
 def remap_result_params(value: Any, ctx: remap.RemapContext) -> dict[str, Any]:
@@ -68,8 +78,9 @@ def remap_result_params(value: Any, ctx: remap.RemapContext) -> dict[str, Any]:
 
 
 def remap_node_row(values: dict[str, Any], ctx: remap.RemapContext) -> dict[str, Any]:
-    if values.get("type") == "note":
-        values = {**values, "settings": validate_node_settings("note", values.get("settings") or {})}
+    # 注意：stage3d.actors[].character_id 已在 remap_node_settings 唯一重映射，此处仅做结构规范化，禁止二次映射。
+    if values.get("type") in ("note", "stage3d"):
+        values = {**values, "settings": validate_node_settings(values["type"], values.get("settings") or {})}
     ref_type = values.get("ref_type")
     ref_id = values.get("ref_id")
     if ref_type in _REF_TABLES and isinstance(ref_id, int):
@@ -303,13 +314,20 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
         else:
             raw_settings = row.get("settings") or {}
             try:
-                # 便签不能借 ai_config_id 的跨实例清理路径夹带 AI 参数。
-                cleaned = raw_settings if ntype == "note" else {
+                # 便签与 3D 导演台不能借 ai_config_id 的跨实例清理路径夹带 AI 参数。
+                cleaned = raw_settings if ntype in ("note", "stage3d") else {
                     k: v for k, v in raw_settings.items() if k != "ai_config_id"
                 }
-                validate_node_settings(ntype, cleaned)
+                validated_settings = validate_node_settings(ntype, cleaned)
             except Exception as exc:  # noqa: BLE001
                 raise BadRequestError("短剧画布节点参数不合法") from exc
+            if ntype == "stage3d":
+                stage3d_cfg = validated_settings.get("stage3d") or {}
+                for actor in stage3d_cfg.get("actors") or []:
+                    char_id = actor.get("character_id")
+                    if isinstance(char_id, int) and char_id in characters:
+                        if characters[char_id] != canvas_series[cid]:
+                            raise BadRequestError("短剧画布 3D 导演台节点引用了其他短剧的角色")
         node_canvas[nid] = cid
         nodes_by_canvas.setdefault(cid, {})[nid] = _BackupNode(ntype, ref_type)
 
@@ -325,8 +343,11 @@ def validate_canvas_backup(tables: dict[str, list[dict[str, Any]]]) -> None:
         for item in (*timeline.clips, *timeline.audio_tracks):
             if node_canvas.get(item.node_id) != row["id"]:
                 raise BadRequestError("短剧画布时间线跨画布或引用了不存在的节点")
-            if nodes_by_canvas[row["id"]][item.node_id].type == "note":
+            node_t = nodes_by_canvas[row["id"]][item.node_id].type
+            if node_t == "note":
                 raise BadRequestError("短剧画布便签节点不能加入时间线")
+            if node_t == "stage3d":
+                raise BadRequestError("短剧画布 3D 导演台节点不能加入时间线")
 
     # 连线校验（同画布、禁自连、禁重边、类型与角色规则、禁环）
     edges_by_canvas: dict[int, set[tuple[str, str]]] = {}

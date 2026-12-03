@@ -2,9 +2,9 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, Response, UploadFile
+from fastapi import APIRouter, Form, Path, Query, Response, UploadFile
 
-from app.core.deps import CurrentUser, DbDep, EditorUser, SettingsDep, TaskEngineDep
+from app.core.deps import CurrentUser, DbDep, EditorUser, SessionmakerDep, SettingsDep, TaskEngineDep
 from app.plugins.drama.api.episodes import ResourceId
 from app.plugins.drama.canvas_schemas import (
     CanvasCharacterSheetOut,
@@ -40,6 +40,7 @@ from app.plugins.drama.canvas_schemas import (
     CanvasSourcesOut,
     CanvasSplitGridOut,
     CanvasSplitGridRequest,
+    CanvasStage3DRenderOut,
     CanvasSummaryOut,
     CanvasVideoEraseCapabilitiesOut,
     CanvasVideoEraseRequest,
@@ -208,6 +209,19 @@ async def upload_node_media(
     settings: SettingsDep,
 ):
     return await canvas_media.upload_node_media(db, user.id, cid, nid, file, settings=settings)
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/stage3d-render", status_code=201, response_model=CanvasStage3DRenderOut)
+async def upload_stage3d_render(
+    cid: ResourceId,
+    nid: NodeId,
+    file: UploadFile,
+    user: EditorUser,
+    db: DbDep,
+    sessionmaker: SessionmakerDep,
+    meta: str = Form(..., max_length=32768),
+):
+    return await canvas_media.save_stage3d_render(db, sessionmaker, user.id, cid, nid, file, meta)
 
 
 @router.post("/canvases/{cid}/nodes/{nid}/promote", status_code=201, response_model=CanvasPromoteOut)

@@ -45,7 +45,7 @@ from app.plugins.drama.canvas_schemas import (
     OpUpdateNode,
     validate_node_settings,
 )
-from app.plugins.drama.models import DramaSeries
+from app.plugins.drama.models import DramaCharacter, DramaSeries
 from app.plugins.drama.services import canvas_refs
 from app.plugins.drama.services.canvas_fingerprint import compute_canvas_stale_map
 from app.plugins.drama.services.episodes import check_revision, get_series
@@ -73,9 +73,11 @@ class _NodeLike(Protocol):
 
 
 def output_kind(node: _NodeLike) -> str:
-    """分镜引用节点仅以视频提示词作为文本输出；其余节点输出与自身类型一致。"""
+    """分镜引用输出文本，3D 导演台输出构图参考图，其余节点输出与自身类型一致。"""
     if node.ref_type == "shot":
         return "text"
+    if node.type == "stage3d":
+        return "image"
     return node.type
 
 
@@ -90,6 +92,8 @@ def validate_edge_role(
     """校验连线角色与首尾帧唯一性约束；返回中文错误或 None。"""
     if source.type == "note" or target.type == "note":
         return "便签节点不支持连线"
+    if target.type == "stage3d":
+        return "3D 导演台节点仅作为上游构图参考源，不支持连入"
     src_kind = output_kind(source)
     if role in ("first_frame", "last_frame"):
         if src_kind != "image" or target.type != "video":
@@ -128,6 +132,8 @@ def validate_connection(
         return "连线的源节点或目标节点不存在"
     if source.type == "note" or target.type == "note":
         return "便签节点不支持连线"
+    if target.type == "stage3d":
+        return "3D 导演台节点仅作为上游构图参考源，不支持连入"
     if source_id == target_id:
         return "不能将节点连接到自身"
     if (source_id, target_id) in edges:
@@ -139,6 +145,8 @@ def validate_connection(
         return "视频节点暂不支持直接作为下游参考，请使用「抽尾帧续拍」或加入时间线"
     if src_kind == "image" and target.type in ("text", "audio"):
         return "图片节点不能连接到文本或音频节点"
+    if source.type == "stage3d" and target.type == "script":
+        return "3D 导演台节点仅支持连接到图片或视频节点"
     if src_kind == "audio" and target.type != "video":
         return "音频节点仅支持连接到视频节点"
     if src_kind not in ("text", "script", "image", "audio") or target.type not in (
@@ -597,6 +605,30 @@ async def read_canvas(db: AsyncSession, actor: int, canvas_id: int) -> CanvasDet
     return await build_canvas_detail(db, series, canvas)
 
 
+async def _require_stage3d_characters(db: AsyncSession, series_id: int, settings: dict[str, Any]) -> None:
+    """校验 stage3d 场景中绑定的所有 character_id 均属于当前短剧，禁止跨剧引用。"""
+    stage3d = settings.get("stage3d") if isinstance(settings, dict) else None
+    if not isinstance(stage3d, dict):
+        return
+    char_ids = {
+        actor["character_id"]
+        for actor in (stage3d.get("actors") or [])
+        if isinstance(actor, dict) and isinstance(actor.get("character_id"), int)
+    }
+    if not char_ids:
+        return
+    valid = set(
+        await db.scalars(
+            select(DramaCharacter.id).where(
+                DramaCharacter.series_id == series_id,
+                DramaCharacter.id.in_(char_ids),
+            )
+        )
+    )
+    if valid != char_ids:
+        raise BadRequestError("3D 导演台绑定的角色不存在或不属于当前短剧", extra={"code": "canvas_ref_invalid"})
+
+
 async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOpsRequest) -> CanvasDetailOut:
     series, canvas = await get_canvas(db, actor, canvas_id, write=True)
     if canvas.revision != body.revision:
@@ -698,6 +730,8 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                     raise BadRequestError("目标画布分组不存在", extra={"code": "canvas_group_not_found"})
                 if op.ref_type is not None and op.ref_id is not None:
                     await canvas_refs.require_same_series_ref(db, series.id, op.ref_type, op.ref_id)
+                if op.type == "stage3d":
+                    await _require_stage3d_characters(db, series.id, op.settings)
                 node = DramaCanvasNode(
                     id=op.id,
                     canvas_id=canvas.id,
@@ -741,6 +775,8 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                     try:
                         cleaned_settings = validate_node_settings(node.type, op.settings)
                         validate_duration_settings(cleaned_settings, limits, previous=node.settings)
+                        if node.type == "stage3d":
+                            await _require_stage3d_characters(db, series.id, cleaned_settings)
                         node.settings = cleaned_settings
                     except ValueError as exc:
                         raise BadRequestError(str(exc)) from exc

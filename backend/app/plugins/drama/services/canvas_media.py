@@ -1,11 +1,15 @@
 """画布节点的媒体上传、复制节点（含独立媒体副本）与存回流水线（资产图 / 分镜视频）。"""
 
 import asyncio
+import json
 from contextlib import aclosing
+from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +28,7 @@ from app.plugins.drama.canvas_schemas import (
     CanvasPromoteOut,
     CanvasPromoteRequest,
     CanvasResultOut,
+    CanvasStage3DRenderOut,
 )
 from app.plugins.drama.models import (
     DramaAssetImage,
@@ -35,7 +40,7 @@ from app.plugins.drama.models import (
     DramaShot,
 )
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import canvas_refs, images, videos
+from app.plugins.drama.services import canvas_refs, canvas_stage3d, images, videos
 from app.plugins.drama.settings import get_drama_settings
 from app.plugins.drama.video_models import DramaShotVideo
 
@@ -675,7 +680,7 @@ async def duplicate_node(
             ref_type=src.ref_type,
             ref_id=src.ref_id,
             text=src.text,
-            settings=dict(src.settings or {}),
+            settings=deepcopy(src.settings or {}),
         )
         db.add(clone)
         await db.flush()
@@ -689,7 +694,7 @@ async def duplicate_node(
                 duration_ms=cur_result.duration_ms,
                 status="ready",
                 source=cur_result.source,
-                params=dict(cur_result.params or {}),
+                params=deepcopy(cur_result.params or {}),
             )
             db.add(cloned_res)
             await db.flush()
@@ -894,3 +899,316 @@ async def extract_video_frame(
             await db.rollback()
             await _cleanup_unlinked_objects(db, series.project_id, owner_user_id, [frame_object_id])
             raise
+
+
+def _parse_stage3d_render_meta(raw_meta: str) -> canvas_stage3d.Stage3DRenderMetaIn:
+    if len(raw_meta) > 32768:
+        raise RequestValidationError(
+            [{"type": "string_too_long", "loc": ("body", "meta"), "msg": "3D 渲染元数据超过 32KB 上限"}]
+        )
+    try:
+        parsed_json = json.loads(raw_meta)
+    except json.JSONDecodeError as exc:
+        raise RequestValidationError(
+            [{"type": "json_invalid", "loc": ("body", "meta"), "msg": "3D 渲染元数据必须为合法 JSON"}]
+        ) from exc
+    if not isinstance(parsed_json, dict):
+        raise RequestValidationError(
+            [{"type": "dict_type", "loc": ("body", "meta"), "msg": "3D 渲染元数据必须为 JSON 对象"}]
+        )
+    try:
+        return canvas_stage3d.Stage3DRenderMetaIn.model_validate(parsed_json)
+    except ValidationError as exc:
+        errors = [{**err, "loc": ("body", "meta", *err.get("loc", ()))} for err in exc.errors()]
+        raise RequestValidationError(errors) from exc
+
+
+def _resolve_stage3d_camera(
+    node: DramaCanvasNode, camera_id: str, channel: str, expected_fp: str
+) -> tuple[dict, dict, str]:
+    """基于数据库权威 stage3d 配置核验机位存在性与场景指纹，防止将旧图错误标为新场景有效。"""
+    raw_stage3d = (node.settings or {}).get("stage3d")
+    if not isinstance(raw_stage3d, dict):
+        raise BadRequestError("3D 导演台节点缺少有效的场景配置")
+    try:
+        stage3d = canvas_stage3d.Stage3DSettings.model_validate(raw_stage3d).model_dump()
+    except ValidationError as exc:
+        raise BadRequestError("3D 导演台场景配置格式无效") from exc
+    camera = next((c for c in stage3d["cameras"] if c["id"] == camera_id), None)
+    if camera is None:
+        raise ConflictError("所选 3D 机位不存在或已被删除，请刷新舞台后重试", extra={"code": "stage3d_camera_missing"})
+    auth_fp = canvas_stage3d.compute_stage3d_camera_fingerprint(stage3d, camera_id, channel)
+    if auth_fp is None or auth_fp != expected_fp:
+        raise ConflictError(
+            "3D 导演台布景或机位已发生变更，请保存并重新渲染当前机位",
+            extra={"code": "stage3d_scene_changed"},
+        )
+    return stage3d, camera, auth_fp
+
+
+async def _pick_derived_node_pos(
+    db: AsyncSession, canvas_id: int, src: DramaCanvasNode, target_x: float | None, target_y: float | None
+) -> tuple[float, float]:
+    if target_x is not None and target_y is not None:
+        return target_x, target_y
+    siblings = list(
+        await db.scalars(
+            select(DramaCanvasEdge.target_id).where(
+                DramaCanvasEdge.canvas_id == canvas_id, DramaCanvasEdge.source_id == src.id
+            )
+        )
+    )
+    offset = len(siblings)
+    return src.x + (src.width or 320.0) + 120.0, src.y + offset * 280.0
+
+
+async def save_stage3d_render(
+    db: AsyncSession,
+    sessionmaker,
+    actor: int,
+    canvas_id: int,
+    node_id: str,
+    file,
+    raw_meta: str,
+) -> CanvasStage3DRenderOut:
+    """两阶段无锁暂存上传 3D 离屏渲染图（Clay/Depth）：
+    阶段 A 短读预检并校验图片字节；阶段 B 锁外 store_staged 写入 pending；
+    阶段 C 在业务写锁内全量重验（权限/插件/节点/权威机位指纹/动态配额）并原子 promote_staged + 落盘。
+    """
+    meta = _parse_stage3d_render_meta(raw_meta)
+
+    # 阶段 A：无锁前置读与校验（完成后立刻 rollback 释放只读快照）
+    series, canvas, node = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=False)
+    await plugin_state.require_enabled(db, "drama")
+    if node.ref_type is not None or node.type != "stage3d":
+        raise BadRequestError("仅 3D 导演台节点支持保存离屏渲染图")
+    if meta.expected_revision is not None and canvas.revision != meta.expected_revision:
+        raise ConflictError("画布修订号已变更，请刷新后重新渲染", extra={"code": "stale_revision"})
+    _resolve_stage3d_camera(node, meta.camera_id, meta.channel, meta.rendered_scene_fingerprint)
+    limits = await get_drama_settings(db)
+    if meta.output_mode == "current_node":
+        await _ensure_result_capacity(db, node.id)
+    elif meta.target_node_id is not None:
+        target_existing = await db.get(DramaCanvasNode, meta.target_node_id)
+        if (
+            target_existing is None
+            or target_existing.canvas_id != canvas.id
+            or target_existing.type != "image"
+            or target_existing.ref_type is not None
+        ):
+            raise NotFoundError("目标派生图片节点不存在")
+        await _ensure_result_capacity(db, target_existing.id)
+    else:
+        node_count = await db.scalar(
+            select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
+        )
+        if (node_count or 0) >= limits.max_nodes_per_canvas:
+            raise BadRequestError(
+                f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"}
+            )
+    owner_user_id = await db.scalar(select(Project.user_id).where(Project.id == series.project_id))
+    project_id = series.project_id
+    series_id = series.id
+    await db.rollback()
+
+    data = await file.read(MAX_COVER_BYTES + 1)
+    try:
+        mime = validate_image(data, file.content_type)
+    except ValueError as exc:
+        raise BadRequestError(str(exc)) from exc
+
+    async def img_chunks():
+        yield data
+
+    async def pre_store_guard(session: AsyncSession) -> None:
+        await plugin_state.require_enabled(session, "drama")
+        cur_series, _, cur_node = await canvas_svc.get_canvas_node(session, actor, canvas_id, node_id, write=True)
+        cur_owner = await session.scalar(select(Project.user_id).where(Project.id == cur_series.project_id))
+        if (cur_series.id, cur_series.project_id, cur_owner, cur_node.type) != (
+            series_id, project_id, owner_user_id, "stage3d"
+        ):
+            raise ConflictError("画布节点归属或类型已变化")
+
+    # 阶段 B：锁外暂存上传（status='pending'，不提前提交 ready）
+    object_id = str(uuid4())
+    staged_id: str | None = None
+    expected_rows = 0
+    promoted_committed = False
+    try:
+        staged_obj, expected_rows = await service.store_staged(
+            db,
+            owner_id=owner_user_id,
+            scope="project",
+            project_id=project_id,
+            plugin_id="drama",
+            kind="image",
+            mime=mime,
+            source=img_chunks(),
+            max_bytes=MAX_COVER_BYTES,
+            origin="upload",
+            object_id=object_id,
+            write_guard=pre_store_guard,
+        )
+        staged_id = staged_obj.id
+
+        # 阶段 C：单一业务写锁事务内全量重验 + 原子 promote_staged + 写业务表
+        await plugin_state.require_enabled(db, "drama")
+        cur_series, cur_canvas, cur_node = await canvas_svc.get_canvas_node(db, actor, canvas_id, node_id, write=True)
+        cur_owner = await db.scalar(select(Project.user_id).where(Project.id == cur_series.project_id))
+        if (cur_series.id, cur_series.project_id, cur_owner) != (series_id, project_id, owner_user_id):
+            raise ConflictError("画布归属已变化，请重试")
+        if cur_node.ref_type is not None or cur_node.type != "stage3d":
+            raise ConflictError("节点类型已变化，请刷新后重试")
+        if meta.expected_revision is not None and cur_canvas.revision != meta.expected_revision:
+            raise ConflictError("画布修订号已变更，请刷新后重新渲染", extra={"code": "stale_revision"})
+
+        stage3d, camera, auth_fp = _resolve_stage3d_camera(
+            cur_node, meta.camera_id, meta.channel, meta.rendered_scene_fingerprint
+        )
+        cur_limits = await get_drama_settings(db)
+        await canvas_svc.require_nodes_idle(db, cur_series.project_id, [cur_node.id])
+
+        render_params = {
+            "camera_id": camera["id"],
+            "camera_name": camera["name"],
+            "channel": meta.channel,
+            "focal_mm": camera["focal_mm"],
+            "aspect_ratio": camera["aspect_ratio"],
+            "scene_fingerprint": auth_fp,
+            "spatial_summary": meta.spatial_summary.model_dump(),
+            "inject_spatial_prompt": bool(stage3d.get("inject_spatial_prompt", True)),
+        }
+
+        target_node: DramaCanvasNode
+        if meta.output_mode == "current_node":
+            await _ensure_result_capacity(db, cur_node.id)
+            await service.promote_staged(
+                db, [staged_id], owner_id=owner_user_id, project_id=project_id, expected_rows=expected_rows
+            )
+            row = DramaCanvasResult(
+                node_id=cur_node.id,
+                kind="image",
+                media_object_id=staged_id,
+                status="ready",
+                source="rendered",
+                params=render_params,
+            )
+            db.add(row)
+            await db.flush()
+            cur_node.current_result_id = row.id
+            target_node = cur_node
+        elif meta.target_node_id is not None:
+            existing_target = await db.get(DramaCanvasNode, meta.target_node_id, populate_existing=True)
+            if (
+                existing_target is None
+                or existing_target.canvas_id != cur_canvas.id
+                or existing_target.type != "image"
+                or existing_target.ref_type is not None
+            ):
+                raise NotFoundError("目标派生图片节点不存在或已被删除")
+            await canvas_svc.require_nodes_idle(db, cur_series.project_id, [existing_target.id])
+            await _ensure_result_capacity(db, existing_target.id)
+            await service.promote_staged(
+                db, [staged_id], owner_id=owner_user_id, project_id=project_id, expected_rows=expected_rows
+            )
+            derived_params = {**render_params, "from_node_id": cur_node.id}
+            row = DramaCanvasResult(
+                node_id=existing_target.id,
+                kind="image",
+                media_object_id=staged_id,
+                status="ready",
+                source="rendered",
+                params=derived_params,
+            )
+            db.add(row)
+            await db.flush()
+            existing_target.current_result_id = row.id
+            has_edge = await db.scalar(
+                select(DramaCanvasEdge.source_id).where(
+                    DramaCanvasEdge.canvas_id == cur_canvas.id,
+                    DramaCanvasEdge.source_id == cur_node.id,
+                    DramaCanvasEdge.target_id == existing_target.id,
+                )
+            )
+            if has_edge is None:
+                db.add(
+                    DramaCanvasEdge(
+                        canvas_id=cur_canvas.id,
+                        source_id=cur_node.id,
+                        target_id=existing_target.id,
+                        role="reference",
+                    )
+                )
+                cur_canvas.revision += 1
+            target_node = existing_target
+        else:
+            node_count = await db.scalar(
+                select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == cur_canvas.id)
+            )
+            if (node_count or 0) >= cur_limits.max_nodes_per_canvas:
+                raise BadRequestError(
+                    f"单块画布最多包含 {cur_limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"}
+                )
+            pos_x, pos_y = await _pick_derived_node_pos(db, cur_canvas.id, cur_node, meta.target_x, meta.target_y)
+            await service.promote_staged(
+                db, [staged_id], owner_id=owner_user_id, project_id=project_id, expected_rows=expected_rows
+            )
+            new_node = DramaCanvasNode(
+                id=str(uuid4()),
+                canvas_id=cur_canvas.id,
+                group_id=cur_node.group_id,
+                type="image",
+                x=pos_x,
+                y=pos_y,
+                width=280.0,
+                height=None,
+                text="",
+                settings={"aspect_ratio": camera["aspect_ratio"]},
+            )
+            db.add(new_node)
+            await db.flush()
+            db.add(
+                DramaCanvasEdge(
+                    canvas_id=cur_canvas.id,
+                    source_id=cur_node.id,
+                    target_id=new_node.id,
+                    role="reference",
+                )
+            )
+            derived_params = {**render_params, "from_node_id": cur_node.id}
+            row = DramaCanvasResult(
+                node_id=new_node.id,
+                kind="image",
+                media_object_id=staged_id,
+                status="ready",
+                source="rendered",
+                params=derived_params,
+            )
+            db.add(row)
+            await db.flush()
+            new_node.current_result_id = row.id
+            cur_canvas.revision += 1
+            target_node = new_node
+
+        await db.flush()
+        await db.refresh(cur_canvas)
+        await db.refresh(row)
+        detail = await canvas_svc.build_canvas_detail(db, cur_series, cur_canvas)
+        node_out = next((n for n in detail.nodes if n.id == target_node.id), None)
+        if node_out is None:
+            raise ConflictError("保存渲染结果后无法读取目标节点")
+        result_out = CanvasResultOut.model_validate(row)
+        await db.commit()
+        promoted_committed = True
+        return CanvasStage3DRenderOut(canvas=detail, node=node_out, result=result_out)
+    except BaseException:
+        await db.rollback()
+        raise
+    finally:
+        if staged_id is not None and not promoted_committed:
+            try:
+                await service.discard_staged(
+                    sessionmaker, [staged_id], owner_id=owner_user_id, project_id=project_id
+                )
+            except Exception:  # noqa: BLE001
+                pass

@@ -10,10 +10,15 @@ from uuid import UUID
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.plugins.drama.episode_schemas import ConfigId, PositiveId, Revision, Title
+from app.plugins.drama.services.canvas_stage3d import (
+    Stage3DSettings,
+    default_stage3d_settings,
+    strip_stage3d_series_bindings,
+)
 from app.plugins.drama.settings import DRAMA_HARD_LIMITS
 from app.schemas.task import TaskOut
 
-NodeType = Literal["text", "image", "video", "audio", "script", "note"]
+NodeType = Literal["text", "image", "video", "audio", "script", "note", "stage3d"]
 ResultKind = Literal["text", "image", "video", "audio", "script"]
 RefType = Literal["look", "scene", "prop", "shot"]
 GroupColor = Literal["default", "blue", "green", "amber", "purple", "rose"]
@@ -21,7 +26,7 @@ NoteColor = GroupColor
 CommentTargetType = Literal["canvas", "image", "video", "audio", "node"]
 EdgeRole = Literal["default", "first_frame", "last_frame", "reference", "audio"]
 ResultStatus = Literal["pending", "generating", "ready", "failed", "cancelled"]
-ResultSource = Literal["generated", "uploaded", "extracted", "edited"]
+ResultSource = Literal["generated", "uploaded", "extracted", "edited", "rendered"]
 ImageAspectRatio = Literal["1:1", "16:9", "9:16", "4:3", "3:4"]
 VideoAspectRatio = Literal["16:9", "9:16", "1:1"]
 VideoResolution = Literal["480p", "720p", "1080p"]
@@ -213,6 +218,8 @@ class CanvasNodeSettings(StrictModel):
     generate_audio: bool | None = None
     title: Annotated[str, Field(max_length=100)] | None = None
     color: NoteColor | None = None
+    inject_spatial_prompt: bool | None = None
+    stage3d: Stage3DSettings | None = None
 
     @field_validator("title", mode="before")
     @classmethod
@@ -237,6 +244,11 @@ def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any
             raise ValueError("便签节点仅支持设置标题与底色")
     elif {"title", "color"} & set(raw):
         raise ValueError("仅便签节点支持设置标题与底色")
+    if node_type == "stage3d":
+        if set(raw) - {"stage3d"}:
+            raise ValueError("3D 导演台节点仅支持设置 stage3d 场景参数")
+    elif "stage3d" in raw:
+        raise ValueError("仅 3D 导演台节点支持设置 stage3d 场景参数")
     parsed = CanvasNodeSettings.model_validate(raw)
     cleaned = parsed.model_dump(exclude_none=True)
     if node_type == "text":
@@ -256,9 +268,10 @@ def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any
             "grid_rows",
             "sheet_mode",
             "lighting",
+            "inject_spatial_prompt",
         }
         if forbidden:
-            raise ValueError("图片节点仅支持设置画幅、候选张数、宫格/设定表、电影布光与模型配置")
+            raise ValueError("图片节点仅支持设置画幅、候选张数、宫格/设定表、电影布光、空间提示词开关与模型配置")
     elif node_type == "video":
         forbidden = set(cleaned) - {"aspect_ratio", "duration_seconds", "resolution", "ai_config_id", "generate_audio"}
         if forbidden:
@@ -271,6 +284,11 @@ def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any
             raise ValueError("音频节点仅支持设置音色、语速、情绪与模型配置")
     elif node_type == "note":
         cleaned.setdefault("color", "amber")
+    elif node_type == "stage3d":
+        if parsed.stage3d is not None:
+            cleaned["stage3d"] = parsed.stage3d.model_dump()
+        else:
+            cleaned["stage3d"] = default_stage3d_settings()
     else:
         raise ValueError("不支持的画布节点类型")
     return cleaned
@@ -923,6 +941,13 @@ class CanvasSourceChapterOut(StrictModel):
 # ---------------- 素材侧栏源列表 ----------------
 
 
+class CanvasSourceCharacterOut(StrictModel):
+    id: int
+    name: str
+    default_look_id: int | None = None
+    media_object_id: str | None = None
+
+
 class CanvasSourceLookOut(StrictModel):
     id: int
     character_id: int
@@ -963,12 +988,19 @@ class CanvasSourceShotOut(StrictModel):
 
 
 class CanvasSourcesOut(StrictModel):
+    characters: list[CanvasSourceCharacterOut] = Field(default_factory=list)
     looks: list[CanvasSourceLookOut]
     scenes: list[CanvasSourceSceneOut]
     props: list[CanvasSourcePropOut]
     shots: list[CanvasSourceShotOut]
     episodes: list[CanvasSourceEpisodeOut] = Field(default_factory=list)
     chapters: list[CanvasSourceChapterOut] = Field(default_factory=list)
+
+
+class CanvasStage3DRenderOut(StrictModel):
+    canvas: CanvasDetailOut
+    node: CanvasNodeOut
+    result: CanvasResultOut
 
 
 # ---------------- 个人跨剧工作流模板 ----------------
@@ -999,10 +1031,13 @@ class CanvasWorkflowNodeItem(StrictModel):
     def sanitize_settings(self):
         cleaned = (
             self.settings
-            if self.type == "note"
+            if self.type in ("note", "stage3d")
             else {k: v for k, v in self.settings.items() if k != "ai_config_id"}
         )
-        self.settings = validate_node_settings(self.type, cleaned)
+        validated = validate_node_settings(self.type, cleaned)
+        if self.type == "stage3d" and isinstance(validated.get("stage3d"), dict):
+            validated = {"stage3d": strip_stage3d_series_bindings(validated["stage3d"])}
+        self.settings = validated
         return self
 
 

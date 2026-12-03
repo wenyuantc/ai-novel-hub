@@ -8,6 +8,8 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import Any
 
+from app.plugins.drama.services import canvas_stage3d
+
 _STALE_RELEVANT_SETTINGS = (
     "aspect_ratio",
     "duration_seconds",
@@ -53,6 +55,7 @@ class FingerprintUpstream:
     ref_deleted: bool = False
     text: str = ""
     media_object_id: str | None = None
+    spatial_prompt: str = ""
 
 
 def compute_input_fingerprint(
@@ -84,6 +87,7 @@ def compute_input_fingerprint(
                 "ref_deleted": item.ref_deleted,
                 "text": (item.text or "").strip(),
                 "media": item.media_object_id or "",
+                "spatial_prompt": (item.spatial_prompt or "").strip(),
             }
             for item in ordered_upstreams
         ],
@@ -92,28 +96,36 @@ def compute_input_fingerprint(
     return hashlib.sha256(encoded).hexdigest()[:24]
 
 
-def _effective_output(node: Any, cur_result: Any, ref: Any) -> tuple[str, bool, str, str | None]:
-    """返回 (out_kind, ref_deleted, effective_text, media_object_id)。"""
+def _effective_output(
+    node: Any, cur_result: Any, ref: Any, parent_stage3d: Any = None
+) -> tuple[str, bool, str, str | None, str]:
+    """返回 (out_kind, ref_deleted, effective_text, media_object_id, spatial_prompt)。"""
     if node.ref_type is not None:
         out_kind = "text" if node.ref_type == "shot" else "image"
         if ref is None or ref.deleted:
-            return out_kind, True, "", None
-        return out_kind, False, ref.prompt or "", ref.media_object_id
+            return out_kind, True, "", None, ""
+        return out_kind, False, ref.prompt or "", ref.media_object_id, ""
 
     if node.type in ("text", "script"):
         cur_text = cur_result.text if (cur_result is not None and cur_result.status == "ready") else ""
         effective_text = cur_text if (cur_text or "").strip() else (node.text or "")
-        return node.type, False, effective_text, None
+        return node.type, False, effective_text, None, ""
 
-    if node.type in ("image", "audio", "video"):
+    if node.type in ("image", "stage3d", "audio", "video"):
         media_id = (
             cur_result.media_object_id
             if (cur_result is not None and cur_result.status == "ready" and cur_result.media_object_id)
             else None
         )
-        return node.type, False, "", media_id
+        out_kind = "image" if node.type == "stage3d" else node.type
+        spatial_prompt = (
+            canvas_stage3d.resolve_upstream_spatial_prompt(node, cur_result, parent_stage3d)
+            if (media_id and node.type in ("image", "stage3d"))
+            else ""
+        )
+        return out_kind, False, "", media_id, spatial_prompt
 
-    return node.type, False, "", None
+    return node.type, False, "", None, ""
 
 
 def compute_canvas_stale_map(
@@ -140,10 +152,22 @@ def compute_canvas_stale_map(
             outgoing[edge.source_id].append(edge.target_id)
             indegree[edge.target_id] += 1
 
-    outputs: dict[str, tuple[str, bool, str, str | None]] = {}
+    def _parent_stage3d_of(node: Any, cur: Any) -> Any:
+        if node.type != "image" or cur is None or cur.source != "rendered":
+            return None
+        params = cur.params if isinstance(cur.params, dict) else {}
+        from_id = params.get("from_node_id")
+        for src_id, _ in incoming.get(node.id, ()):
+            src_node = nodes_by_id.get(src_id)
+            if src_node is not None and src_node.type == "stage3d":
+                if from_id is None or from_id == src_id:
+                    return src_node
+        return None
+
+    outputs: dict[str, tuple[str, bool, str, str | None, str]] = {}
     for n in nodes:
         cur = current_results_by_id.get(n.current_result_id) if n.current_result_id is not None else None
-        outputs[n.id] = _effective_output(n, cur, refs_by_node_id.get(n.id))
+        outputs[n.id] = _effective_output(n, cur, refs_by_node_id.get(n.id), _parent_stage3d_of(n, cur))
 
     queue = deque(nid for nid, deg in indegree.items() if deg == 0)
     topo: list[str] = []
@@ -174,6 +198,33 @@ def compute_canvas_stale_map(
         incoming_edges = incoming.get(nid, ())
         any_upstream_stale = any(stale_map.get(src_id, (False, ""))[0] for src_id, _ in incoming_edges)
 
+        if cur.source == "rendered":
+            cam_id = params.get("camera_id")
+            channel = params.get("channel") or "clay"
+            stored_scene_fp = params.get("scene_fingerprint")
+            if node.type == "stage3d":
+                if isinstance(cam_id, str) and isinstance(stored_scene_fp, str):
+                    cur_fp = canvas_stage3d.compute_stage3d_camera_fingerprint(
+                        (node.settings or {}).get("stage3d"), cam_id, channel
+                    )
+                    if cur_fp is None or cur_fp != stored_scene_fp:
+                        stale_map[nid] = (True, "3D 舞台布景或当前机位已变更，建议重新渲染")
+                        continue
+                stale_map[nid] = (False, "")
+                continue
+            if node.type == "image":
+                # 派生机位参考图仅按自身 (camera_id, channel) 独立判过期，绝不误继承父舞台其他机位的 stale
+                parent_stage3d = _parent_stage3d_of(node, cur)
+                if parent_stage3d is not None and isinstance(cam_id, str) and isinstance(stored_scene_fp, str):
+                    cur_fp = canvas_stage3d.compute_stage3d_camera_fingerprint(
+                        (parent_stage3d.settings or {}).get("stage3d"), cam_id, channel
+                    )
+                    if cur_fp is None or cur_fp != stored_scene_fp:
+                        stale_map[nid] = (True, "上游 3D 舞台该机位布景已变更，建议重新渲染")
+                        continue
+                stale_map[nid] = (False, "")
+                continue
+
         if cur.source == "edited":
             fp_kind = params.get("fingerprint_kind")
             from_node_id = params.get("from_node_id")
@@ -185,7 +236,7 @@ def compute_canvas_stale_map(
                     stale_map[nid] = (True, "电影布光参数已变更，建议重新打光")
                     continue
                 if isinstance(from_node_id, str) and from_node_id != nid and from_node_id in incoming_ids:
-                    _, ref_deleted, _, media_id = outputs[from_node_id]
+                    _, ref_deleted, _, media_id, _ = outputs[from_node_id]
                     if ref_deleted or media_id != from_object_id:
                         stale_map[nid] = (True, "上游参考图已变更，建议重新打光")
                         continue
@@ -194,7 +245,7 @@ def compute_canvas_stale_map(
                     continue
             elif fp_kind == "edit_character_sheet":
                 if isinstance(from_node_id, str) and from_node_id != nid and from_node_id in incoming_ids:
-                    _, ref_deleted, _, media_id = outputs[from_node_id]
+                    _, ref_deleted, _, media_id, _ = outputs[from_node_id]
                     used_fallback = bool(params.get("used_default_look_fallback"))
                     if used_fallback:
                         media_changed = media_id is not None and media_id != from_object_id
@@ -216,7 +267,7 @@ def compute_canvas_stale_map(
         stored_fp = params.get("input_fingerprint")
         upstreams: list[FingerprintUpstream] = []
         for src_id, role in incoming_edges:
-            out_kind, ref_deleted, eff_text, media_id = outputs[src_id]
+            out_kind, ref_deleted, eff_text, media_id, eff_spatial = outputs[src_id]
             upstreams.append(
                 FingerprintUpstream(
                     node_id=src_id,
@@ -225,6 +276,7 @@ def compute_canvas_stale_map(
                     ref_deleted=ref_deleted,
                     text=eff_text,
                     media_object_id=media_id,
+                    spatial_prompt=eff_spatial,
                 )
             )
 

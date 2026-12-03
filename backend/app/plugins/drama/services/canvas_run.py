@@ -16,7 +16,7 @@ from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasEdge, DramaC
 from app.plugins.drama.canvas_schemas import CanvasRefOut, CanvasRunRequest
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
-from app.plugins.drama.services import canvas_lighting, canvas_models, canvas_refs
+from app.plugins.drama.services import canvas_lighting, canvas_models, canvas_refs, canvas_stage3d
 from app.plugins.drama.services.canvas_fingerprint import FingerprintUpstream, compute_input_fingerprint
 from app.services import authorization_service as authz
 from app.services import project_access, project_ai_config, task_service
@@ -28,6 +28,8 @@ KIND = "drama.canvas"
 def model_type_for_node(node_type: str) -> str:
     if node_type == "note":
         raise BadRequestError("便签节点不支持 AI 生成")
+    if node_type == "stage3d":
+        raise BadRequestError("3D 导演台节点请打开 3D 编辑器离屏渲染参考图，不支持直接 AI 生成")
     if node_type == "script":
         return "text"
     if node_type in ("text", "image", "video", "audio"):
@@ -47,12 +49,14 @@ class UpstreamNodeSnapshot:
     ref_title: str = ""
     text: str = ""
     media_object_id: str | None = None
+    spatial_prompt: str = ""
 
 
 @dataclass(frozen=True)
 class AssembledInputs:
     node_type: str
     upstream_texts: list[str] = field(default_factory=list)
+    spatial_prompts: list[str] = field(default_factory=list)
     instruction: str = ""
     prompt: str = ""
     text_node_ids: list[str] = field(default_factory=list)
@@ -124,11 +128,15 @@ def assemble_inputs(
     """纯函数：按从上到下、从左到右排序上游节点，分离首尾帧/参考图/音轨并计算输入指纹。"""
     if target_type == "note":
         raise BadRequestError("便签节点不支持生成或输入预览")
+    if target_type == "stage3d":
+        raise BadRequestError("3D 导演台节点不支持生成或输入预览")
     ordered = sorted(
         (item for item in upstreams if item.node_type != "note"),
         key=lambda item: (item.y, item.x, item.node_id),
     )
     upstream_texts: list[str] = []
+    spatial_prompts: list[str] = []
+    seen_spatial_prompts: set[str] = set()
     text_node_ids: list[str] = []
     first_frame_node: dict[str, Any] | None = None
     last_frame_node: dict[str, Any] | None = None
@@ -141,7 +149,7 @@ def assemble_inputs(
 
     for item in ordered:
         label = item.ref_title or f"节点 {item.node_id[:8]}"
-        out_kind = "text" if item.ref_type == "shot" else item.node_type
+        out_kind = "text" if item.ref_type == "shot" else ("image" if item.node_type == "stage3d" else item.node_type)
         fp_upstreams.append(
             FingerprintUpstream(
                 node_id=item.node_id,
@@ -150,6 +158,7 @@ def assemble_inputs(
                 ref_deleted=item.ref_deleted,
                 text=item.text,
                 media_object_id=item.media_object_id,
+                spatial_prompt=item.spatial_prompt,
             )
         )
         if item.ref_type is not None and item.ref_deleted:
@@ -181,7 +190,11 @@ def assemble_inputs(
                 msg = (
                     f"上游引用节点（{label}）尚未选定图片"
                     if item.ref_type is not None
-                    else f"上游图片节点（{label}）尚无可用图片结果"
+                    else (
+                        f"上游 3D 导演台（{label}）尚未离屏渲染参考图，请先打开 3D 导演台出图"
+                        if item.node_type == "stage3d"
+                        else f"上游图片节点（{label}）尚无可用图片结果"
+                    )
                 )
                 unready_nodes.append(
                     {"node_id": item.node_id, "reason": msg, "code": "canvas_upstream_not_ready"}
@@ -193,6 +206,10 @@ def assemble_inputs(
                 "label": label,
                 "role": item.edge_role or "default",
             }
+            sp = (item.spatial_prompt or "").strip()
+            if sp and sp not in seen_spatial_prompts and target_type in ("image", "video"):
+                seen_spatial_prompts.add(sp)
+                spatial_prompts.append(sp)
             if target_type == "video" and item.edge_role == "first_frame" and first_frame_node is None:
                 first_frame_node = entry
                 continue
@@ -235,6 +252,8 @@ def assemble_inputs(
     parts = [*upstream_texts]
     if instruction:
         parts.append(instruction)
+    if target_type in ("image", "video") and spatial_prompts:
+        parts.extend(spatial_prompts)
     if target_type == "image" and parts and isinstance((target_settings or {}).get("lighting"), dict):
         parts.append(canvas_lighting.build_lighting_prompt(target_settings["lighting"], relight=False))
     prompt = "\n\n".join(parts)
@@ -244,6 +263,7 @@ def assemble_inputs(
     return AssembledInputs(
         node_type=target_type,
         upstream_texts=upstream_texts,
+        spatial_prompts=spatial_prompts,
         instruction=instruction,
         prompt=prompt,
         text_node_ids=text_node_ids,
@@ -340,6 +360,53 @@ async def load_upstream_snapshots(
             )
         )
 
+    # 针对 rendered 派生图片上游，批量查找入边对应的父 stage3d 节点用于继承空间提示词注入开关
+    derived_up_ids = [
+        up.id
+        for up in up_nodes
+        if up.ref_type is None
+        and up.type == "image"
+        and up.current_result_id is not None
+        and results_by_id.get(up.current_result_id) is not None
+        and results_by_id[up.current_result_id].source == "rendered"
+    ]
+    parent_stage3d_by_derived: dict[str, DramaCanvasNode] = {}
+    if derived_up_ids:
+        parent_edges = (
+            await db.execute(
+                select(DramaCanvasEdge.source_id, DramaCanvasEdge.target_id).where(
+                    DramaCanvasEdge.canvas_id == canvas.id,
+                    DramaCanvasEdge.target_id.in_(derived_up_ids),
+                )
+            )
+        ).all()
+        parent_src_ids = {src_id for src_id, _ in parent_edges}
+        if parent_src_ids:
+            parent_nodes = {
+                pn.id: pn
+                for pn in await db.scalars(
+                    select(DramaCanvasNode).where(
+                        DramaCanvasNode.canvas_id == canvas.id,
+                        DramaCanvasNode.id.in_(parent_src_ids),
+                        DramaCanvasNode.type == "stage3d",
+                    )
+                )
+            }
+            for src_id, dst_id in parent_edges:
+                pn = parent_nodes.get(src_id)
+                if pn is None:
+                    continue
+                cur_derived = results_by_id.get(
+                    next((u.current_result_id for u in up_nodes if u.id == dst_id), None) or -1
+                )
+                from_id = (
+                    cur_derived.params.get("from_node_id")
+                    if (cur_derived is not None and isinstance(cur_derived.params, dict))
+                    else None
+                )
+                if from_id is None or from_id == src_id:
+                    parent_stage3d_by_derived[dst_id] = pn
+
     snapshots: list[UpstreamNodeSnapshot] = []
     for up in up_nodes:
         edge_role = role_by_source.get(up.id, "default")
@@ -374,16 +441,22 @@ async def load_upstream_snapshots(
                     text=effective_text,
                 )
             )
-        elif up.type == "image":
+        elif up.type in ("image", "stage3d"):
             media_id = cur.media_object_id if cur is not None and cur.media_object_id in valid_media else None
+            spatial_prompt = (
+                canvas_stage3d.resolve_upstream_spatial_prompt(up, cur, parent_stage3d_by_derived.get(up.id))
+                if media_id
+                else ""
+            )
             snapshots.append(
                 UpstreamNodeSnapshot(
                     node_id=up.id,
-                    node_type="image",
+                    node_type=up.type,
                     x=up.x,
                     y=up.y,
                     edge_role=edge_role,
                     media_object_id=media_id,
+                    spatial_prompt=spatial_prompt,
                 )
             )
         elif up.type == "audio":
@@ -428,6 +501,8 @@ async def prepare_node_inputs(
 ) -> AssembledInputs:
     if node.type == "note":
         raise BadRequestError("便签节点不支持生成或输入预览")
+    if node.type == "stage3d":
+        raise BadRequestError("3D 导演台节点不支持生成或输入预览")
     if node.ref_type is not None:
         raise BadRequestError("引用节点只读，不能直接生成")
     snapshots = await load_upstream_snapshots(db, series, canvas, node)
@@ -473,6 +548,8 @@ async def preview_node_inputs(
     series, canvas, node = await canvas_svc.get_canvas_node(db, actor_id, canvas_id, node_id, write=False)
     if node.type == "note":
         raise BadRequestError("便签节点不支持输入预览")
+    if node.type == "stage3d":
+        raise BadRequestError("3D 导演台节点不支持输入预览")
     if node.ref_type is not None:
         raise BadRequestError("引用节点不支持生成")
     _, access, _ = await project_access.resolve_access(db, actor_id, series.project_id)
@@ -507,6 +584,7 @@ async def preview_node_inputs(
         "node_id": node.id,
         "node_type": node.type,
         "upstream_texts": assembled.upstream_texts,
+        "spatial_prompts": assembled.spatial_prompts,
         "instruction": assembled.instruction,
         "prompt": assembled.prompt,
         "first_frame_node": assembled.first_frame_node,
@@ -534,8 +612,18 @@ async def start_run(
     series, canvas, node = await canvas_svc.get_canvas_node(db, actor_id, canvas_id, node_id, write=False)
     if node.type == "note":
         raise BadRequestError("便签节点不支持 AI 生成")
+    if node.type == "stage3d":
+        raise BadRequestError("3D 导演台节点请打开 3D 编辑器离屏渲染参考图，不支持直接 AI 生成")
     if node.ref_type is not None:
         raise BadRequestError("引用节点只读，不能直接生成")
+    if node.type == "image" and node.current_result_id is not None:
+        cur_res = await db.get(DramaCanvasResult, node.current_result_id)
+        if canvas_stage3d.is_stage3d_rendered_snapshot(node, cur_res):
+            raise BadRequestError(
+                "该节点为 3D 机位构图参考快照，请在其右侧连接新的图片或视频节点生成成图，"
+                "或使用图像编辑工坊/重新渲染该机位",
+                extra={"code": "stage3d_snapshot_readonly_run"},
+            )
     node_settings = node.settings or {}
     count = body.count
     if count == 1 and node.type == "image" and node_settings.get("candidate_count") in (2, 4):
