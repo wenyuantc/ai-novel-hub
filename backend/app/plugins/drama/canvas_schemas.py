@@ -13,6 +13,7 @@ from app.plugins.drama.episode_schemas import ConfigId, PositiveId, Revision, Ti
 from app.plugins.drama.services.canvas_stage3d import (
     Stage3DSettings,
     default_stage3d_settings,
+    dump_stage3d_settings,
     strip_stage3d_series_bindings,
 )
 from app.plugins.drama.settings import DRAMA_HARD_LIMITS
@@ -286,7 +287,7 @@ def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any
         cleaned.setdefault("color", "amber")
     elif node_type == "stage3d":
         if parsed.stage3d is not None:
-            cleaned["stage3d"] = parsed.stage3d.model_dump()
+            cleaned["stage3d"] = dump_stage3d_settings(parsed.stage3d)
         else:
             cleaned["stage3d"] = default_stage3d_settings()
     else:
@@ -1001,6 +1002,16 @@ class CanvasStage3DRenderOut(StrictModel):
     canvas: CanvasDetailOut
     node: CanvasNodeOut
     result: CanvasResultOut
+
+
+class CanvasStage3DVideoCapabilitiesOut(StrictModel):
+    available: bool = False
+    supports_first_frame: bool = False
+    supports_last_frame: bool = False
+    max_images: int = 0
+    allowed_durations: list[int] = Field(default_factory=list)
+    aspect_ratios: list[str] = Field(default_factory=list)
+    resolutions: list[str] = Field(default_factory=list)
 
 
 # ---------------- 个人跨剧工作流模板 ----------------

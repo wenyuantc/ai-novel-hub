@@ -8,7 +8,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import Any
 
-from app.plugins.drama.services import canvas_stage3d
+from app.plugins.drama.services import canvas_stage3d, canvas_stage3d_anim
 
 _STALE_RELEVANT_SETTINGS = (
     "aspect_ratio",
@@ -153,7 +153,7 @@ def compute_canvas_stale_map(
             indegree[edge.target_id] += 1
 
     def _parent_stage3d_of(node: Any, cur: Any) -> Any:
-        if node.type != "image" or cur is None or cur.source != "rendered":
+        if node.type not in ("image", "video") or cur is None or cur.source != "rendered":
             return None
         params = cur.params if isinstance(cur.params, dict) else {}
         from_id = params.get("from_node_id")
@@ -202,10 +202,12 @@ def compute_canvas_stale_map(
             cam_id = params.get("camera_id")
             channel = params.get("channel") or "clay"
             stored_scene_fp = params.get("scene_fingerprint")
+            raw_time_ms = params.get("time_ms")
+            time_ms = raw_time_ms if (isinstance(raw_time_ms, int) and not isinstance(raw_time_ms, bool)) else None
             if node.type == "stage3d":
                 if isinstance(cam_id, str) and isinstance(stored_scene_fp, str):
-                    cur_fp = canvas_stage3d.compute_stage3d_camera_fingerprint(
-                        (node.settings or {}).get("stage3d"), cam_id, channel
+                    cur_fp = canvas_stage3d_anim.compute_stage3d_frame_fingerprint(
+                        (node.settings or {}).get("stage3d"), cam_id, channel, time_ms
                     )
                     if cur_fp is None or cur_fp != stored_scene_fp:
                         stale_map[nid] = (True, "3D 舞台布景或当前机位已变更，建议重新渲染")
@@ -213,14 +215,29 @@ def compute_canvas_stale_map(
                 stale_map[nid] = (False, "")
                 continue
             if node.type == "image":
-                # 派生机位参考图仅按自身 (camera_id, channel) 独立判过期，绝不误继承父舞台其他机位的 stale
+                # 派生机位参考图按 (camera_id, channel, time_ms) 独立判过期，不误继承无关机位/时刻
                 parent_stage3d = _parent_stage3d_of(node, cur)
                 if parent_stage3d is not None and isinstance(cam_id, str) and isinstance(stored_scene_fp, str):
-                    cur_fp = canvas_stage3d.compute_stage3d_camera_fingerprint(
-                        (parent_stage3d.settings or {}).get("stage3d"), cam_id, channel
+                    cur_fp = canvas_stage3d_anim.compute_stage3d_frame_fingerprint(
+                        (parent_stage3d.settings or {}).get("stage3d"), cam_id, channel, time_ms
                     )
                     if cur_fp is None or cur_fp != stored_scene_fp:
-                        stale_map[nid] = (True, "上游 3D 舞台该机位布景已变更，建议重新渲染")
+                        stale_map[nid] = (True, "上游 3D 舞台该机位或采样时刻已变更，建议重新渲染")
+                        continue
+                stale_map[nid] = (False, "")
+                continue
+            if node.type == "video":
+                # 派生 3D 动画预演视频仅按自身 (camera_id, channel, fps) 独立判过期
+                parent_stage3d = _parent_stage3d_of(node, cur)
+                stored_anim_fp = params.get("animation_fingerprint")
+                raw_fps = params.get("fps")
+                fps = raw_fps if (isinstance(raw_fps, int) and not isinstance(raw_fps, bool)) else None
+                if parent_stage3d is not None and isinstance(cam_id, str) and isinstance(stored_anim_fp, str):
+                    cur_fp = canvas_stage3d_anim.compute_stage3d_animation_fingerprint(
+                        (parent_stage3d.settings or {}).get("stage3d"), cam_id, channel, fps
+                    )
+                    if cur_fp is None or cur_fp != stored_anim_fp:
+                        stale_map[nid] = (True, "上游 3D 舞台动画或该机位运镜已变更，建议重新导出预演视频")
                         continue
                 stale_map[nid] = (False, "")
                 continue

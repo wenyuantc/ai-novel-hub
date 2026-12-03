@@ -71,6 +71,7 @@ from app.plugins.drama.services import (
     canvas_media,
     canvas_refs,
     canvas_stage3d,
+    canvas_stage3d_anim,
     canvas_storyboard,
     canvas_timeline,
     canvas_writeback,
@@ -165,6 +166,40 @@ _BUILTIN_WORKFLOWS: dict[str, dict[str, Any]] = {
             {"from_key": "stage", "to_key": "frame", "role": "reference"},
             {"from_key": "prompt", "to_key": "frame", "role": "default"},
             {"from_key": "frame", "to_key": "shot", "role": "first_frame"},
+            {"from_key": "prompt", "to_key": "shot", "role": "default"},
+        ],
+    },
+    "stage3d_fight_anim_shot": {
+        "title": "3D 动作首尾帧打斗流",
+        "color": "rose",
+        "nodes": [
+            {
+                "key": "stage",
+                "type": "stage3d",
+                "text": "",
+                "settings": {"stage3d": canvas_stage3d.default_stage3d_settings("sword_clash_anim")},
+            },
+            {
+                "key": "prompt",
+                "type": "text",
+                "text": "武侠雨夜高台剑戟交锋，电影级冷暖光影与飞溅雨丝，人物外貌服装前后帧严格一致",
+            },
+            {"key": "frame_start", "type": "image", "text": "起招蓄力瞬间关键帧", "settings": {"aspect_ratio": "16:9"}},
+            {"key": "frame_end", "type": "image", "text": "交锋突刺落招关键帧", "settings": {"aspect_ratio": "16:9"}},
+            {
+                "key": "shot",
+                "type": "video",
+                "text": "高速打斗过招，剑光交错，镜头环绕推进",
+                "settings": {"aspect_ratio": "16:9", "duration_seconds": 4},
+            },
+        ],
+        "edges": [
+            {"from_key": "stage", "to_key": "frame_start", "role": "reference"},
+            {"from_key": "stage", "to_key": "frame_end", "role": "reference"},
+            {"from_key": "prompt", "to_key": "frame_start", "role": "default"},
+            {"from_key": "prompt", "to_key": "frame_end", "role": "default"},
+            {"from_key": "frame_start", "to_key": "shot", "role": "first_frame"},
+            {"from_key": "frame_end", "to_key": "shot", "role": "last_frame"},
             {"from_key": "prompt", "to_key": "shot", "role": "default"},
         ],
     },
@@ -426,7 +461,9 @@ def _format_canvas_node(n: Any, *, text_limit: int, compact: bool, omit_settings
 
 def _format_sources_slice(sources: Any, *, start: int, limit: int) -> dict[str, Any]:
     end = start + limit
+    raw_chars = getattr(sources, "characters", []) or []
     return {
+        "characters": [{"drama_character_id": x.id, "name": x.name} for x in raw_chars[start:end]],
         "looks": [{"id": x.id, "title": f"{x.character_name} · {x.name}"} for x in sources.looks[start:end]],
         "scenes": [{"id": x.id, "title": f"{x.location} ({x.time_of_day})"} for x in sources.scenes[start:end]],
         "props": [{"id": x.id, "title": x.name} for x in sources.props[start:end]],
@@ -445,6 +482,7 @@ def _format_sources_slice(sources: Any, *, start: int, limit: int) -> dict[str, 
             for x in sources.shots[start:end]
         ],
         "totals": {
+            "characters": len(raw_chars),
             "looks": len(sources.looks),
             "scenes": len(sources.scenes),
             "props": len(sources.props),
@@ -788,8 +826,20 @@ class AgentNodeSettings(EmptyArgs):
         default=None,
         description=(
             "仅 3D 导演台节点（stage3d）：预设舞台模板 "
-            "empty | duel_confrontation | dialogue_two_shot | over_shoulder"
+            "empty | duel_confrontation | dialogue_two_shot | over_shoulder | sword_clash_anim | chase_dodge_anim"
         ),
+    )
+    stage3d_scene_spec: canvas_stage3d_anim.AgentStage3DSceneSpec | None = Field(
+        default=None,
+        description="仅 3D 导演台节点：整场定制初始舞台（人数/站位/朝向/道具清单/机位景别与角度）",
+    )
+    stage3d_patch_spec: canvas_stage3d_anim.AgentStage3DPatchSpec | None = Field(
+        default=None,
+        description="仅 3D 导演台节点：按 0-based 索引增量增删改角色/道具/机位并保留未删对象动画轨道",
+    )
+    stage3d_choreography: canvas_stage3d_anim.AgentStage3DChoreography | None = Field(
+        default=None,
+        description="仅 3D 导演台节点：结构化动作节拍与运镜编舞，由后端编译为 16 关节关键帧时间轴",
     )
 
 
@@ -797,19 +847,59 @@ def _expand_agent_node_settings(
     node_type: str, settings: AgentNodeSettings, *, existing: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     raw = settings.model_dump(exclude_none=True)
+    stage3d_keys = {
+        "stage3d_preset",
+        "inject_spatial_prompt",
+        "stage3d_scene_spec",
+        "stage3d_patch_spec",
+        "stage3d_choreography",
+    }
     if node_type == "stage3d":
-        forbidden = set(raw) - {"stage3d_preset", "inject_spatial_prompt"}
+        forbidden = set(raw) - stage3d_keys
         if forbidden:
-            raise ValueError("3D 导演台节点仅支持通过 stage3d_preset 或 inject_spatial_prompt 配置")
-        if "stage3d_preset" in raw or not isinstance((existing or {}).get("stage3d"), dict):
-            stage3d_cfg = canvas_stage3d.default_stage3d_settings(raw.get("stage3d_preset", "duel_confrontation"))
+            raise ValueError(
+                "3D 导演台节点仅支持通过 stage3d_preset、stage3d_scene_spec、stage3d_patch_spec、"
+                "stage3d_choreography 或 inject_spatial_prompt 配置"
+            )
+        if settings.stage3d_scene_spec is not None and settings.stage3d_patch_spec is not None:
+            raise ValueError("stage3d_scene_spec 与 stage3d_patch_spec 不能同时指定")
+        existing_stage = (existing or {}).get("stage3d") if isinstance((existing or {}).get("stage3d"), dict) else None
+        if settings.stage3d_scene_spec is not None:
+            scene_spec = settings.stage3d_scene_spec
+            if settings.stage3d_preset is not None and scene_spec.base_preset is None:
+                scene_spec = scene_spec.model_copy(update={"base_preset": settings.stage3d_preset})
+            stage3d_cfg = canvas_stage3d_anim.compile_stage3d_design(
+                existing_stage,
+                mode="replace",
+                scene=scene_spec,
+                choreography=settings.stage3d_choreography,
+            )
+        elif settings.stage3d_patch_spec is not None:
+            base = (
+                canvas_stage3d.default_stage3d_settings(settings.stage3d_preset)
+                if settings.stage3d_preset is not None
+                else existing_stage
+            )
+            stage3d_cfg = canvas_stage3d_anim.compile_stage3d_design(
+                base,
+                mode="patch",
+                patch=settings.stage3d_patch_spec,
+                choreography=settings.stage3d_choreography,
+            )
         else:
-            stage3d_cfg = dict(existing["stage3d"])
+            if settings.stage3d_preset is not None or existing_stage is None:
+                stage3d_cfg = canvas_stage3d.default_stage3d_settings(settings.stage3d_preset or "duel_confrontation")
+            else:
+                stage3d_cfg = dict(existing_stage)
+            if settings.stage3d_choreography is not None:
+                stage3d_cfg = canvas_stage3d_anim.compile_stage3d_choreography(
+                    stage3d_cfg, settings.stage3d_choreography
+                )
         if "inject_spatial_prompt" in raw:
             stage3d_cfg["inject_spatial_prompt"] = bool(raw["inject_spatial_prompt"])
         return validate_node_settings("stage3d", {"stage3d": stage3d_cfg})
-    if "stage3d_preset" in raw:
-        raise ValueError("仅 3D 导演台节点支持设置 stage3d_preset")
+    if set(raw) & {"stage3d_preset", "stage3d_scene_spec", "stage3d_patch_spec", "stage3d_choreography"}:
+        raise ValueError("仅 3D 导演台节点支持设置 stage3d 预设、定制舞台或编舞参数")
     merged = {**(existing or {}), **raw} if existing is not None else raw
     return validate_node_settings(node_type, merged)
 
@@ -1260,9 +1350,13 @@ class CanvasApplyWorkflowArgs(EmptyArgs):
         "dialogue_av_shot",
         "first_last_frame_video",
         "stage3d_director_shot",
+        "stage3d_fight_anim_shot",
     ] | None = Field(
         default=None,
-        description="内置工作流模板 ID（含 3D 空间导演构图流 stage3d_director_shot，与 workflow_id 二选一）",
+        description=(
+            "内置工作流模板 ID（含 stage3d_director_shot 与 3D 动作首尾帧打斗流 stage3d_fight_anim_shot，"
+            "与 workflow_id 二选一）"
+        ),
     )
     workflow_id: int | None = Field(default=None, gt=0, description="个人已保存工作流模板 ID（与 preset_id 二选一）")
     group_title: str | None = Field(default=None, min_length=1, max_length=80)
@@ -1515,7 +1609,7 @@ async def _resolve_run_order(
                 n.group_id == args.group_id
                 and n.ref_type is None
                 and n.type not in ("note", "stage3d")
-                and not canvas_stage3d.is_stage3d_rendered_snapshot(n, cur_res)
+                and not canvas_stage3d.is_stage3d_rendered_derived(n, cur_res)
             ):
                 target_set.add(n.id)
     for nid in args.node_ids:
@@ -1531,6 +1625,8 @@ async def _resolve_run_order(
         cur_res = cur_results_by_id.get(node.current_result_id) if node.current_result_id is not None else None
         if canvas_stage3d.is_stage3d_rendered_snapshot(node, cur_res):
             raise BadRequestError(f"节点 {nid[:8]} 为 3D 机位构图参考快照，不能直接生成，请运行其下游节点")
+        if canvas_stage3d.is_stage3d_rendered_video(node, cur_res):
+            raise BadRequestError(f"节点 {nid[:8]} 为 3D 导演台预演动画视频，不能直接 AI 生成，可直接加入时间线剪辑")
         target_set.add(nid)
     if not target_set:
         raise BadRequestError("目标范围内没有可生成的画布节点")
@@ -2751,6 +2847,127 @@ async def _op_sync_assets(ctx: ToolCtx, args: CanvasSyncAssetsArgs) -> dict[str,
     }
 
 
+# ---------------- 11. drama_canvas_design_stage3d (small) ----------------
+
+
+class CanvasDesignStage3DArgs(EmptyArgs):
+    canvas_id: int = Field(gt=0)
+    node_id: UUIDStr = Field(description="目标 3D 导演台节点 UUID（必须为 stage3d 类型）")
+    mode: Literal["replace", "patch"] = Field(
+        default="patch",
+        description="replace=整场重建初始舞台；patch=按显式索引增量增删改并保留未删对象动画轨道",
+    )
+    scene: canvas_stage3d_anim.AgentStage3DSceneSpec | None = Field(
+        default=None,
+        description="仅 mode='replace'：整场定制舞台规格（人数/站位/朝向/同剧角色绑定/道具清单/机位景别与角度）",
+    )
+    patch: canvas_stage3d_anim.AgentStage3DPatchSpec | None = Field(
+        default=None,
+        description="仅 mode='patch'：显式 actor_ops / prop_ops / camera_ops 增删改操作清单",
+    )
+    choreography: canvas_stage3d_anim.AgentStage3DChoreography | None = Field(
+        default=None,
+        description="可选：结构化动作节拍与运镜编舞，由后端确定性编译器展开为 16 关节关键帧时间轴",
+    )
+    clear_animation: bool = Field(default=False, description="可选：清空当前舞台上的关键帧动画回到静态舞台")
+    summary_note: str = Field(default="", max_length=120, description="可选：本次 3D 搭景/编舞的简短中文说明")
+
+    @model_validator(mode="after")
+    def _validate_mode_payload(self):
+        if self.mode == "replace" and self.patch is not None:
+            raise ValueError("mode='replace' 时请使用 scene 参数，不要同时传 patch")
+        if self.mode == "patch" and self.scene is not None:
+            raise ValueError("mode='patch' 时请使用 patch 参数（或切换 mode='replace'）")
+        if self.scene is None and self.patch is None and self.choreography is None and not self.clear_animation:
+            raise ValueError("scene、patch、choreography 与 clear_animation 至少须提供一项")
+        return self
+
+
+async def _prepare_design_stage3d(
+    ctx: ToolCtx, args: CanvasDesignStage3DArgs
+) -> tuple[DramaSeries, DramaCanvas, DramaCanvasNode, dict[str, Any]]:
+    series, canvas = await _require_project_canvas(ctx, args.canvas_id)
+    node = await ctx.db.scalar(
+        select(DramaCanvasNode).where(
+            DramaCanvasNode.canvas_id == canvas.id,
+            DramaCanvasNode.id == args.node_id,
+        )
+    )
+    if node is None:
+        raise NotFoundError(f"节点不存在：{args.node_id}")
+    if node.type != "stage3d" or node.ref_type is not None:
+        raise BadRequestError("目标节点不是 3D 导演台（stage3d）节点")
+    existing_stage = (node.settings or {}).get("stage3d") if isinstance(node.settings, dict) else None
+    try:
+        compiled = canvas_stage3d_anim.compile_stage3d_design(
+            existing_stage,
+            mode=args.mode,
+            scene=args.scene,
+            patch=args.patch,
+            choreography=args.choreography,
+            clear_animation=args.clear_animation,
+        )
+    except ValueError as exc:
+        raise BadRequestError(str(exc)) from exc
+    return series, canvas, node, compiled
+
+
+def _stage3d_brief_line(stage3d: dict[str, Any]) -> str:
+    actors = stage3d.get("actors") or []
+    props = stage3d.get("props") or []
+    cams = stage3d.get("cameras") or []
+    anim = stage3d.get("animation") if isinstance(stage3d.get("animation"), dict) else None
+    parts = [f"{len(actors)} 名角色", f"{len(props)} 件道具", f"{len(cams)} 个机位"]
+    if anim is not None:
+        parts.append(f"{anim.get('duration_ms', 0) / 1000.0:.1f}s @ {anim.get('fps', 24)}fps 动画")
+    else:
+        parts.append("静态舞台")
+    return " · ".join(parts)
+
+
+async def _preview_design_stage3d(ctx: ToolCtx, args: CanvasDesignStage3DArgs) -> dict[str, Any]:
+    _, canvas, node, compiled = await _prepare_design_stage3d(ctx, args)
+    orig_revision = canvas.revision
+    before_summary = canvas_stage3d.summarize_stage3d_for_agent(node.settings, None)
+    op = {"op": "update_node", "id": node.id, "settings": {"stage3d": compiled}}
+    await canvas_svc.apply_ops(ctx.db, ctx.user_id, canvas.id, CanvasOpsRequest(revision=orig_revision, ops=[op]))
+    after_summary = canvas_stage3d.summarize_stage3d_for_agent({"stage3d": compiled}, None)
+    note = args.summary_note.strip()
+    return {
+        "title": f"定制 3D 导演台场景：{note}" if note else "定制 3D 导演台场景与关键帧动画",
+        "target": f"画布「{canvas.name}」· 3D 导演台 ({node.id[:8]})",
+        "diff": [
+            {
+                "field": f"node.{node.id}.stage3d",
+                "label": f"3D 导演台 ({node.id[:8]})",
+                "before": before_summary,
+                "after": after_summary,
+            }
+        ],
+        "warnings": [],
+        "guards": [{"table": "drama_canvases", "pk": {"id": canvas.id}, "revision": orig_revision}],
+        "stage3d_draft": compiled,
+        "stage3d_summary_line": _stage3d_brief_line(compiled),
+    }
+
+
+async def _op_design_stage3d(ctx: ToolCtx, args: CanvasDesignStage3DArgs) -> dict[str, Any]:
+    _, canvas, node, compiled = await _prepare_design_stage3d(ctx, args)
+    op = {"op": "update_node", "id": node.id, "settings": {"stage3d": compiled}}
+    detail = await canvas_svc.apply_ops(
+        ctx.db, ctx.user_id, canvas.id, CanvasOpsRequest(revision=canvas.revision, ops=[op])
+    )
+    return {
+        "ok": True,
+        "action": "design_stage3d",
+        "canvas_id": detail.id,
+        "node_id": node.id,
+        "revision": detail.revision,
+        "summary_line": _stage3d_brief_line(compiled),
+        "summary": canvas_stage3d.summarize_stage3d_for_agent({"stage3d": compiled}, None),
+    }
+
+
 DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="drama_canvas_list",
@@ -2763,7 +2980,8 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
     Tool(
         name="drama_canvas_get",
         description=(
-            "读取指定短剧画布的分组、节点（含时长与拆镜数）、连线、时间线摘要及剧内已有造型/场景/道具/分镜/剧集 ID；"
+            "读取指定短剧画布的分组、节点（含时长、拆镜数与 3D 导演台角色/道具/机位/动画摘要）、连线、"
+            "时间线摘要及剧内已有角色/造型/场景/道具/分镜/剧集 ID；"
             "支持 view=summary|nodes|sources|timeline 与分页（只读）。"
         ),
         schema=CanvasGetArgs,
@@ -2775,7 +2993,8 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
         name="drama_canvas_build_graph",
         description=(
             "在短剧画布中批量新建分组、节点（text/script/image/audio/video/note/stage3d 或资产引用）和角色连线，"
-            "自动按拓扑排布防重叠坐标；text/script 连下游用 role='default'，"
+            "自动按拓扑排布防重叠坐标；stage3d 支持通过 stage3d_preset、stage3d_scene_spec（定制人数/站位/道具/机位）"
+            "与 stage3d_choreography（动作节拍编舞）初始化；text/script 连下游用 role='default'，"
             "reference 用于 image/资产引用→script/image/video 或 stage3d→image/video，"
             "first_frame/last_frame 用于 image/stage3d→video，audio 仅用于 audio→video，"
             "note 不可连线，stage3d 仅作为上游构图参考源不可连入（需用户确认）。"
@@ -2784,25 +3003,43 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
         kind="small",
         operation=_op_build_graph,
         preview_operation=_preview_build_graph,
-        extra_id_keys=frozenset({"canvas_id", "ref_id"}),
+        extra_id_keys=frozenset({"canvas_id", "ref_id", "drama_character_id"}),
     ),
     Tool(
         name="drama_canvas_update_nodes",
         description=(
             "批量更新短剧画布已有节点的提示词文本、便签正文/标题/底色、"
-            "参数设置（含 stage3d 预设与空间构图提示词开关）、归属分组或连线角色（首帧/尾帧/参考/音轨）（需用户确认）。"
+            "参数设置（含 stage3d 预设、定制舞台、显式 patch 与动作节拍编舞）、"
+            "归属分组或连线角色（首帧/尾帧/参考/音轨）（需用户确认）。"
         ),
         schema=CanvasUpdateNodesArgs,
         kind="small",
         operation=_op_update_nodes,
         preview_operation=_preview_update_nodes,
-        extra_id_keys=frozenset({"canvas_id", "node_id", "group_id", "from_node_id", "to_node_id"}),
+        extra_id_keys=frozenset(
+            {"canvas_id", "node_id", "group_id", "from_node_id", "to_node_id", "drama_character_id"}
+        ),
+    ),
+    Tool(
+        name="drama_canvas_design_stage3d",
+        description=(
+            "专为指定 3D 导演台节点（stage3d）搭建或增量修改定制 3D 舞台与关键帧打斗动画："
+            "支持 mode='replace' 按自然语言定制人数/站位/朝向/同剧角色（drama_character_id）/道具清单/机位景别，"
+            "或 mode='patch' 按 0-based 索引增删改角色/道具/机位并保留既有动画轨道，"
+            "配合 choreography 动作节拍由后端确定性编译为 16 关节关键帧与运镜时间轴（需用户确认）。"
+        ),
+        schema=CanvasDesignStage3DArgs,
+        kind="small",
+        operation=_op_design_stage3d,
+        preview_operation=_preview_design_stage3d,
+        extra_id_keys=frozenset({"canvas_id", "node_id", "drama_character_id"}),
     ),
     Tool(
         name="drama_canvas_apply_workflow",
         description=(
-            "向短剧画布一键套用内置（含 3D 空间导演构图流 stage3d_director_shot）或用户保存的工作流模板，"
-            "支持按节点 key 覆写提示词（需用户确认）。"
+            "向短剧画布一键套用内置（含 3D 空间导演构图流 stage3d_director_shot 与 "
+            "3D 动作首尾帧打斗流 stage3d_fight_anim_shot）"
+            "或用户保存的工作流模板，支持按节点 key 覆写提示词（需用户确认）。"
         ),
         schema=CanvasApplyWorkflowArgs,
         kind="small",
@@ -2823,7 +3060,7 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
         name="drama_canvas_run_nodes",
         description=(
             "提议按上下游拓扑顺序依次启动指定节点或整组节点的后台生成任务；"
-            "整组自动跳过便签、stage3d 节点及 3D 派生参考快照，显式指定它们会拒绝（需用户确认）。"
+            "整组自动跳过便签、stage3d 节点及 3D 派生参考快照/预演视频，显式指定它们会拒绝（需用户确认）。"
         ),
         schema=CanvasRunNodesArgs,
         kind="task",

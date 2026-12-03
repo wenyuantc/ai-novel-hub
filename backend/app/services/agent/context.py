@@ -696,6 +696,28 @@ async def validate_page_context(
                             )
                             if valid_ids:
                                 cleaned["selected_node_ids"] = valid_ids
+                    raw_s3d_nid = raw.get("drama_stage3d_node_id")
+                    if isinstance(raw_s3d_nid, str) and _valid_uuid(raw_s3d_nid):
+                        from app.plugins.drama.canvas_models import DramaCanvasResult
+                        from app.plugins.drama.services import canvas_stage3d
+
+                        s3d_node = await db.scalar(
+                            select(DramaCanvasNode).where(
+                                DramaCanvasNode.canvas_id == canvas_row.id,
+                                DramaCanvasNode.id == raw_s3d_nid,
+                                DramaCanvasNode.type == "stage3d",
+                            )
+                        )
+                        if s3d_node is not None:
+                            cur_res = (
+                                await db.get(DramaCanvasResult, s3d_node.current_result_id)
+                                if s3d_node.current_result_id is not None
+                                else None
+                            )
+                            cleaned["drama_stage3d_node_id"] = s3d_node.id
+                            cleaned["drama_stage3d_summary"] = canvas_stage3d.summarize_stage3d_for_agent(
+                                s3d_node.settings, cur_res
+                            )
     return cleaned
 
 

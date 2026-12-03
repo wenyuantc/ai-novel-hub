@@ -7,13 +7,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.providers.base import AIProviderError
-from app.ai.providers.video import build_video_provider
+from app.ai.providers.video import _provider_type, build_video_provider
 from app.ai.references import MAX_IMAGE_REFERENCES
 from app.core.errors import BadRequestError, ConflictError
 from app.models import AIConfig, Project
 from app.models.media import MediaObject
 from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasEdge, DramaCanvasNode, DramaCanvasResult
-from app.plugins.drama.canvas_schemas import CanvasRefOut, CanvasRunRequest
+from app.plugins.drama.canvas_schemas import CanvasRefOut, CanvasRunRequest, CanvasStage3DVideoCapabilitiesOut
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_lighting, canvas_models, canvas_refs, canvas_stage3d
@@ -616,13 +616,19 @@ async def start_run(
         raise BadRequestError("3D 导演台节点请打开 3D 编辑器离屏渲染参考图，不支持直接 AI 生成")
     if node.ref_type is not None:
         raise BadRequestError("引用节点只读，不能直接生成")
-    if node.type == "image" and node.current_result_id is not None:
+    if node.type in ("image", "video") and node.current_result_id is not None:
         cur_res = await db.get(DramaCanvasResult, node.current_result_id)
         if canvas_stage3d.is_stage3d_rendered_snapshot(node, cur_res):
             raise BadRequestError(
                 "该节点为 3D 机位构图参考快照，请在其右侧连接新的图片或视频节点生成成图，"
                 "或使用图像编辑工坊/重新渲染该机位",
                 extra={"code": "stage3d_snapshot_readonly_run"},
+            )
+        if canvas_stage3d.is_stage3d_rendered_video(node, cur_res):
+            raise BadRequestError(
+                "该节点为 3D 导演台导出的预演动画视频，不支持直接 AI 生成；"
+                "可直接加入多轨时间线剪辑，或返回 3D 导演台重新导出",
+                extra={"code": "stage3d_video_readonly_run"},
             )
     node_settings = node.settings or {}
     count = body.count
@@ -670,3 +676,64 @@ async def start_run(
         raise ConflictError("所选模型已删除或替换，请刷新后重新选择", extra={"code": "drama_model_changed"})
     proof = await prepare_task_admission(ctx, actor, KIND, params, model_preflight=model)
     return await task_service.create_task(db, engine, actor_id, KIND, params, admission=proof)
+
+
+async def get_stage3d_video_capabilities(
+    db: AsyncSession,
+    actor_id: int,
+    canvas_id: int,
+) -> CanvasStage3DVideoCapabilitiesOut:
+    """解析当前画布生效视频模型的脱敏能力矩阵（仅输出首尾帧/时长/画幅能力，不泄露模型名或密钥）。"""
+    series, canvas = await canvas_svc.get_canvas(db, actor_id, canvas_id, write=False)
+    try:
+        await project_access.require_project(db, actor_id, series.project_id, "ai.use")
+    except Exception:  # noqa: BLE001
+        return CanvasStage3DVideoCapabilitiesOut(available=False)
+    config_id = await canvas_models.resolve_canvas_model_id(db, canvas.id, actor_id, "video")
+    cfg: AIConfig | None = None
+    if config_id is not None:
+        cfg = await db.scalar(
+            select(AIConfig).where(
+                AIConfig.id == config_id,
+                AIConfig.user_id == actor_id,
+                AIConfig.model_type == "video",
+            )
+        )
+    if cfg is None:
+        cfg = await db.scalar(
+            select(AIConfig)
+            .where(AIConfig.user_id == actor_id, AIConfig.model_type == "video")
+            .order_by(AIConfig.is_default.desc(), AIConfig.id.asc())
+            .limit(1)
+        )
+    if cfg is None:
+        # 协作者授权回退作者默认视频配置（脱敏仅查能力不暴露名称）
+        project = await db.get(Project, series.project_id)
+        allow_owner_fallback = bool(project and getattr(project, "allow_collaborator_owner_models", False))
+        if project is not None and project.user_id != actor_id and allow_owner_fallback:
+            cfg = await db.scalar(
+                select(AIConfig)
+                .where(AIConfig.user_id == project.user_id, AIConfig.model_type == "video")
+                .order_by(AIConfig.is_default.desc(), AIConfig.id.asc())
+                .limit(1)
+            )
+    if cfg is None:
+        return CanvasStage3DVideoCapabilitiesOut(available=False)
+    try:
+        cap = _provider_type(cfg.provider).capabilities(cfg.model)
+    except AIProviderError:
+        return CanvasStage3DVideoCapabilitiesOut(available=False)
+    allowed_durations = (
+        [4, 8, 12, 16, 20]
+        if cfg.provider == "openai_compat"
+        else list(range(cap.durations[0], cap.durations[1] + 1))
+    )
+    return CanvasStage3DVideoCapabilitiesOut(
+        available=True,
+        supports_first_frame=bool(cap.supports_first_frame),
+        supports_last_frame=bool(cap.supports_last_frame),
+        max_images=int(cap.max_images),
+        allowed_durations=allowed_durations,
+        aspect_ratios=list(cap.aspect_ratios),
+        resolutions=list(cap.resolutions),
+    )

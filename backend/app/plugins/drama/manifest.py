@@ -12,6 +12,7 @@ from app.plugins.drama.handlers import DramaHandler
 from app.plugins.drama.image_handler import ImageHandler
 from app.plugins.drama.merge_handler import MergeHandler
 from app.plugins.drama.services.canvas_media import MAX_VIDEO_UPLOAD_BYTES
+from app.plugins.drama.services.canvas_stage3d import MAX_STAGE3D_VIDEO_BUNDLE_BYTES
 from app.plugins.drama.settings import DRAMA_SETTINGS_SCHEMA
 from app.plugins.drama.transfer import TRANSFER_RULES, backup_notice, backup_state, validate_backup
 from app.plugins.drama.video_handler import VideoHandler
@@ -53,6 +54,8 @@ MANIFEST = PluginManifest(
          MAX_VIDEO_UPLOAD_BYTES + MULTIPART_OVERHEAD, "上传文件过大，视频上限为 200MB"),
         ("POST", "/plugins/drama/canvases/{cid}/nodes/{nid}/stage3d-render",
          MAX_COVER_BYTES + MULTIPART_OVERHEAD, "3D 渲染参考图过大，上限为 10MB"),
+        ("POST", "/plugins/drama/canvases/{cid}/nodes/{nid}/stage3d-render-video",
+         MAX_STAGE3D_VIDEO_BUNDLE_BYTES + MULTIPART_OVERHEAD, "3D 动画渲染帧包过大，上限为 50MB"),
     ),
     agent_tools=DRAMA_AGENT_TOOLS,
 )

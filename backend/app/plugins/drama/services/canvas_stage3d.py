@@ -30,11 +30,45 @@ Stage3DPropKind = Literal["floor", "wall", "pillar", "table", "chair", "doorway"
 Stage3DAspectRatio = Literal["16:9", "9:16", "1:1"]
 Stage3DChannel = Literal["clay", "depth"]
 Stage3DOutputMode = Literal["current_node", "new_node"]
-Stage3DPresetKey = Literal["empty", "duel_confrontation", "dialogue_two_shot", "over_shoulder"]
+Stage3DPresetKey = Literal[
+    "empty",
+    "duel_confrontation",
+    "dialogue_two_shot",
+    "over_shoulder",
+    "sword_clash_anim",
+    "chase_dodge_anim",
+]
+Stage3DEasing = Literal["linear", "ease_in_out", "ease_out_snap", "ease_in_rush", "step"]
+Stage3DActionClipKey = Literal[
+    "idle_breathe",
+    "walk_forward",
+    "dash_sprint",
+    "draw_sword_slash",
+    "thrust_lunge",
+    "spin_slash",
+    "guard_retreat",
+    "dodge_sidestep",
+    "knockback_stagger",
+    "turn_look_back",
+]
+Stage3DCameraMotionKey = Literal[
+    "static",
+    "dolly_in",
+    "dolly_out",
+    "orbit_left",
+    "orbit_right",
+    "whip_rise_low",
+]
 
 STAGE3D_MAX_ACTORS = 12
 STAGE3D_MAX_PROPS = 48
 STAGE3D_MAX_CAMERAS = 12
+STAGE3D_ANIM_MIN_DURATION_MS = 500
+STAGE3D_ANIM_MAX_DURATION_MS = 10_000
+STAGE3D_ANIM_VALID_FPS = (15, 24)
+STAGE3D_MAX_KEYFRAMES_PER_TRACK = 32
+STAGE3D_MAX_EXPORT_FRAMES = 240
+MAX_STAGE3D_VIDEO_BUNDLE_BYTES = 50 * 1024 * 1024
 
 _COLOR_LABELS: dict[str, str] = {
     "cobalt": "钴蓝",
@@ -98,7 +132,8 @@ def _bound_float(value: float, lo: float, hi: float, label: str) -> float:
     val = float(value)
     if val < lo or val > hi:
         raise ValueError(f"{label}必须在 {lo:g} 到 {hi:g} 之间")
-    return val
+    # 统一持久化与前端清洗精度至毫单位（精确半偶），防止加载回写触发 409 指纹冲突
+    return int(round(val * 1000.0)) / 1000.0
 
 
 def _make_float(lo: float, hi: float, label: str):
@@ -225,6 +260,126 @@ class Stage3DCamera(_StrictModel):
         return self
 
 
+def _check_time_ms(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("关键帧时间戳必须为整数毫秒")
+    if value < 0 or value > STAGE3D_ANIM_MAX_DURATION_MS:
+        raise ValueError(f"关键帧时间戳必须在 0 到 {STAGE3D_ANIM_MAX_DURATION_MS} 毫秒之间")
+    return value
+
+
+Stage3DTimeMs = Annotated[int, Field(strict=True), AfterValidator(_check_time_ms)]
+
+
+class Stage3DActorKeyframe(_StrictModel):
+    """单个角色在指定时刻的完整位姿与 18-DOF 骨骼快照。"""
+
+    time_ms: Stage3DTimeMs
+    easing: Stage3DEasing = "ease_in_out"
+    position: list[float] = Field(default_factory=lambda: [0.0, 0.0, 0.0])
+    rotation_y: _make_float(-360.0, 360.0, "角色朝向角") = 0.0
+    pose_preset: Stage3DPosePreset = "custom"
+    joints: Stage3DJoints = Field(default_factory=Stage3DJoints)
+
+    @field_validator("position")
+    @classmethod
+    def check_position(cls, value: list[float]) -> list[float]:
+        return _check_vec3(value, lo=-50.0, hi=50.0, y_lo=-5.0, y_hi=20.0, label="角色关键帧坐标")
+
+
+class Stage3DCameraKeyframe(_StrictModel):
+    """单个虚拟机位在指定时刻的运镜位姿与焦段。"""
+
+    time_ms: Stage3DTimeMs
+    easing: Stage3DEasing = "ease_in_out"
+    position: list[float] = Field(default_factory=lambda: [0.0, 1.7, 5.2])
+    target: list[float] = Field(default_factory=lambda: [0.0, 1.2, 0.0])
+    focal_mm: _make_float(16.0, 200.0, "等效焦段") = 50.0
+
+    @field_validator("position")
+    @classmethod
+    def check_position(cls, value: list[float]) -> list[float]:
+        return _check_vec3(value, lo=-80.0, hi=80.0, label="机位关键帧坐标")
+
+    @field_validator("target")
+    @classmethod
+    def check_target(cls, value: list[float]) -> list[float]:
+        return _check_vec3(value, lo=-80.0, hi=80.0, label="机位关键帧目标点")
+
+    @model_validator(mode="after")
+    def check_distance(self):
+        dx = self.position[0] - self.target[0]
+        dy = self.position[1] - self.target[1]
+        dz = self.position[2] - self.target[2]
+        if math.sqrt(dx * dx + dy * dy + dz * dz) < 0.05:
+            raise ValueError("机位关键帧坐标与目标注视点不能重合")
+        return self
+
+
+class Stage3DActorTrack(_StrictModel):
+    actor_id: Stage3DId
+    keyframes: list[Stage3DActorKeyframe] = Field(min_length=1, max_length=STAGE3D_MAX_KEYFRAMES_PER_TRACK)
+
+    @model_validator(mode="after")
+    def check_sorted_unique_times(self):
+        prev = -1
+        for kf in self.keyframes:
+            if kf.time_ms <= prev:
+                raise ValueError("角色动画轨道关键帧必须按时间戳严格递增且不重复")
+            prev = kf.time_ms
+        return self
+
+
+class Stage3DCameraTrack(_StrictModel):
+    camera_id: Stage3DId
+    keyframes: list[Stage3DCameraKeyframe] = Field(min_length=1, max_length=STAGE3D_MAX_KEYFRAMES_PER_TRACK)
+
+    @model_validator(mode="after")
+    def check_sorted_unique_times(self):
+        prev = -1
+        for kf in self.keyframes:
+            if kf.time_ms <= prev:
+                raise ValueError("机位动画轨道关键帧必须按时间戳严格递增且不重复")
+            prev = kf.time_ms
+        return self
+
+
+class Stage3DAnimation(_StrictModel):
+    """持久化于 Stage3DSettings.animation 的时间轴关键帧数据（可选，保持静态节点向后兼容）。"""
+
+    duration_ms: Annotated[
+        int, Field(strict=True, ge=STAGE3D_ANIM_MIN_DURATION_MS, le=STAGE3D_ANIM_MAX_DURATION_MS)
+    ] = 3600
+    fps: Annotated[int, Field(strict=True)] = 24
+    actor_tracks: list[Stage3DActorTrack] = Field(default_factory=list, max_length=STAGE3D_MAX_ACTORS)
+    camera_tracks: list[Stage3DCameraTrack] = Field(default_factory=list, max_length=STAGE3D_MAX_CAMERAS)
+
+    @field_validator("fps")
+    @classmethod
+    def check_fps(cls, value: int) -> int:
+        if isinstance(value, bool) or value not in STAGE3D_ANIM_VALID_FPS:
+            raise ValueError("3D 动画帧率仅支持 15 或 24 fps")
+        return value
+
+    @model_validator(mode="after")
+    def check_track_bounds(self):
+        actor_ids = [t.actor_id for t in self.actor_tracks]
+        if len(actor_ids) != len(set(actor_ids)):
+            raise ValueError("角色动画轨道 actor_id 不能重复")
+        cam_ids = [t.camera_id for t in self.camera_tracks]
+        if len(cam_ids) != len(set(cam_ids)):
+            raise ValueError("机位动画轨道 camera_id 不能重复")
+        for t in self.actor_tracks:
+            for kf in t.keyframes:
+                if kf.time_ms > self.duration_ms:
+                    raise ValueError("角色关键帧时间戳不能超过动画总时长")
+        for t in self.camera_tracks:
+            for kf in t.keyframes:
+                if kf.time_ms > self.duration_ms:
+                    raise ValueError("机位关键帧时间戳不能超过动画总时长")
+        return self
+
+
 class Stage3DSettings(_StrictModel):
     """持久化于 DramaCanvasNode.settings['stage3d'] 的紧凑 3D 场景描述。"""
 
@@ -239,6 +394,7 @@ class Stage3DSettings(_StrictModel):
         min_length=1,
         max_length=STAGE3D_MAX_CAMERAS,
     )
+    animation: Stage3DAnimation | None = None
 
     @model_validator(mode="after")
     def check_uniqueness_and_active_camera(self):
@@ -255,7 +411,24 @@ class Stage3DSettings(_StrictModel):
             self.active_camera_id = self.cameras[0].id
         elif self.active_camera_id not in cam_ids:
             raise ValueError("当前激活机位不存在于机位列表中")
+        if self.animation is not None:
+            actor_id_set = set(actor_ids)
+            cam_id_set = set(cam_ids)
+            for track in self.animation.actor_tracks:
+                if track.actor_id not in actor_id_set:
+                    raise ValueError(f"角色动画轨道引用了不存在的角色 ID：{track.actor_id}")
+            for track in self.animation.camera_tracks:
+                if track.camera_id not in cam_id_set:
+                    raise ValueError(f"机位动画轨道引用了不存在的机位 ID：{track.camera_id}")
         return self
+
+
+def dump_stage3d_settings(model: Stage3DSettings) -> dict[str, Any]:
+    """序列化 Stage3DSettings：未启用动画时省略 animation 键，确保静态节点与旧版结构完全一致。"""
+    data = model.model_dump()
+    if data.get("animation") is None:
+        data.pop("animation", None)
+    return data
 
 
 class Stage3DSpatialActorSummary(_StrictModel):
@@ -275,6 +448,24 @@ class Stage3DSpatialSummary(_StrictModel):
     prop_count: Annotated[int, Field(strict=True, ge=0, le=STAGE3D_MAX_PROPS)] = 0
 
 
+def _check_optional_frame_label(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = _clean_text(value, max_len=40, allow_empty=True, label="关键帧标签")
+    return cleaned or None
+
+
+def _check_optional_client_request_id(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) < 8 or len(cleaned) > 64 or any(not (ch.isalnum() or ch in "-_") for ch in cleaned):
+        raise ValueError("幂等请求标识须为 8~64 位字母、数字、连字符或下划线")
+    return cleaned
+
+
 class Stage3DRenderMetaIn(_StrictModel):
     camera_id: Stage3DId
     channel: Stage3DChannel = "clay"
@@ -285,6 +476,8 @@ class Stage3DRenderMetaIn(_StrictModel):
     target_x: _make_float(-1_000_000.0, 1_000_000.0, "目标 X 坐标") | None = None
     target_y: _make_float(-1_000_000.0, 1_000_000.0, "目标 Y 坐标") | None = None
     target_node_id: Annotated[str, Field(min_length=32, max_length=40)] | None = None
+    time_ms: Stage3DTimeMs | None = None
+    frame_label: Annotated[str | None, AfterValidator(_check_optional_frame_label)] = None
 
     @field_validator("rendered_scene_fingerprint")
     @classmethod
@@ -295,8 +488,42 @@ class Stage3DRenderMetaIn(_StrictModel):
         return cleaned
 
 
+class Stage3DVideoRenderMetaIn(_StrictModel):
+    camera_id: Stage3DId
+    channel: Stage3DChannel = "clay"
+    fps: Annotated[int, Field(strict=True)] = 24
+    duration_ms: Annotated[
+        int, Field(strict=True, ge=STAGE3D_ANIM_MIN_DURATION_MS, le=STAGE3D_ANIM_MAX_DURATION_MS)
+    ]
+    rendered_animation_fingerprint: Annotated[str, Field(min_length=8, max_length=64)]
+    expected_revision: Revision | None = None
+    target_x: _make_float(-1_000_000.0, 1_000_000.0, "目标 X 坐标") | None = None
+    target_y: _make_float(-1_000_000.0, 1_000_000.0, "目标 Y 坐标") | None = None
+    target_node_id: Annotated[str, Field(min_length=32, max_length=40)] | None = None
+    client_request_id: Annotated[str | None, AfterValidator(_check_optional_client_request_id)] = None
+
+    @field_validator("fps")
+    @classmethod
+    def check_fps(cls, value: int) -> int:
+        if isinstance(value, bool) or value not in STAGE3D_ANIM_VALID_FPS:
+            raise ValueError("3D 动画导出帧率仅支持 15 或 24 fps")
+        return value
+
+    @field_validator("rendered_animation_fingerprint")
+    @classmethod
+    def check_fp(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not cleaned or any(ch not in "0123456789abcdef" for ch in cleaned):
+            raise ValueError("动画场景指纹格式无效")
+        return cleaned
+
+
 def default_stage3d_settings(preset: Stage3DPresetKey = "duel_confrontation") -> dict[str, Any]:
     """生成经过严格校验的内置 3D 舞台默认场景 JSON。"""
+    if preset in ("sword_clash_anim", "chase_dodge_anim"):
+        from app.plugins.drama.services import canvas_stage3d_anim
+
+        return canvas_stage3d_anim.build_animated_scene_preset(preset)
     if preset == "empty":
         model = Stage3DSettings(
             active_camera_id="cam-main",
@@ -309,7 +536,7 @@ def default_stage3d_settings(preset: Stage3DPresetKey = "duel_confrontation") ->
                 )
             ],
         )
-        return model.model_dump()
+        return dump_stage3d_settings(model)
 
     if preset == "dialogue_two_shot":
         model = Stage3DSettings(
@@ -362,7 +589,7 @@ def default_stage3d_settings(preset: Stage3DPresetKey = "duel_confrontation") ->
                 ),
             ],
         )
-        return model.model_dump()
+        return dump_stage3d_settings(model)
 
     if preset == "over_shoulder":
         model = Stage3DSettings(
@@ -391,7 +618,7 @@ def default_stage3d_settings(preset: Stage3DPresetKey = "duel_confrontation") ->
                 ),
             ],
         )
-        return model.model_dump()
+        return dump_stage3d_settings(model)
 
     # 默认：duel_confrontation（一高一矮持剑对峙 + 越肩与低仰拍双机位）
     model = Stage3DSettings(
@@ -447,11 +674,11 @@ def default_stage3d_settings(preset: Stage3DPresetKey = "duel_confrontation") ->
             ),
         ],
     )
-    return model.model_dump()
+    return dump_stage3d_settings(model)
 
 
 def strip_stage3d_series_bindings(stage3d: dict[str, Any] | None) -> dict[str, Any]:
-    """跨剧工作流模板保存时剥离单剧专属 character_id，保留角色名称、色板、身高、姿态与机位。"""
+    """跨剧工作流模板保存时剥离单剧专属 character_id，保留角色名称、色板、身高、姿态、机位与动画轨道。"""
     if not isinstance(stage3d, dict):
         return default_stage3d_settings()
     cloned = deepcopy(stage3d)
@@ -460,7 +687,7 @@ def strip_stage3d_series_bindings(stage3d: dict[str, Any] | None) -> dict[str, A
         for actor in actors:
             if isinstance(actor, dict):
                 actor["character_id"] = None
-    return Stage3DSettings.model_validate(cloned).model_dump()
+    return dump_stage3d_settings(Stage3DSettings.model_validate(cloned))
 
 
 def _q(value: float) -> int:
@@ -544,6 +771,22 @@ def is_stage3d_rendered_snapshot(node: Any, cur_result: Any) -> bool:
     )
 
 
+def is_stage3d_rendered_video(node: Any, cur_result: Any) -> bool:
+    """判断是否为由 stage3d 派生的 3D 动态预演视频节点（不可直接 AI 生成，可进时间线剪辑）。"""
+    return (
+        getattr(node, "type", None) == "video"
+        and getattr(node, "ref_type", None) is None
+        and cur_result is not None
+        and getattr(cur_result, "status", None) == "ready"
+        and getattr(cur_result, "source", None) == "rendered"
+    )
+
+
+def is_stage3d_rendered_derived(node: Any, cur_result: Any) -> bool:
+    """判断是否为任意 3D 导演台派生的只读渲染产物节点（静态快照图或预演动画视频）。"""
+    return is_stage3d_rendered_snapshot(node, cur_result) or is_stage3d_rendered_video(node, cur_result)
+
+
 def build_stage3d_spatial_prompt(params: dict[str, Any] | None) -> str:
     """根据服务端持久化的渲染参数与结构化空间摘要，拼装规范化下游空间构图引导词。"""
     if not isinstance(params, dict):
@@ -567,8 +810,18 @@ def build_stage3d_spatial_prompt(params: dict[str, Any] | None) -> str:
         "eye_level": "平视镜头",
     }.get(summary.camera_angle_hint, "平视镜头")
     focal_part = f"{int(round(float(focal_mm)))}mm" if isinstance(focal_mm, int | float) else "50mm"
+    frame_label = str(params.get("frame_label") or "").strip()[:40]
+    time_ms = params.get("time_ms")
+    moment_part = ""
+    if frame_label:
+        moment_part = f"｜{frame_label}"
+    elif isinstance(time_ms, int) and not isinstance(time_ms, bool) and time_ms >= 0:
+        moment_part = f"｜时刻 {time_ms / 1000.0:.2f}s"
 
-    header = f"【3D空间构图参考｜{channel_label}｜{camera_name}｜{angle_label}｜{focal_part}｜{aspect_ratio}】"
+    header = (
+        f"【3D空间构图参考｜{channel_label}｜{camera_name}{moment_part}"
+        f"｜{angle_label}｜{focal_part}｜{aspect_ratio}】"
+    )
     actor_chunks: list[str] = []
     horiz_map = {"left": "画面左侧", "center": "画面中央", "right": "画面右侧"}
     depth_map = {"foreground": "前景", "midground": "中景", "background": "后景"}
@@ -646,39 +899,69 @@ def resolve_upstream_spatial_prompt(
 
 
 def summarize_stage3d_for_agent(node_settings: dict[str, Any] | None, cur_result: Any) -> dict[str, Any]:
-    """为智能体 drama_canvas_get 生成紧凑 3D 舞台摘要（不展开海量骨骼角度，保护 7200 字符预算）。"""
+    """为智能体 drama_canvas_get 与 3D 悬浮面板生成紧凑舞台摘要（含 0-based 索引与动画概要，保护 7200 字符预算）。"""
     st = (node_settings or {}).get("stage3d") if isinstance(node_settings, dict) else None
     if not isinstance(st, dict):
-        return {"actor_count": 0, "prop_count": 0, "cameras": [], "has_render": False}
+        return {"actor_count": 0, "prop_count": 0, "cameras": [], "has_render": False, "has_animation": False}
     actors = st.get("actors") if isinstance(st.get("actors"), list) else []
     props = st.get("props") if isinstance(st.get("props"), list) else []
     cameras = st.get("cameras") if isinstance(st.get("cameras"), list) else []
+    anim = st.get("animation") if isinstance(st.get("animation"), dict) else None
     params = cur_result.params if (cur_result is not None and isinstance(cur_result.params, dict)) else {}
-    return {
+    summary: dict[str, Any] = {
         "actor_count": len(actors),
         "actors": [
             {
+                "index": idx,
                 "name": str(a.get("name") or "")[:24],
                 "bound_character_id": a.get("character_id"),
                 "pose": a.get("pose_preset", "idle"),
+                "right_hand_prop": a.get("right_hand_prop", "none"),
             }
-            for a in actors[:STAGE3D_MAX_ACTORS]
+            for idx, a in enumerate(actors[:STAGE3D_MAX_ACTORS])
             if isinstance(a, dict)
         ],
         "prop_count": len(props),
+        "props": [
+            {
+                "index": idx,
+                "prop_kind": str(p.get("kind") or "box"),
+                "name": str(p.get("name") or "")[:20],
+            }
+            for idx, p in enumerate(props[:12])
+            if isinstance(p, dict)
+        ],
         "active_camera_id": st.get("active_camera_id"),
         "cameras": [
             {
+                "index": idx,
                 "id": str(c.get("id") or "")[:32],
                 "name": str(c.get("name") or "")[:24],
                 "focal_mm": c.get("focal_mm", 50),
                 "aspect_ratio": c.get("aspect_ratio", "16:9"),
             }
-            for c in cameras[:STAGE3D_MAX_CAMERAS]
+            for idx, c in enumerate(cameras[:STAGE3D_MAX_CAMERAS])
             if isinstance(c, dict)
         ],
         "inject_spatial_prompt": bool(st.get("inject_spatial_prompt", True)),
         "has_render": bool(cur_result is not None and cur_result.status == "ready" and cur_result.media_object_id),
         "last_render_camera": params.get("camera_name") if cur_result is not None else None,
         "last_render_channel": params.get("channel") if cur_result is not None else None,
+        "has_animation": anim is not None,
     }
+    if anim is not None:
+        a_tracks = anim.get("actor_tracks") if isinstance(anim.get("actor_tracks"), list) else []
+        c_tracks = anim.get("camera_tracks") if isinstance(anim.get("camera_tracks"), list) else []
+        summary["animation"] = {
+            "duration_ms": anim.get("duration_ms", 3600),
+            "fps": anim.get("fps", 24),
+            "actor_track_count": len(a_tracks),
+            "actor_keyframe_total": sum(
+                len(t.get("keyframes", [])) for t in a_tracks if isinstance(t, dict)
+            ),
+            "camera_track_count": len(c_tracks),
+            "camera_keyframe_total": sum(
+                len(t.get("keyframes", [])) for t in c_tracks if isinstance(t, dict)
+            ),
+        }
+    return summary

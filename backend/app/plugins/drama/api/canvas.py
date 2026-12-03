@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Form, Path, Query, Response, UploadFile
+from fastapi import APIRouter, Form, Path, Query, Request, Response, UploadFile
 
 from app.core.deps import CurrentUser, DbDep, EditorUser, SessionmakerDep, SettingsDep, TaskEngineDep
 from app.plugins.drama.api.episodes import ResourceId
@@ -41,6 +41,7 @@ from app.plugins.drama.canvas_schemas import (
     CanvasSplitGridOut,
     CanvasSplitGridRequest,
     CanvasStage3DRenderOut,
+    CanvasStage3DVideoCapabilitiesOut,
     CanvasSummaryOut,
     CanvasVideoEraseCapabilitiesOut,
     CanvasVideoEraseRequest,
@@ -222,6 +223,34 @@ async def upload_stage3d_render(
     meta: str = Form(..., max_length=32768),
 ):
     return await canvas_media.save_stage3d_render(db, sessionmaker, user.id, cid, nid, file, meta)
+
+
+@router.post(
+    "/canvases/{cid}/nodes/{nid}/stage3d-render-video", status_code=201, response_model=CanvasStage3DRenderOut
+)
+async def upload_stage3d_render_video(
+    cid: ResourceId,
+    nid: NodeId,
+    file: UploadFile,
+    request: Request,
+    user: EditorUser,
+    db: DbDep,
+    sessionmaker: SessionmakerDep,
+    settings: SettingsDep,
+    meta: str = Form(..., max_length=32768),
+):
+    return await canvas_media.save_stage3d_video_render(
+        db, sessionmaker, user.id, cid, nid, file, meta, settings=settings, request=request
+    )
+
+
+@router.get("/canvases/{cid}/stage3d/video-capabilities", response_model=CanvasStage3DVideoCapabilitiesOut)
+async def get_canvas_stage3d_video_capabilities(
+    cid: ResourceId,
+    user: CurrentUser,
+    db: DbDep,
+):
+    return await canvas_run.get_stage3d_video_capabilities(db, user.id, cid)
 
 
 @router.post("/canvases/{cid}/nodes/{nid}/promote", status_code=201, response_model=CanvasPromoteOut)

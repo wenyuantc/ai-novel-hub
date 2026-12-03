@@ -220,6 +220,51 @@ async def extract_poster(path: str | Path, out: str | Path, at: float = 0.5, *, 
     ], deadline=60, settings=settings)
 
 
+async def encode_image_sequence_to_mp4(
+    frame_pattern: str | Path,
+    output_path: str | Path,
+    *,
+    fps: int,
+    width: int,
+    height: int,
+    settings=None,
+    deadline: float = 120.0,
+) -> None:
+    """将本地编号图片帧序列编码为恒定帧率 H.264 yuv420p +faststart 静音 MP4。"""
+    pattern, target = await asyncio.gather(
+        asyncio.to_thread(os.path.abspath, frame_pattern),
+        asyncio.to_thread(os.path.abspath, output_path),
+    )
+    safe_w = max(2, int(width) - (int(width) % 2))
+    safe_h = max(2, int(height) - (int(height) % 2))
+    await _run(
+        "ffmpeg",
+        [
+            "-y",
+            "-framerate",
+            str(int(fps)),
+            "-i",
+            pattern,
+            "-vf",
+            f"scale={safe_w}:{safe_h}:flags=lanczos,format=yuv420p",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            "-an",
+            target,
+        ],
+        deadline=deadline,
+        settings=settings,
+    )
+
+
 async def extract_frame(
     path: str | Path,
     out: str | Path,

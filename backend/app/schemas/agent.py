@@ -16,6 +16,7 @@ class PageContext(BaseModel):
     selection: str | None = Field(default=None, max_length=2000)
     drama_series_id: int | None = Field(default=None, gt=0)
     drama_canvas_id: int | None = Field(default=None, gt=0)
+    drama_stage3d_node_id: str | None = Field(default=None, max_length=40)
     selected_node_ids: list[str] | None = Field(default=None, max_length=50)
 
 

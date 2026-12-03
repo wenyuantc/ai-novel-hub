@@ -33,6 +33,7 @@ from app.plugins.drama.services import (
     canvas_image_edit,
     canvas_refs,
     canvas_run,
+    canvas_stage3d,
     canvas_storyboard,
     videos,
 )
@@ -578,6 +579,19 @@ class CanvasHandler:
             raise NotFoundError("画布节点不存在或类型已变化")
         if node.ref_type is not None:
             raise BadRequestError("引用节点只读，不能直接生成")
+        # 写锁受理阶段复验 3D 派生快照/预演视频身份，彻底堵死并发渲染覆盖普通节点的 TOCTOU 窗口
+        if node.type in ("image", "video") and node.current_result_id is not None:
+            cur_res = await db.get(DramaCanvasResult, node.current_result_id, populate_existing=True)
+            if canvas_stage3d.is_stage3d_rendered_snapshot(node, cur_res):
+                raise BadRequestError(
+                    "该节点为 3D 机位构图参考快照，不支持直接 AI 生成",
+                    extra={"code": "stage3d_snapshot_readonly_run"},
+                )
+            if canvas_stage3d.is_stage3d_rendered_video(node, cur_res):
+                raise BadRequestError(
+                    "该节点为 3D 导演台导出的预演动画视频，不支持直接 AI 生成",
+                    extra={"code": "stage3d_video_readonly_run"},
+                )
         if request.count > 1 and node.type != "image":
             raise BadRequestError("仅图片节点支持多候选并发生成")
 
