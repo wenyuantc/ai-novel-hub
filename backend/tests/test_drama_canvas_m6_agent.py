@@ -299,7 +299,7 @@ def test_drama_agent_tool_schemas_accepted_by_gemini_sdk():
     from app.ai.providers.gemini import _gemini_schema
     from app.plugins.drama.agent_tools import DRAMA_AGENT_TOOLS
 
-    assert len(DRAMA_AGENT_TOOLS) == 10
+    assert len(DRAMA_AGENT_TOOLS) == 11
     for tool in DRAMA_AGENT_TOOLS:
         decl = gtypes.FunctionDeclaration(
             name=tool.name,

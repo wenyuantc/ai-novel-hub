@@ -312,5 +312,13 @@ describe('coalesceCanvasAgentChanges 同批事件归并', () => {
     expect(batch.runChanges.map((c) => c.id)).toEqual([6])
     // 刷新失败时 handled 不应被提前写入，允许下次重放
     expect(handled.size).toBe(1)
+
+    // drama_canvas_design_stage3d 触发 hasStructureEdit 以同步刷新画布
+    const stageBatch = coalesceCanvasAgentChanges(
+      [makeAgentChange({ id: 7, tool_name: 'drama_canvas_design_stage3d', result: { canvas_id: 30, node_id: 'n3d' } })],
+      30,
+      new Set(),
+    )
+    expect(stageBatch.hasStructureEdit).toBe(true)
   })
 })

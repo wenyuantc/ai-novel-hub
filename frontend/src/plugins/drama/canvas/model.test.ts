@@ -5,6 +5,9 @@ import {
   buildForceOverwriteOps,
   buildNoteSettings,
   canAcceptIncoming,
+  isStage3DRenderedDerived,
+  isStage3DRenderedSnapshot,
+  isStage3DRenderedVideo,
   nodeDisplayTitle,
   nodeTypeLabel,
   coalesceOpList,
@@ -536,5 +539,28 @@ describe('严格全序时间线视频收集（6 排列不变性）', () => {
     const cloned = cloneCanvas(after)
     cloned.nodes[0].settings.stage3d!.actors[0].name = '外部修改'
     expect(after.nodes[0].settings.stage3d!.actors[0].name).not.toBe('外部修改')
+
+    const renderedVideo = makeNode('v-3d', 'video', {
+      current_result: {
+        id: 11,
+        node_id: 'v-3d',
+        kind: 'video',
+        text: '',
+        media_object_id: 'm1',
+        poster_object_id: 'p1',
+        duration_ms: 3600,
+        status: 'ready',
+        params: { from_node_id: 's3d' },
+        error_message: '',
+        source: 'rendered',
+        job_id: null,
+        task_id: null,
+        created_at: '',
+        updated_at: '',
+      },
+    })
+    expect(isStage3DRenderedSnapshot(renderedVideo)).toBe(false)
+    expect(isStage3DRenderedVideo(renderedVideo)).toBe(true)
+    expect(isStage3DRenderedDerived(renderedVideo)).toBe(true)
   })
 })

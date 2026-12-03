@@ -66,6 +66,7 @@ describe('智能体时间线与变更', () => {
     expect(externalResult({ ...ext, result: { error: '超时' } })).toEqual({ text: '超时', error: true })
     expect(toolLabel('mcp__dict__look_up')).toBe('外部插件 dict · look_up')
     expect(toolLabel('load_skill')).toBe('加载 Skill')
+    expect(toolLabel('drama_canvas_design_stage3d')).toBe('定制 3D 导演台舞台')
   })
   it('级联 effects 使相关资源刷新；撤销正文同步章节与记忆', () => {
     expect(changedResources([changeFixture({ tool_name: 'delete_character', effects: [{ table: 'relationships', pk: 1, before: {}, after: null }, { table: 'organization_members', pk: 2, before: {}, after: null }] })])).toEqual(expect.arrayContaining(['project', 'characters', 'relationships', 'organizations']))
