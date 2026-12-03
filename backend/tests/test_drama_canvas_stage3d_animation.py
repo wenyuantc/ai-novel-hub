@@ -75,22 +75,22 @@ def test_stage3d_animation_golden_vectors_and_boundary_math():
     # 5. 三级黄金指纹（与前端 stage3d.test.ts 字节级锁死）
     duel = canvas_stage3d.default_stage3d_settings("duel_confrontation")
     assert "animation" not in duel  # 静态场景不得写入 animation 键，保持 v25 零漂移
-    assert canvas_stage3d.compute_stage3d_camera_fingerprint(duel, "cam-ots", "clay") == "be32e70c1d87d0762836aace"
+    assert canvas_stage3d.compute_stage3d_camera_fingerprint(duel, "cam-ots", "clay") == "233de44f1aedb82396f95739"
 
     clash = canvas_stage3d.default_stage3d_settings("sword_clash_anim")
     assert clash["animation"]["duration_ms"] == 3600
     assert clash["animation"]["fps"] == 24
     assert (
         canvas_stage3d_anim.compute_stage3d_frame_fingerprint(clash, "cam-ots", "clay", 0)
-        == "15a0ee3065e6fb5e8cabf14d"
+        == "c7ef0b7d069060f620c2f5d1"
     )
     assert (
         canvas_stage3d_anim.compute_stage3d_frame_fingerprint(clash, "cam-ots", "clay", 1800)
-        == "c5f91e7415b003dd69b41c6a"
+        == "621da99738be65d15ae25dd2"
     )
     assert (
         canvas_stage3d_anim.compute_stage3d_animation_fingerprint(clash, "cam-ots", "clay")
-        == "dab06a37798a9f289a28eecc"
+        == "6427da3aba2890fc53fd1a2e"
     )
 
     # 6. 时刻标签进入下游空间构图提示词（带 frame_label 与仅带 time_ms 两种模式）

@@ -17,6 +17,7 @@ import {
   EyeOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
+  NodeIndexOutlined,
   PictureOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -275,6 +276,7 @@ export default function CanvasStage3DModal({
   )
   const [viewMode, setViewMode] = useState<Stage3DViewMode>(initialCameraId ? 'camera' : 'free')
   const [gizmoMode, setGizmoMode] = useState<Stage3DGizmoMode>('translate')
+  const [showSkeleton, setShowSkeleton] = useState(true)
   const [channel, setChannel] = useState<Stage3DChannel>('clay')
   const [saving, setSaving] = useState(false)
   const [renderingText, setRenderingText] = useState<string | null>(null)
@@ -1565,6 +1567,19 @@ export default function CanvasStage3DModal({
                 </Tooltip>
               </>
             )}
+            {viewMode === 'free' && (
+              <Tooltip title="在自由视角中为当前选中角色叠加显示 3D 关节点与骨骼连线（离屏渲染与导出 MP4 自动隐藏）">
+                <Button
+                  size="small"
+                  type={showSkeleton ? 'primary' : 'default'}
+                  ghost={showSkeleton}
+                  icon={<NodeIndexOutlined />}
+                  onClick={() => setShowSkeleton((v) => !v)}
+                >
+                  骨骼
+                </Button>
+              </Tooltip>
+            )}
           </div>
 
           <div className="drama-stage3d-toolbar-group">
@@ -1828,6 +1843,7 @@ export default function CanvasStage3DModal({
                 selection={selection}
                 viewMode={viewMode}
                 gizmoMode={gizmoMode}
+                showSkeleton={showSkeleton}
                 readOnly={effectiveReadOnly}
                 palette={stagePalette}
                 isPlaying={isPlaying}

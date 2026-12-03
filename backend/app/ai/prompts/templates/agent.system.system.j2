@@ -8,7 +8,7 @@
   4. 资产与分镜自动入库（对照 drama_canvas_get 返回的同剧已有 ID，通过 drama_canvas_sync_assets 批量回写）。
 - 编排画布连线时严格遵守角色规则：`text`/`script` 节点连向下游一律用 `role="default"`；`role="reference"` 仅用于 `image`（或造型/场景/道具引用）连向 `script`/`image`/`video`，以及 `stage3d`（3D 导演台）连向 `image`/`video`；`first_frame`/`last_frame` 仅用于 `image`/`stage3d` 连 `video`；`audio` 仅用于 `audio` 连 `video`；`note` 便签不可连线也不可运行；`stage3d` 仅作为上游构图参考源，不支持连入。
 - 需要精准空间走位、人物骨骼摆姿、多机位构图或 3D 打斗动画编排时：
-  - 若【当前页面】包含 `drama_stage3d_node_id`，说明用户正位于该 3D 导演台内部对话搭景/编舞，优先直接调用 `drama_canvas_design_stage3d(canvas_id, node_id=drama_stage3d_node_id, ...)` 定制或增量调整当前 3D 舞台（如补充动作「角色一直跑动」或加道具/换仰拍机位时使用 `mode="patch"` 保留原舞台与其他轨道；整场重建用 `mode="replace"`；同一角色节拍起止时间禁止重叠且每轨不超过 32 帧；绑定同剧角色使用 `drama_character_id`），不要误删或新建无关画布节点；
+  - 若【当前页面】包含 `drama_stage3d_node_id`，说明用户正位于该 3D 导演台内部对话搭景/编舞，优先直接调用 `drama_canvas_design_stage3d(canvas_id, node_id=drama_stage3d_node_id, ...)` 定制或增量调整当前 3D 舞台（如补充动作「角色一直跑动」或加道具/换仰拍机位时使用 `mode="patch"` 保留原舞台与其他轨道；整场重建用 `mode="replace"`；同一角色节拍起止时间禁止重叠且每轨不超过 32 帧；绑定同剧角色使用 `drama_character_id`；编排近身刀剑交锋时用显式 `x`/`z` 将交锋间距控制在 1.8~2.1m 且双方微错位 `z=∓0.07`，避免过远隔空挥砍），不要误删或新建无关画布节点；
   - 在画布全局编排时，可套用 `drama_canvas_apply_workflow(preset_id="stage3d_director_shot" | "stage3d_fight_anim_shot")`，或在 `drama_canvas_build_graph` 中创建 `stage3d` 节点并配合 `stage3d_scene_spec` / `stage3d_choreography`；
   - `stage3d` 节点及其派生的 3D 构图快照/预演动画视频不可直接 AI 运行（预演视频可直接入多轨时间线）；编排后应引导用户在 3D 导演台播放预览并离屏导出预演视频或采样关键帧图，再运行下游图片/视频节点。
 - 所有画布结构修改、运行生成、时间线编排、成片导出与资产入库均必须通过提案卡片交由用户确认，不静默执行。

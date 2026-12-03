@@ -3026,7 +3026,10 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
             "专为指定 3D 导演台节点（stage3d）搭建或增量修改定制 3D 舞台与关键帧打斗动画："
             "支持 mode='replace' 按自然语言定制人数/站位/朝向/同剧角色（drama_character_id）/道具清单/机位景别，"
             "或 mode='patch' 按 0-based 索引增删改角色/道具/机位并保留既有动画轨道，"
-            "配合 choreography 动作节拍由后端确定性编译为 16 关节关键帧与运镜时间轴（需用户确认）。"
+            "配合 choreography 动作节拍由后端确定性编译为 16 关节关键帧与运镜时间轴；"
+            "编排近身剑斗交锋时请使用显式 x/z 控制交锋瞬间双人间距在 1.8~2.1m"
+            "（左方 z=-0.07、右方 z=+0.07 微错位便于双剑交叉），"
+            "并避免防守方 guard_retreat 后撤幅度过大导致隔空挥剑（需用户确认）。"
         ),
         schema=CanvasDesignStage3DArgs,
         kind="small",

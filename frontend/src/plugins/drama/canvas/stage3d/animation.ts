@@ -376,15 +376,16 @@ const ANIM_POSE_JOINTS: Record<Stage3DPosePreset, Stage3DJoints> = {
   },
   combat_stance: {
     ...DEFAULT_STAGE3D_JOINTS,
-    head_yaw: -10,
+    head_yaw: -8,
     torso_pitch: 12,
-    torso_yaw: 20,
+    torso_yaw: 10,
     l_shoulder_pitch: -46,
     l_shoulder_roll: 24,
     l_elbow_pitch: -78,
-    r_shoulder_pitch: -34,
-    r_shoulder_roll: 20,
-    r_elbow_pitch: -62,
+    r_shoulder_pitch: -38,
+    r_shoulder_roll: 14,
+    r_shoulder_yaw: 10,
+    r_elbow_pitch: -56,
     l_hip_pitch: -26,
     l_hip_roll: 12,
     l_knee_pitch: 34,
@@ -394,16 +395,16 @@ const ANIM_POSE_JOINTS: Record<Stage3DPosePreset, Stage3DJoints> = {
   },
   sword_slash: {
     ...DEFAULT_STAGE3D_JOINTS,
-    head_yaw: 8,
-    torso_pitch: 14,
-    torso_yaw: -22,
-    l_shoulder_pitch: -24,
-    l_shoulder_roll: 28,
+    head_yaw: 4,
+    torso_pitch: 16,
+    torso_yaw: 6,
+    l_shoulder_pitch: -26,
+    l_shoulder_roll: 26,
     l_shoulder_yaw: 14,
-    l_elbow_pitch: -48,
-    r_shoulder_pitch: -110,
-    r_shoulder_roll: 22,
-    r_shoulder_yaw: -26,
+    l_elbow_pitch: -50,
+    r_shoulder_pitch: -62,
+    r_shoulder_roll: 12,
+    r_shoulder_yaw: 14,
     r_elbow_pitch: -24,
     l_hip_pitch: -28,
     l_hip_roll: 8,
@@ -415,17 +416,17 @@ const ANIM_POSE_JOINTS: Record<Stage3DPosePreset, Stage3DJoints> = {
   guard: {
     ...DEFAULT_STAGE3D_JOINTS,
     head_pitch: -6,
-    head_yaw: -8,
-    torso_pitch: 10,
-    torso_yaw: 18,
-    l_shoulder_pitch: -48,
+    head_yaw: -4,
+    torso_pitch: 12,
+    torso_yaw: 6,
+    l_shoulder_pitch: -46,
     l_shoulder_roll: 22,
-    l_shoulder_yaw: 18,
-    l_elbow_pitch: -84,
-    r_shoulder_pitch: -64,
+    l_shoulder_yaw: 16,
+    l_elbow_pitch: -80,
+    r_shoulder_pitch: -44,
     r_shoulder_roll: 16,
-    r_shoulder_yaw: -32,
-    r_elbow_pitch: -74,
+    r_shoulder_yaw: 14,
+    r_elbow_pitch: -56,
     l_hip_pitch: -20,
     l_hip_roll: 10,
     l_knee_pitch: 28,
@@ -604,15 +605,15 @@ export function compileActionClip(
   } else if (action === 'draw_sword_slash') {
     phases = [
       [0, 'ease_in_rush', 'combat_stance', 0, 0, { ...ANIM_POSE_JOINTS.combat_stance }],
-      [0.35, 'ease_out_snap', 'sword_slash', 0, -24, { ...ANIM_POSE_JOINTS.sword_slash, torso_yaw: -36, r_shoulder_pitch: -152, r_shoulder_roll: 34, r_elbow_pitch: -42 }],
-      [0.68, 'ease_in_out', 'sword_slash', 0, 22, { ...ANIM_POSE_JOINTS.sword_slash, torso_pitch: 22, torso_yaw: 32, r_shoulder_pitch: -22, r_shoulder_roll: 14, r_shoulder_yaw: 38, r_elbow_pitch: -16, l_hip_pitch: -38, l_knee_pitch: 46 }],
+      [0.32, 'ease_out_snap', 'sword_slash', 0, -20, { ...ANIM_POSE_JOINTS.sword_slash, torso_pitch: 6, torso_yaw: -28, r_shoulder_pitch: -146, r_shoulder_roll: 28, r_shoulder_yaw: -14, r_elbow_pitch: -40 }],
+      [0.68, 'ease_in_out', 'sword_slash', 0, 4, { ...ANIM_POSE_JOINTS.sword_slash, torso_pitch: 18, torso_yaw: 6, r_shoulder_pitch: -56, r_shoulder_roll: 12, r_shoulder_yaw: 16, r_elbow_pitch: -20, l_hip_pitch: -36, l_knee_pitch: 44 }],
       [1, easing, 'combat_stance', 0, 0, { ...ANIM_POSE_JOINTS.combat_stance }],
     ]
   } else if (action === 'thrust_lunge') {
     phases = [
       [0, 'ease_in_rush', 'combat_stance', 0, 0, { ...ANIM_POSE_JOINTS.combat_stance }],
-      [0.3, 'ease_out_snap', 'combat_stance', 0, -18, { ...ANIM_POSE_JOINTS.combat_stance, torso_pitch: 16, torso_yaw: -24, r_shoulder_pitch: -12, r_elbow_pitch: -110 }],
-      [0.65, 'ease_in_out', 'sword_slash', 0, 16, { ...ANIM_POSE_JOINTS.sword_slash, torso_pitch: 28, torso_yaw: 26, r_shoulder_pitch: -88, r_shoulder_roll: 8, r_shoulder_yaw: 0, r_elbow_pitch: -6, l_hip_pitch: -54, l_knee_pitch: 58, r_hip_pitch: 34, r_knee_pitch: 12 }],
+      [0.3, 'ease_out_snap', 'combat_stance', 0, -16, { ...ANIM_POSE_JOINTS.combat_stance, torso_pitch: 14, torso_yaw: -22, r_shoulder_pitch: -14, r_shoulder_yaw: 6, r_elbow_pitch: -108 }],
+      [0.65, 'ease_in_out', 'sword_slash', 0, 4, { ...ANIM_POSE_JOINTS.sword_slash, torso_pitch: 14, torso_yaw: 6, r_shoulder_pitch: -98, r_shoulder_roll: 8, r_shoulder_yaw: 14, r_elbow_pitch: -8, l_hip_pitch: -48, l_knee_pitch: 54, r_hip_pitch: 30, r_knee_pitch: 14 }],
       [1, easing, 'combat_stance', 0, 0, { ...ANIM_POSE_JOINTS.combat_stance }],
     ]
   } else if (action === 'spin_slash') {
@@ -625,7 +626,7 @@ export function compileActionClip(
   } else if (action === 'guard_retreat') {
     phases = [
       [0, 'ease_out_snap', 'guard', 0, 0, { ...ANIM_POSE_JOINTS.guard }],
-      [0.45, 'ease_in_out', 'guard', 0, 8, { ...ANIM_POSE_JOINTS.guard, torso_pitch: -10, torso_yaw: 26, l_shoulder_pitch: -68, r_shoulder_pitch: -82, l_hip_pitch: -28, l_knee_pitch: 40 }],
+      [0.45, 'ease_in_out', 'guard', 0, 2, { ...ANIM_POSE_JOINTS.guard, torso_pitch: 12, torso_yaw: 6, l_shoulder_pitch: -54, r_shoulder_pitch: -40, r_shoulder_roll: 16, r_shoulder_yaw: 16, r_elbow_pitch: -55, l_hip_pitch: -28, l_knee_pitch: 38 }],
       [1, easing, 'guard', 0, 0, { ...ANIM_POSE_JOINTS.guard }],
     ]
   } else if (action === 'dodge_sidestep') {
@@ -790,15 +791,15 @@ export function createStage3DSceneByPreset(preset: Stage3DPresetKey = 'duel_conf
         {
           actor_id: base.actors[0].id,
           keyframes: mergeBeatsForActor(base.actors[0], [
-            { startMs: 0, endMs: 1300, action: 'dash_sprint', moveDx: 0.65, moveDz: -0.08 },
-            { startMs: 1300, endMs: 3600, action: 'draw_sword_slash', moveDx: 0.35, moveDz: 0 },
+            { startMs: 0, endMs: 1800, action: 'draw_sword_slash', moveDx: 0.16, moveDz: 0 },
+            { startMs: 1800, endMs: 3600, action: 'guard_retreat', moveDx: -0.18, moveDz: 0 },
           ]),
         },
         {
           actor_id: base.actors[1].id,
           keyframes: mergeBeatsForActor(base.actors[1], [
-            { startMs: 0, endMs: 2000, action: 'guard_retreat', moveDx: 0.55, moveDz: 0.1 },
-            { startMs: 2000, endMs: 3600, action: 'thrust_lunge', moveDx: -0.7, moveDz: -0.05 },
+            { startMs: 0, endMs: 1800, action: 'guard_retreat', moveDx: 0.12, moveDz: 0 },
+            { startMs: 1800, endMs: 3600, action: 'thrust_lunge', moveDx: -0.32, moveDz: 0 },
           ]),
         },
       ],

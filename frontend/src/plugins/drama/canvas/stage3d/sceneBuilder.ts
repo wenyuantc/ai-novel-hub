@@ -1,17 +1,30 @@
 /**
  * Three.js 程序化 3D 导演台场景构建器（仅限 stage3d 懒加载分包引入）。
- * - 零外部 .glb/.gltf 模型依赖：全程序化 16 关节（18 自由度，含 3-DOF 肩关节）人形素模 + 7 种手持物 + 9 种 3D-BOX 建筑白模道具；
- * - 零硬编码颜色：全部材质、灯光、辅助线与机位视锥色值来自 theme/palette.ts 的 CanvasStage3DPalette；
- * - 完整递归 dispose，防止切换/卸载时 WebGL 显存泄漏。
+ * - 零外部 .glb/.gltf 模型依赖：全程序化雕塑级 16 关节（18 自由度，含 3-DOF 肩关节）BJD 解剖素模、7 种精雕手持道具与 9 种建筑布景道具；
+ * - 选中角色提供 LibTV 同款半透明 3D 骨骼连线与关节圆点叠加层（支持一键显隐，离屏 Clay/Depth 渲染自动隐藏）；
+ * - 零硬编码颜色：全部材质、灯光、辅助线与机位视锥色值均来自 theme/palette.ts 的 CanvasStage3DPalette；
+ * - 完整递归 dispose 与 60fps 零分配原地姿态/骨骼刷新。
  */
 
 import * as THREE from 'three'
 import type { CanvasStage3DPalette } from '../../../../theme/palette'
+import {
+  buildSculptedForearm,
+  buildSculptedHand,
+  buildSculptedHandProp,
+  buildSculptedHeadAssembly,
+  buildSculptedPelvisAssembly,
+  buildSculptedShinAndFoot,
+  buildSculptedStageProp,
+  buildSculptedThigh,
+  buildSculptedTorsoAssembly,
+  buildSculptedUpperArm,
+  type MannequinMaterials,
+} from './geometryLib'
 import { aspectRatioToResolution, focalMmToVerticalFov } from './schema'
 import type {
   Stage3DActor,
   Stage3DCamera,
-  Stage3DHandProp,
   Stage3DProp,
   Stage3DSelection,
   Stage3DSettings,
@@ -26,16 +39,23 @@ export interface Stage3DPickTarget {
 
 export interface ActorRigRefs {
   root: THREE.Group
+  pelvis: THREE.Group
   torsoPivot: THREE.Group
+  chestAnchor: THREE.Object3D
   headPivot: THREE.Group
+  headAnchor: THREE.Object3D
   lShoulderPivot: THREE.Group
   lElbowPivot: THREE.Group
+  lHandAnchor: THREE.Object3D
   rShoulderPivot: THREE.Group
   rElbowPivot: THREE.Group
+  rHandAnchor: THREE.Object3D
   lHipPivot: THREE.Group
   lKneePivot: THREE.Group
+  lAnkleAnchor: THREE.Object3D
   rHipPivot: THREE.Group
   rKneePivot: THREE.Group
+  rAnkleAnchor: THREE.Object3D
 }
 
 export interface CameraMarkerRefs {
@@ -45,11 +65,21 @@ export interface CameraMarkerRefs {
   lastFocalMm: number
 }
 
+export interface SkeletonOverlayRefs {
+  group: THREE.Group
+  jointDots: THREE.Mesh[]
+  boneLines: THREE.LineSegments
+  bonePositions: Float32Array
+  dotMat: THREE.MeshBasicMaterial
+  lineMat: THREE.LineBasicMaterial
+}
+
 export interface Stage3DSceneHandle {
   scene: THREE.Scene
   floorMesh: THREE.Mesh
   gridHelper: THREE.GridHelper
   selectionRing: THREE.Mesh
+  skeletonOverlay: SkeletonOverlayRefs
   actorsGroup: THREE.Group
   propsGroup: THREE.Group
   camerasGroup: THREE.Group
@@ -65,6 +95,28 @@ export interface Stage3DSceneHandle {
   cameraObjects: Map<string, THREE.Group>
   cameraMarkers: Map<string, CameraMarkerRefs>
 }
+
+// 16 关节点与 15 条骨骼连线拓扑（含脚底地面锚点，呼应 LibTV 交互骨骼示意）
+const SKELETON_JOINT_COUNT = 16
+const SKELETON_BONE_PAIRS: ReadonlyArray<readonly [number, number]> = [
+  [0, 1],   // 地面锚点 -> 骨盆
+  [1, 2],   // 骨盆 -> 胸廓中心
+  [2, 3],   // 胸廓 -> 头部
+  [2, 4],   // 胸廓 -> 左肩
+  [4, 5],   // 左肩 -> 左肘
+  [5, 6],   // 左肘 -> 左腕
+  [2, 7],   // 胸廓 -> 右肩
+  [7, 8],   // 右肩 -> 右肘
+  [8, 9],   // 右肘 -> 右腕
+  [1, 10],  // 骨盆 -> 左髋
+  [10, 11], // 左髋 -> 左膝
+  [11, 12], // 左膝 -> 左踝
+  [1, 13],  // 骨盆 -> 右髋
+  [13, 14], // 右髋 -> 右膝
+  [14, 15], // 右膝 -> 右踝
+]
+
+const _tmpJointPos: THREE.Vector3[] = Array.from({ length: SKELETON_JOINT_COUNT }, () => new THREE.Vector3())
 
 export function disposeObject3D(root: THREE.Object3D): void {
   root.traverse((obj) => {
@@ -95,105 +147,98 @@ function tagPickTarget(obj: THREE.Object3D, target: Stage3DPickTarget): void {
   })
 }
 
-function createClayMaterial(color: string, roughness = 0.72, metalness = 0.04): THREE.MeshStandardMaterial {
+function createClayMaterial(color: string | THREE.Color, roughness = 0.7, metalness = 0.04): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
-    color: new THREE.Color(color),
+    color: color instanceof THREE.Color ? color.clone() : new THREE.Color(color),
     roughness,
     metalness,
   })
 }
 
-function addBoxWithEdges(
-  parent: THREE.Object3D,
-  w: number,
-  h: number,
-  d: number,
-  x: number,
-  y: number,
-  z: number,
-  mat: THREE.Material,
-  edgeMat: THREE.LineBasicMaterial,
-): THREE.Mesh {
-  const geo = new THREE.BoxGeometry(w, h, d)
-  const mesh = new THREE.Mesh(geo, mat)
-  mesh.position.set(x, y, z)
-  mesh.castShadow = true
-  mesh.receiveShadow = true
-  const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), edgeMat)
-  edges.userData.stage3dPropEdge = true
-  mesh.add(edges)
-  parent.add(mesh)
-  return mesh
+function createMannequinMaterials(actor: Stage3DActor, palette: CanvasStage3DPalette): MannequinMaterials {
+  const baseHex = palette.actorColors[actor.color] ?? palette.actorColors.cobalt
+  const baseColor = new THREE.Color(baseHex)
+
+  // 同色系深浅层次（主体素模平滑缎面质感 + 深色凹槽关节 + 微妙雕塑分模线 + 统一色调鞋底）
+  const socketColor = baseColor.clone().multiplyScalar(0.64)
+  const seamColor = baseColor.clone().multiplyScalar(0.5)
+  const soleColor = baseColor.clone().multiplyScalar(0.8)
+
+  const body = new THREE.MeshPhysicalMaterial({
+    color: baseColor,
+    roughness: 0.46,
+    metalness: 0.03,
+    clearcoat: 0.12,
+    clearcoatRoughness: 0.56,
+  })
+  const socket = new THREE.MeshStandardMaterial({
+    color: socketColor,
+    roughness: 0.62,
+    metalness: 0.12,
+  })
+  const seam = new THREE.MeshStandardMaterial({
+    color: seamColor,
+    roughness: 0.7,
+    metalness: 0.08,
+  })
+  const shoeSole = new THREE.MeshStandardMaterial({
+    color: soleColor,
+    roughness: 0.65,
+    metalness: 0.06,
+  })
+  return { body, socket, seam, shoeSole }
 }
 
-function buildHandPropMesh(prop: Stage3DHandProp, palette: CanvasStage3DPalette): THREE.Group | null {
-  if (prop === 'none') return null
+function createSkeletonOverlay(palette: CanvasStage3DPalette): SkeletonOverlayRefs {
   const group = new THREE.Group()
-  const primaryMat = createClayMaterial(palette.handPropColor, 0.48, 0.22)
-  const accentMat = createClayMaterial(palette.handPropAccent, 0.55, 0.18)
+  group.name = 'stage3d-skeleton-overlay'
+  group.visible = false
 
-  if (prop === 'sword') {
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.018, 0.2, 8), accentMat)
-    handle.position.set(0, -0.02, 0.04)
-    handle.rotation.x = Math.PI / 2
-    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.024, 0.032), accentMat)
-    guard.position.set(0, -0.02, 0.15)
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.012, 0.88), primaryMat)
-    blade.position.set(0, -0.02, 0.59)
-    group.add(handle, guard, blade)
-  } else if (prop === 'spear') {
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 1.85, 8), accentMat)
-    shaft.rotation.x = Math.PI / 2
-    shaft.position.set(0, -0.02, 0.42)
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.26, 6), primaryMat)
-    tip.rotation.x = Math.PI / 2
-    tip.position.set(0, -0.02, 1.46)
-    group.add(shaft, tip)
-  } else if (prop === 'dagger') {
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.016, 0.14, 8), accentMat)
-    handle.rotation.x = Math.PI / 2
-    handle.position.set(0, -0.02, 0.04)
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.01, 0.34), primaryMat)
-    blade.position.set(0, -0.02, 0.26)
-    group.add(handle, blade)
-  } else if (prop === 'pistol') {
-    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.11, 0.048), accentMat)
-    grip.position.set(0, -0.04, 0.02)
-    grip.rotation.x = 0.22
-    const barrel = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.048, 0.22), primaryMat)
-    barrel.position.set(0, 0.02, 0.1)
-    group.add(grip, barrel)
-  } else if (prop === 'shield') {
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.04, 16), primaryMat)
-    body.rotation.x = Math.PI / 2
-    body.position.set(0, 0, 0.09)
-    const boss = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), accentMat)
-    boss.position.set(0, 0, 0.12)
-    group.add(body, boss)
-  } else if (prop === 'fan') {
-    const leaf = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.02, 0.012, 10, 1, false, -0.9, 1.8), accentMat)
-    leaf.rotation.x = Math.PI / 2
-    leaf.position.set(0, 0.02, 0.14)
-    group.add(leaf)
-  } else if (prop === 'cup') {
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.032, 0.11, 12), accentMat)
-    body.position.set(0, 0.02, 0.05)
-    group.add(body)
+  const dotMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(palette.skeletonJoint),
+    transparent: true,
+    opacity: 0.9,
+    depthTest: false,
+    depthWrite: false,
+  })
+  const lineMat = new THREE.LineBasicMaterial({
+    color: new THREE.Color(palette.skeletonBone),
+    transparent: true,
+    opacity: 0.74,
+    depthTest: false,
+    depthWrite: false,
+  })
+
+  const dotGeo = new THREE.SphereGeometry(0.036, 12, 10)
+  const jointDots: THREE.Mesh[] = []
+  for (let i = 0; i < SKELETON_JOINT_COUNT; i += 1) {
+    const dot = new THREE.Mesh(dotGeo, dotMat)
+    // 地面锚点与主关节略大，腕踝略小
+    const scale = i === 0 || i === 1 || i === 2 ? 1.1 : i === 6 || i === 9 || i === 12 || i === 15 ? 0.78 : 0.95
+    dot.scale.setScalar(scale)
+    dot.renderOrder = 12
+    dot.userData.stage3dEditorOnly = true
+    group.add(dot)
+    jointDots.push(dot)
   }
 
-  group.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) {
-      o.castShadow = true
-      o.receiveShadow = true
-    }
-  })
-  return group
+  const bonePositions = new Float32Array(SKELETON_BONE_PAIRS.length * 2 * 3)
+  const boneGeo = new THREE.BufferGeometry()
+  boneGeo.setAttribute('position', new THREE.BufferAttribute(bonePositions, 3))
+  const boneLines = new THREE.LineSegments(boneGeo, lineMat)
+  boneLines.frustumCulled = false
+  boneLines.renderOrder = 11
+  boneLines.userData.stage3dEditorOnly = true
+  group.add(boneLines)
+
+  group.userData.stage3dEditorOnly = true
+  return { group, jointDots, boneLines, bonePositions, dotMat, lineMat }
 }
 
 /**
- * 构建程序化 16 关节（18 自由度）人体素模：
- * - 全部关节统一按 Euler('YXZ') 施加角度，支持 3-DOF 肩关节（前举/外展/内外旋）；
- * - 头部带朝前指示面罩，脚掌朝 +Z，站姿脚底严格贴合 y = 0。
+ * 构建程序化雕塑级 16 关节（18 自由度）解剖人形素模：
+ * - 保持与原 pivot 完全一致的旋转中心与 Euler('YXZ') 轴向，100% 兼容所有动作预设、打斗关键帧与指纹；
+ * - 站姿球鞋底面严格贴合 y = 0，正脸朝 +Z。
  */
 export function buildMannequin(actor: Stage3DActor, palette: CanvasStage3DPalette): THREE.Group {
   const root = new THREE.Group()
@@ -202,64 +247,42 @@ export function buildMannequin(actor: Stage3DActor, palette: CanvasStage3DPalett
   root.rotation.set(0, actor.rotation_y * DEG2RAD, 0)
   root.scale.setScalar(actor.height_scale)
 
-  const bodyColor = palette.actorColors[actor.color] ?? palette.actorColors.cobalt
-  const bodyMat = createClayMaterial(bodyColor, 0.64, 0.05)
-  const jointMat = createClayMaterial(palette.actorJointNeutral, 0.72, 0.04)
-  const visorMat = createClayMaterial(palette.actorVisor, 0.42, 0.12)
-
+  const mats = createMannequinMaterials(actor, palette)
+  const handPropPrimaryMat = createClayMaterial(palette.handPropColor, 0.34, 0.38)
+  const handPropAccentMat = createClayMaterial(palette.handPropAccent, 0.52, 0.16)
   const j = actor.joints
 
-  // 骨盆中心（自然站立高度 0.90m）
+  // 1. 骨盆中心（自然站立高度 0.90m）
   const pelvis = new THREE.Group()
   pelvis.position.set(0, 0.9, 0)
   root.add(pelvis)
+  pelvis.add(buildSculptedPelvisAssembly(mats))
 
-  const pelvisMesh = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.13, 0.18), bodyMat)
-  pelvisMesh.castShadow = true
-  pelvisMesh.receiveShadow = true
-  pelvis.add(pelvisMesh)
-
-  // 躯干枢轴（Euler 'YXZ'）
+  // 2. 躯干枢轴（Euler 'YXZ'）
   const torsoPivot = new THREE.Group()
   torsoPivot.position.set(0, 0.06, 0)
   torsoPivot.rotation.order = 'YXZ'
   torsoPivot.rotation.set(j.torso_pitch * DEG2RAD, j.torso_yaw * DEG2RAD, 0)
   pelvis.add(torsoPivot)
+  torsoPivot.add(buildSculptedTorsoAssembly(mats))
 
-  const waist = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.125, 0.16, 12), jointMat)
-  waist.position.set(0, 0.08, 0)
-  waist.castShadow = true
-  torsoPivot.add(waist)
+  const chestAnchor = new THREE.Object3D()
+  chestAnchor.position.set(0, 0.36, 0)
+  torsoPivot.add(chestAnchor)
 
-  const chest = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.32, 0.2), bodyMat)
-  chest.position.set(0, 0.32, 0)
-  chest.castShadow = true
-  chest.receiveShadow = true
-  torsoPivot.add(chest)
-
-  // 颈部与头部枢轴（带朝前指示面罩 +Z）
+  // 3. 颈部与头部枢轴
   const headPivot = new THREE.Group()
   headPivot.position.set(0, 0.52, 0)
   headPivot.rotation.order = 'YXZ'
   headPivot.rotation.set(j.head_pitch * DEG2RAD, j.head_yaw * DEG2RAD, 0)
   torsoPivot.add(headPivot)
+  headPivot.add(buildSculptedHeadAssembly(mats))
 
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.058, 0.08, 10), jointMat)
-  neck.position.set(0, 0.03, 0)
-  headPivot.add(neck)
+  const headAnchor = new THREE.Object3D()
+  headAnchor.position.set(0, 0.16, 0)
+  headPivot.add(headAnchor)
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.112, 16, 14), bodyMat)
-  head.position.set(0, 0.16, 0)
-  head.scale.set(0.92, 1.06, 0.96)
-  head.castShadow = true
-  head.receiveShadow = true
-  headPivot.add(head)
-
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.125, 0.042, 0.045), visorMat)
-  visor.position.set(0, 0.17, 0.095)
-  headPivot.add(visor)
-
-  // 双臂（左=+X，右=-X，朝前=+Z；3-DOF 肩关节 Euler 'YXZ'）
+  // 4. 双臂（左=+X，右=-X，朝前=+Z；3-DOF 肩关节 Euler 'YXZ'）
   const buildArm = (side: 'left' | 'right') => {
     const sign = side === 'left' ? 1 : -1
     const pitch = side === 'left' ? j.l_shoulder_pitch : j.r_shoulder_pitch
@@ -273,50 +296,31 @@ export function buildMannequin(actor: Stage3DActor, palette: CanvasStage3DPalett
     shoulderPivot.rotation.order = 'YXZ'
     shoulderPivot.rotation.set(pitch * DEG2RAD, yaw * DEG2RAD, sign * roll * DEG2RAD)
     torsoPivot.add(shoulderPivot)
-
-    const shoulderBall = new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 10), jointMat)
-    shoulderBall.castShadow = true
-    shoulderPivot.add(shoulderBall)
-
-    const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.04, 0.28, 10), bodyMat)
-    upperArm.position.set(0, -0.14, 0)
-    upperArm.castShadow = true
-    shoulderPivot.add(upperArm)
+    shoulderPivot.add(buildSculptedUpperArm(side, mats))
 
     const elbowPivot = new THREE.Group()
     elbowPivot.position.set(0, -0.28, 0)
     elbowPivot.rotation.order = 'YXZ'
     elbowPivot.rotation.set(elbowPitch * DEG2RAD, 0, 0)
     shoulderPivot.add(elbowPivot)
-
-    const elbowBall = new THREE.Mesh(new THREE.SphereGeometry(0.043, 10, 8), jointMat)
-    elbowBall.castShadow = true
-    elbowPivot.add(elbowBall)
-
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.039, 0.032, 0.26, 10), bodyMat)
-    forearm.position.set(0, -0.13, 0)
-    forearm.castShadow = true
-    elbowPivot.add(forearm)
+    elbowPivot.add(buildSculptedForearm(mats))
 
     const handMount = new THREE.Group()
     handMount.position.set(0, -0.27, 0)
     elbowPivot.add(handMount)
+    handMount.add(buildSculptedHand(side, mats))
 
-    const handBall = new THREE.Mesh(new THREE.SphereGeometry(0.038, 10, 8), jointMat)
-    handBall.castShadow = true
-    handMount.add(handBall)
-
-    const propGroup = buildHandPropMesh(handProp, palette)
+    const propGroup = buildSculptedHandProp(handProp, handPropPrimaryMat, handPropAccentMat)
     if (propGroup) {
       handMount.add(propGroup)
     }
-    return { shoulderPivot, elbowPivot }
+    return { shoulderPivot, elbowPivot, handAnchor: handMount }
   }
 
   const leftArm = buildArm('left')
   const rightArm = buildArm('right')
 
-  // 双腿（左=+X，右=-X）
+  // 5. 双腿（左=+X，右=-X）
   const buildLeg = (side: 'left' | 'right') => {
     const sign = side === 'left' ? 1 : -1
     const hipPitch = side === 'left' ? j.l_hip_pitch : j.r_hip_pitch
@@ -328,37 +332,20 @@ export function buildMannequin(actor: Stage3DActor, palette: CanvasStage3DPalett
     hipPivot.rotation.order = 'YXZ'
     hipPivot.rotation.set(hipPitch * DEG2RAD, 0, sign * hipRoll * DEG2RAD)
     pelvis.add(hipPivot)
-
-    const hipBall = new THREE.Mesh(new THREE.SphereGeometry(0.058, 12, 10), jointMat)
-    hipBall.castShadow = true
-    hipPivot.add(hipBall)
-
-    const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.052, 0.4, 12), bodyMat)
-    thigh.position.set(0, -0.2, 0)
-    thigh.castShadow = true
-    hipPivot.add(thigh)
+    hipPivot.add(buildSculptedThigh(mats))
 
     const kneePivot = new THREE.Group()
     kneePivot.position.set(0, -0.4, 0)
     kneePivot.rotation.order = 'YXZ'
     kneePivot.rotation.set(kneePitch * DEG2RAD, 0, 0)
     hipPivot.add(kneePivot)
+    kneePivot.add(buildSculptedShinAndFoot(mats))
 
-    const kneeBall = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), jointMat)
-    kneeBall.castShadow = true
-    kneePivot.add(kneeBall)
+    const ankleAnchor = new THREE.Object3D()
+    ankleAnchor.position.set(0, -0.376, -0.002)
+    kneePivot.add(ankleAnchor)
 
-    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.049, 0.038, 0.39, 12), bodyMat)
-    shin.position.set(0, -0.195, 0)
-    shin.castShadow = true
-    kneePivot.add(shin)
-
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.06, 0.2), jointMat)
-    foot.position.set(0, -0.42, 0.045)
-    foot.castShadow = true
-    foot.receiveShadow = true
-    kneePivot.add(foot)
-    return { hipPivot, kneePivot }
+    return { hipPivot, kneePivot, ankleAnchor }
   }
 
   const leftLeg = buildLeg('left')
@@ -366,16 +353,23 @@ export function buildMannequin(actor: Stage3DActor, palette: CanvasStage3DPalett
 
   const rig: ActorRigRefs = {
     root,
+    pelvis,
     torsoPivot,
+    chestAnchor,
     headPivot,
+    headAnchor,
     lShoulderPivot: leftArm.shoulderPivot,
     lElbowPivot: leftArm.elbowPivot,
+    lHandAnchor: leftArm.handAnchor,
     rShoulderPivot: rightArm.shoulderPivot,
     rElbowPivot: rightArm.elbowPivot,
+    rHandAnchor: rightArm.handAnchor,
     lHipPivot: leftLeg.hipPivot,
     lKneePivot: leftLeg.kneePivot,
+    lAnkleAnchor: leftLeg.ankleAnchor,
     rHipPivot: rightLeg.hipPivot,
     rKneePivot: rightLeg.kneePivot,
+    rAnkleAnchor: rightLeg.ankleAnchor,
   }
   root.userData.actorRig = rig
 
@@ -383,7 +377,7 @@ export function buildMannequin(actor: Stage3DActor, palette: CanvasStage3DPalett
   return root
 }
 
-/** 构建 9 种 3D-BOX 空间道具（全部本地底部对齐 y = 0，方便按地面坐标直放）。 */
+/** 构建 9 种精雕 3D-BOX 空间道具（底部严格对齐 y = 0，保留所有建筑线脚与倒角层次）。 */
 export function buildStageProp(prop: Stage3DProp, palette: CanvasStage3DPalette): THREE.Group {
   const root = new THREE.Group()
   root.name = `prop:${prop.id}`
@@ -392,89 +386,25 @@ export function buildStageProp(prop: Stage3DProp, palette: CanvasStage3DPalette)
   root.rotation.set(prop.rotation[0] * DEG2RAD, prop.rotation[1] * DEG2RAD, prop.rotation[2] * DEG2RAD)
   root.scale.set(prop.scale[0], prop.scale[1], prop.scale[2])
 
-  const fillColor =
+  const fillHex =
     prop.kind === 'floor'
       ? palette.propFloor
       : prop.kind === 'table' || prop.kind === 'chair'
         ? palette.propWood
         : palette.propFill
-  const mat = createClayMaterial(fillColor, 0.82, 0.02)
+  const bodyColor = new THREE.Color(fillHex)
+  const trimColor = bodyColor.clone().multiplyScalar(0.84)
+
+  const bodyMat = createClayMaterial(bodyColor, 0.72, 0.03)
+  const trimMat = createClayMaterial(trimColor, 0.64, 0.06)
   const edgeMat = new THREE.LineBasicMaterial({
     color: new THREE.Color(palette.propEdge),
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.34,
   })
 
-  switch (prop.kind) {
-    case 'floor':
-    case 'wall':
-    case 'box': {
-      addBoxWithEdges(root, 1, 1, 1, 0, 0.5, 0, mat, edgeMat)
-      break
-    }
-    case 'pillar': {
-      addBoxWithEdges(root, 1.0, 0.08, 1.0, 0, 0.04, 0, mat, edgeMat)
-      const shaftGeo = new THREE.CylinderGeometry(0.38, 0.42, 0.84, 16)
-      const shaft = new THREE.Mesh(shaftGeo, mat)
-      shaft.position.set(0, 0.5, 0)
-      shaft.castShadow = true
-      shaft.receiveShadow = true
-      root.add(shaft)
-      addBoxWithEdges(root, 1.0, 0.08, 1.0, 0, 0.96, 0, mat, edgeMat)
-      break
-    }
-    case 'table': {
-      addBoxWithEdges(root, 1.0, 0.1, 1.0, 0, 0.95, 0, mat, edgeMat)
-      const legOffX = 0.42
-      const legOffZ = 0.42
-      for (const sx of [-1, 1]) {
-        for (const sz of [-1, 1]) {
-          addBoxWithEdges(root, 0.08, 0.9, 0.08, sx * legOffX, 0.45, sz * legOffZ, mat, edgeMat)
-        }
-      }
-      break
-    }
-    case 'chair': {
-      // 座面在 y = 0.48，靠背在 -Z
-      addBoxWithEdges(root, 0.92, 0.08, 0.92, 0, 0.48, 0, mat, edgeMat)
-      addBoxWithEdges(root, 0.92, 0.48, 0.09, 0, 0.76, -0.415, mat, edgeMat)
-      for (const sx of [-1, 1]) {
-        for (const sz of [-1, 1]) {
-          addBoxWithEdges(root, 0.09, 0.44, 0.09, sx * 0.38, 0.22, sz * 0.38, mat, edgeMat)
-        }
-      }
-      break
-    }
-    case 'doorway': {
-      const jambW = 0.14
-      const lintelH = 0.14
-      addBoxWithEdges(root, jambW, 1.0, 1.0, -0.5 + jambW / 2, 0.5, 0, mat, edgeMat)
-      addBoxWithEdges(root, jambW, 1.0, 1.0, 0.5 - jambW / 2, 0.5, 0, mat, edgeMat)
-      addBoxWithEdges(root, 1.0 - jambW * 2, lintelH, 1.0, 0, 1.0 - lintelH / 2, 0, mat, edgeMat)
-      break
-    }
-    case 'window': {
-      const frame = 0.1
-      addBoxWithEdges(root, frame, 1.0, 1.0, -0.5 + frame / 2, 0.5, 0, mat, edgeMat)
-      addBoxWithEdges(root, frame, 1.0, 1.0, 0.5 - frame / 2, 0.5, 0, mat, edgeMat)
-      addBoxWithEdges(root, 1.0, frame, 1.0, 0, frame / 2, 0, mat, edgeMat)
-      addBoxWithEdges(root, 1.0, frame, 1.0, 0, 1.0 - frame / 2, 0, mat, edgeMat)
-      addBoxWithEdges(root, 0.05, 1.0 - frame * 2, 0.35, 0, 0.5, 0, mat, edgeMat)
-      addBoxWithEdges(root, 1.0 - frame * 2, 0.05, 0.35, 0, 0.5, 0, mat, edgeMat)
-      break
-    }
-    case 'stairs': {
-      const steps = 5
-      for (let i = 0; i < steps; i += 1) {
-        const stepH = ((i + 1) / steps)
-        const stepD = 1 / steps
-        const z = -0.5 + stepD * (i + 0.5)
-        addBoxWithEdges(root, 1.0, stepH, stepD, 0, stepH / 2, z, mat, edgeMat)
-      }
-      break
-    }
-  }
-
+  const sculpted = buildSculptedStageProp(prop.kind, bodyMat, trimMat, edgeMat)
+  root.add(sculpted)
   tagPickTarget(root, { kind: 'prop', id: prop.id })
   return root
 }
@@ -490,12 +420,12 @@ export function buildCameraMarker(
   root.position.set(cam.position[0], cam.position[1], cam.position[2])
   root.lookAt(cam.target[0], cam.target[1], cam.target[2])
 
-  const bodyMat = createClayMaterial(isActive ? palette.cameraActiveFrustum : palette.cameraBody, 0.5, 0.15)
+  const bodyMat = createClayMaterial(isActive ? palette.cameraActiveFrustum : palette.cameraBody, 0.45, 0.2)
   const body = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.16, 0.32), bodyMat)
   root.add(body)
 
   // Three.js Object3D.lookAt 对非 Camera 对象使 +Z 指向目标
-  const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 0.14, 12), bodyMat)
+  const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.075, 0.14, 14), bodyMat)
   lens.rotation.x = Math.PI / 2
   lens.position.set(0, 0, 0.21)
   root.add(lens)
@@ -542,14 +472,15 @@ export function createStage3DScene(palette: CanvasStage3DPalette): Stage3DSceneH
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(palette.viewportBg)
 
+  // 三点影棚布光 + 柔和半球光，突出雕塑肌肉曲面与建筑倒角立体感
   const hemi = new THREE.HemisphereLight(
     new THREE.Color(palette.hemisphereSky),
     new THREE.Color(palette.hemisphereGround),
-    0.95,
+    0.85,
   )
   scene.add(hemi)
 
-  const key = new THREE.DirectionalLight(new THREE.Color(palette.keyLight), 1.45)
+  const key = new THREE.DirectionalLight(new THREE.Color(palette.keyLight), 1.6)
   key.position.set(5.5, 9.5, 6.2)
   key.castShadow = true
   key.shadow.mapSize.set(1024, 1024)
@@ -559,14 +490,14 @@ export function createStage3DScene(palette: CanvasStage3DPalette): Stage3DSceneH
   key.shadow.camera.right = 10
   key.shadow.camera.top = 10
   key.shadow.camera.bottom = -10
-  key.shadow.bias = -0.0005
+  key.shadow.bias = -0.0004
   scene.add(key)
 
-  const fill = new THREE.DirectionalLight(new THREE.Color(palette.fillLight), 0.55)
+  const fill = new THREE.DirectionalLight(new THREE.Color(palette.fillLight), 0.62)
   fill.position.set(-6.0, 4.5, 4.0)
   scene.add(fill)
 
-  const rim = new THREE.DirectionalLight(new THREE.Color(palette.rimLight), 0.5)
+  const rim = new THREE.DirectionalLight(new THREE.Color(palette.rimLight), 0.72)
   rim.position.set(0.5, 6.5, -7.5)
   scene.add(rim)
 
@@ -589,17 +520,22 @@ export function createStage3DScene(palette: CanvasStage3DPalette): Stage3DSceneH
   gridHelper.userData.stage3dEditorOnly = true
   scene.add(gridHelper)
 
-  const ringGeo = new THREE.RingGeometry(0.46, 0.54, 32)
+  const ringGeo = new THREE.RingGeometry(0.47, 0.515, 56)
   const ringMat = new THREE.MeshBasicMaterial({
     color: new THREE.Color(palette.selectionOutline),
     side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.92,
   })
   const selectionRing = new THREE.Mesh(ringGeo, ringMat)
   selectionRing.rotation.x = -Math.PI / 2
-  selectionRing.position.y = 0.015
+  selectionRing.position.y = 0.014
   selectionRing.visible = false
   selectionRing.userData.stage3dEditorOnly = true
   scene.add(selectionRing)
+
+  const skeletonOverlay = createSkeletonOverlay(palette)
+  scene.add(skeletonOverlay.group)
 
   const actorsGroup = new THREE.Group()
   actorsGroup.name = 'stage3d-actors'
@@ -614,6 +550,7 @@ export function createStage3DScene(palette: CanvasStage3DPalette): Stage3DSceneH
     floorMesh,
     gridHelper,
     selectionRing,
+    skeletonOverlay,
     actorsGroup,
     propsGroup,
     camerasGroup,
@@ -637,6 +574,9 @@ export function applyStage3DTheme(handle: Stage3DSceneHandle, palette: CanvasSta
   handle.lights.rim.color.set(palette.rimLight)
   const ringMat = handle.selectionRing.material as THREE.MeshBasicMaterial
   ringMat.color.set(palette.selectionOutline)
+  handle.skeletonOverlay.dotMat.color.set(palette.skeletonJoint)
+  handle.skeletonOverlay.lineMat.color.set(palette.skeletonBone)
+
   // GridHelper 顶点色需重建替换
   const oldGrid = handle.gridHelper
   const newGrid = new THREE.GridHelper(
@@ -670,6 +610,7 @@ export function syncStage3DScene(
   settings: Stage3DSettings,
   selection: Stage3DSelection,
   palette: CanvasStage3DPalette,
+  showSkeleton = false,
 ): void {
   clearGroup(handle.actorsGroup)
   clearGroup(handle.propsGroup)
@@ -703,6 +644,7 @@ export function syncStage3DScene(
   }
 
   updateSelectionRing(handle, settings, selection)
+  updateSkeletonOverlay(handle, selection, showSkeleton)
 }
 
 function updateCameraFrustumVerticesInPlace(marker: CameraMarkerRefs, focalMm: number): void {
@@ -715,7 +657,6 @@ function updateCameraFrustumVerticesInPlace(marker: CameraMarkerRefs, focalMm: n
   const d = 1.1
   const h = Math.tan(fovRad / 2) * d
   const w = h * ratio
-  // 8 条线段共 16 个顶点，顺序与 buildCameraMarker 保持严格一致
   posAttr.setXYZ(0, 0, 0, 0)
   posAttr.setXYZ(1, -w, h, d)
   posAttr.setXYZ(2, 0, 0, 0)
@@ -735,13 +676,71 @@ function updateCameraFrustumVerticesInPlace(marker: CameraMarkerRefs, focalMm: n
   posAttr.needsUpdate = true
 }
 
+/** 60fps 原地刷新选中角色的 3D 骨骼连线与关节圆点（零新对象分配）。 */
+export function updateSkeletonOverlay(
+  handle: Stage3DSceneHandle,
+  selection: Stage3DSelection,
+  showSkeleton: boolean,
+): void {
+  const overlay = handle.skeletonOverlay
+  if (!showSkeleton || !selection || selection.kind !== 'actor') {
+    overlay.group.visible = false
+    return
+  }
+  const rig = handle.actorRigs.get(selection.id)
+  if (!rig) {
+    overlay.group.visible = false
+    return
+  }
+  rig.root.updateMatrixWorld(true)
+
+  _tmpJointPos[0].set(rig.root.position.x, Math.max(0.02, rig.root.position.y + 0.02), rig.root.position.z)
+  rig.pelvis.getWorldPosition(_tmpJointPos[1])
+  rig.chestAnchor.getWorldPosition(_tmpJointPos[2])
+  rig.headAnchor.getWorldPosition(_tmpJointPos[3])
+  rig.lShoulderPivot.getWorldPosition(_tmpJointPos[4])
+  rig.lElbowPivot.getWorldPosition(_tmpJointPos[5])
+  rig.lHandAnchor.getWorldPosition(_tmpJointPos[6])
+  rig.rShoulderPivot.getWorldPosition(_tmpJointPos[7])
+  rig.rElbowPivot.getWorldPosition(_tmpJointPos[8])
+  rig.rHandAnchor.getWorldPosition(_tmpJointPos[9])
+  rig.lHipPivot.getWorldPosition(_tmpJointPos[10])
+  rig.lKneePivot.getWorldPosition(_tmpJointPos[11])
+  rig.lAnkleAnchor.getWorldPosition(_tmpJointPos[12])
+  rig.rHipPivot.getWorldPosition(_tmpJointPos[13])
+  rig.rKneePivot.getWorldPosition(_tmpJointPos[14])
+  rig.rAnkleAnchor.getWorldPosition(_tmpJointPos[15])
+
+  for (let i = 0; i < SKELETON_JOINT_COUNT; i += 1) {
+    overlay.jointDots[i].position.copy(_tmpJointPos[i])
+  }
+
+  const posBuf = overlay.bonePositions
+  for (let b = 0; b < SKELETON_BONE_PAIRS.length; b += 1) {
+    const [aIdx, bIdx] = SKELETON_BONE_PAIRS[b]
+    const pa = _tmpJointPos[aIdx]
+    const pb = _tmpJointPos[bIdx]
+    const off = b * 6
+    posBuf[off] = pa.x
+    posBuf[off + 1] = pa.y
+    posBuf[off + 2] = pa.z
+    posBuf[off + 3] = pb.x
+    posBuf[off + 4] = pb.y
+    posBuf[off + 5] = pb.z
+  }
+  const attr = overlay.boneLines.geometry.getAttribute('position') as THREE.BufferAttribute
+  attr.needsUpdate = true
+  overlay.group.visible = true
+}
+
 /**
- * 60fps 零几何体分配原地姿态更新：直接修改已缓存的骨骼枢轴、道具变换、机位视锥与选中光环。
+ * 60fps 零几何体分配原地姿态更新：直接修改已缓存的骨骼枢轴、道具变换、机位视锥、选中光环与骨骼叠加层。
  */
 export function applyStage3DEvaluatedPose(
   handle: Stage3DSceneHandle,
   evaluated: Stage3DSettings,
   selection: Stage3DSelection,
+  showSkeleton = false,
 ): void {
   for (const actor of evaluated.actors) {
     const rig = handle.actorRigs.get(actor.id)
@@ -788,6 +787,7 @@ export function applyStage3DEvaluatedPose(
   }
 
   updateSelectionRing(handle, evaluated, selection)
+  updateSkeletonOverlay(handle, selection, showSkeleton)
 }
 
 export function updateSelectionRing(
@@ -805,7 +805,7 @@ export function updateSelectionRing(
       handle.selectionRing.visible = false
       return
     }
-    handle.selectionRing.position.set(actor.position[0], Math.max(0.015, actor.position[1] + 0.015), actor.position[2])
+    handle.selectionRing.position.set(actor.position[0], Math.max(0.014, actor.position[1] + 0.014), actor.position[2])
     handle.selectionRing.scale.setScalar(Math.max(0.75, actor.height_scale))
     handle.selectionRing.visible = true
     return
@@ -817,7 +817,7 @@ export function updateSelectionRing(
       return
     }
     const radius = Math.max(0.6, Math.hypot(prop.scale[0], prop.scale[2]) * 0.55)
-    handle.selectionRing.position.set(prop.position[0], Math.max(0.015, prop.position[1] + 0.015), prop.position[2])
+    handle.selectionRing.position.set(prop.position[0], Math.max(0.014, prop.position[1] + 0.014), prop.position[2])
     handle.selectionRing.scale.setScalar(radius)
     handle.selectionRing.visible = true
     return

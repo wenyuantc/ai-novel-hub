@@ -1,8 +1,10 @@
 /// <reference types="node" />
 import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
 import type { AgentChange, Task } from '../../../../api/types'
+import { chartPalette } from '../../../../theme/palette'
 import {
   canVerifySingleStepUndo,
   evaluateAutoConfirmStage3DChange,
@@ -17,19 +19,30 @@ import {
   computeStage3DAnimationFingerprint,
   computeStage3DFrameFingerprint,
   createStage3DSceneByPreset,
+  evaluateStage3DAtTime,
   expectedFrameCount,
   lerpAngleDeg,
   packS3dfFrameBundle,
   safeProjectCameraPosition,
   sampleFrameTimestamps,
 } from './animation'
+import { createAnatomicalLoft } from './geometryLib'
 import {
   DEFAULT_STAGE3D_JOINTS,
+  STAGE3D_HAND_PROP_OPTIONS,
   STAGE3D_JOINT_CONSTRAINTS,
   STAGE3D_POSE_PRESETS,
+  STAGE3D_PROP_CATALOG,
   createDefaultStage3DSettings,
   mirrorPoseJoints,
 } from './presets'
+import {
+  buildMannequin,
+  buildStageProp,
+  createStage3DScene,
+  disposeStage3DScene,
+  syncStage3DScene,
+} from './sceneBuilder'
 import {
   aspectRatioToResolution,
   canonicalJsonForHash,
@@ -89,9 +102,10 @@ describe('Stage3D 动作预设、3-DOF 肩关节镜像与参数规范化', () =>
   it('深拷贝、工作流剥离 character_id 与异常值清洗隔离可变引用', () => {
     const base = createDefaultStage3DSettings('duel_confrontation')
     base.actors[0].character_id = 88
+    const origYaw = base.actors[0].joints.l_shoulder_yaw
     const cloned = cloneStage3DSettings(base)
     cloned.actors[0].joints.l_shoulder_yaw = 42
-    expect(base.actors[0].joints.l_shoulder_yaw).toBe(12)
+    expect(base.actors[0].joints.l_shoulder_yaw).toBe(origYaw)
 
     const stripped = stripStage3DCharacterBindings(base)
     expect(stripped.actors[0].character_id).toBeNull()
@@ -160,22 +174,22 @@ describe('Stage3D 焦段↔FOV、视图空间线性深度边界与空间投影�
 describe('Stage3D 跨语言动画与指纹黄金向量、S3DF 打包及能力感知建链', () => {
   it('静态、单帧与全动画三级指纹与 Python canvas_stage3d_anim 逐位一致', () => {
     const duel = createDefaultStage3DSettings('duel_confrontation')
-    expect(computeStage3DCameraFingerprint(duel, 'cam-ots', 'clay')).toBe('be32e70c1d87d0762836aace')
-    expect(computeStage3DCameraFingerprint(duel, 'cam-low', 'depth')).toBe('fbc1e76dafe4d3dfde74da55')
+    expect(computeStage3DCameraFingerprint(duel, 'cam-ots', 'clay')).toBe('233de44f1aedb82396f95739')
+    expect(computeStage3DCameraFingerprint(duel, 'cam-low', 'depth')).toBe('8118e470080b838fa6a3faec')
 
     const clash = createStage3DSceneByPreset('sword_clash_anim')
     expect(clash.animation?.duration_ms).toBe(3600)
     expect(clash.animation?.fps).toBe(24)
-    expect(computeStage3DFrameFingerprint(clash, 'cam-ots', 'clay', 0)).toBe('15a0ee3065e6fb5e8cabf14d')
-    expect(computeStage3DFrameFingerprint(clash, 'cam-ots', 'clay', 1800)).toBe('c5f91e7415b003dd69b41c6a')
-    expect(computeStage3DAnimationFingerprint(clash, 'cam-ots', 'clay')).toBe('dab06a37798a9f289a28eecc')
+    expect(computeStage3DFrameFingerprint(clash, 'cam-ots', 'clay', 0)).toBe('c7ef0b7d069060f620c2f5d1')
+    expect(computeStage3DFrameFingerprint(clash, 'cam-ots', 'clay', 1800)).toBe('621da99738be65d15ae25dd2')
+    expect(computeStage3DAnimationFingerprint(clash, 'cam-ots', 'clay')).toBe('6427da3aba2890fc53fd1a2e')
 
     // 仅修改无关编辑器偏好或另一机位，不得改变 cam-ots 的静态或动画指纹
     const modified = cloneStage3DSettings(duel)
     modified.grid_snap = false
     modified.active_camera_id = 'cam-wide'
     modified.cameras.find((c) => c.id === 'cam-low')!.position[0] += 2.5
-    expect(computeStage3DCameraFingerprint(modified, 'cam-ots', 'clay')).toBe('be32e70c1d87d0762836aace')
+    expect(computeStage3DCameraFingerprint(modified, 'cam-ots', 'clay')).toBe('233de44f1aedb82396f95739')
   })
 
   it('IEEE 半偶数舍入、整数帧数、正模最短角弧与边界安全机位投影严格对齐 Python', () => {
@@ -421,13 +435,172 @@ describe('Stage3DAgentDock 状态机：6 重自动确认门禁、两阶段输入
   })
 })
 
+describe('Stage3D 雕塑级素模几何体、道具与 3D 骨骼叠加层', () => {
+  it('createAnatomicalLoft 生成无 NaN、外法线严格朝外且环周无缝的闭合曲面', () => {
+    const geo = createAnatomicalLoft(
+      [
+        { y: -0.2, rx: 0.08, rz: 0.08 },
+        { y: 0.0, rx: 0.12, rz: 0.1 },
+        { y: 0.2, rx: 0.07, rz: 0.07 },
+      ],
+      16,
+    )
+    const pos = geo.getAttribute('position')
+    const norm = geo.getAttribute('normal')
+    expect(pos.count).toBe(3 * 16 + 2)
+    let outwardCount = 0
+    for (let i = 0; i < pos.count; i += 1) {
+      const x = pos.getX(i)
+      const y = pos.getY(i)
+      const z = pos.getZ(i)
+      const nx = norm.getX(i)
+      const ny = norm.getY(i)
+      const nz = norm.getZ(i)
+      expect(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)).toBe(true)
+      // 相对中心点 (0, 0, 0) 的方向与法线点积必须为正
+      if (x * nx + y * ny + z * nz > 0) {
+        outwardCount += 1
+      }
+    }
+    expect(outwardCount).toBe(pos.count)
+    geo.dispose()
+  })
+
+  it('雕塑人偶站姿鞋底严格贴地 y=0，且 7 种手持道具与 9 种建筑道具全部正确构建', () => {
+    const palette = chartPalette('light').canvasStage3d
+    const scene = createDefaultStage3DSettings()
+    const baseActor = {
+      ...scene.actors[0],
+      position: [0, 0, 0] as [number, number, number],
+      rotation_y: 0,
+      height_scale: 1,
+      joints: { ...DEFAULT_STAGE3D_JOINTS },
+      left_hand_prop: 'none' as const,
+      right_hand_prop: 'none' as const,
+    }
+    const standing = buildMannequin(baseActor, palette)
+    standing.updateMatrixWorld(true)
+    const box = new THREE.Box3().setFromObject(standing)
+    expect(Math.abs(box.min.y)).toBeLessThan(0.005)
+    expect(box.max.y).toBeGreaterThan(1.65)
+    expect(box.max.y).toBeLessThan(1.85)
+
+    for (const opt of STAGE3D_HAND_PROP_OPTIONS) {
+      const armed = buildMannequin({ ...baseActor, right_hand_prop: opt.key }, palette)
+      armed.updateMatrixWorld(true)
+      let meshCount = 0
+      armed.traverse((o) => {
+        if ((o as THREE.Mesh).isMesh) meshCount += 1
+      })
+      expect(meshCount).toBeGreaterThan(20)
+    }
+
+    for (const item of STAGE3D_PROP_CATALOG) {
+      const propObj = buildStageProp(
+        {
+          id: `prop-${item.kind}`,
+          name: item.label,
+          kind: item.kind,
+          position: [0, 0, 0],
+          rotation: [0, 0, 0],
+          scale: [1, 1, 1],
+        },
+        palette,
+      )
+      propObj.updateMatrixWorld(true)
+      const pBox = new THREE.Box3().setFromObject(propObj)
+      expect(pBox.min.y).toBeGreaterThanOrEqual(-0.005)
+      expect(pBox.max.y).toBeGreaterThan(0.8)
+    }
+  })
+
+  it('duel_confrontation 与 sword_clash_anim 实际 3D 剑刃在空间中真实交锋相交（防隔空挥剑）', () => {
+    const palette = chartPalette('light').canvasStage3d
+    const segDist = (p1: THREE.Vector3, q1: THREE.Vector3, p2: THREE.Vector3, q2: THREE.Vector3) => {
+      const d1 = q1.clone().sub(p1)
+      const d2 = q2.clone().sub(p2)
+      const r = p1.clone().sub(p2)
+      const a = d1.dot(d1)
+      const e = d2.dot(d2)
+      const f = d2.dot(r)
+      const c = d1.dot(r)
+      const b = d1.dot(d2)
+      const denom = a * e - b * b
+      let s = Math.abs(denom) > 1e-8 ? Math.max(0, Math.min(1, (b * f - c * e) / denom)) : 0
+      let t = (b * s + f) / e
+      if (t < 0) {
+        t = 0
+        s = Math.max(0, Math.min(1, -c / a))
+      } else if (t > 1) {
+        t = 1
+        s = Math.max(0, Math.min(1, (b - c) / a))
+      }
+      return p1.clone().addScaledVector(d1, s).distanceTo(p2.clone().addScaledVector(d2, t))
+    }
+
+    const extractRightSwordSegment = (actorObj: THREE.Group): [THREE.Vector3, THREE.Vector3] => {
+      actorObj.updateMatrixWorld(true)
+      const rig = actorObj.userData.actorRig as { rHandAnchor: THREE.Group }
+      // rHandAnchor 子节点顺序：[sculptedHand, handPropGroup]，其内第一个子节点为握持 holder
+      const propGroup = rig.rHandAnchor.children[1]
+      const holder = propGroup.children[0]
+      const hilt = new THREE.Vector3(0, 0, 0.13).applyMatrix4(holder.matrixWorld)
+      const tip = new THREE.Vector3(0, 0, 1.05).applyMatrix4(holder.matrixWorld)
+      return [hilt, tip]
+    }
+
+    const duel = createDefaultStage3DSettings('duel_confrontation')
+    const [aHilt, aTip] = extractRightSwordSegment(buildMannequin(duel.actors[0], palette))
+    const [bHilt, bTip] = extractRightSwordSegment(buildMannequin(duel.actors[1], palette))
+    expect(segDist(aHilt, aTip, bHilt, bTip)).toBeLessThan(0.03)
+
+    const clash = createStage3DSceneByPreset('sword_clash_anim')
+    let minFirstHalf = Number.POSITIVE_INFINITY
+    let minSecondHalf = Number.POSITIVE_INFINITY
+    for (let ms = 400; ms <= 3400; ms += 40) {
+      const ev = evaluateStage3DAtTime(clash, ms)
+      const [h1, t1] = extractRightSwordSegment(buildMannequin(ev.actors[0], palette))
+      const [h2, t2] = extractRightSwordSegment(buildMannequin(ev.actors[1], palette))
+      const d = segDist(h1, t1, h2, t2)
+      if (ms <= 1800) minFirstHalf = Math.min(minFirstHalf, d)
+      else minSecondHalf = Math.min(minSecondHalf, d)
+    }
+    expect(minFirstHalf).toBeLessThan(0.08)
+    expect(minSecondHalf).toBeLessThan(0.05)
+  })
+
+  it('3D 骨骼叠加层仅在自由视角选中角色且开启时可见，并全量标记 stage3dEditorOnly 防止泄漏离屏渲染', () => {
+    const palette = chartPalette('dark').canvasStage3d
+    const settings = createDefaultStage3DSettings()
+    const handle = createStage3DScene(palette)
+    try {
+      const actorSel = { kind: 'actor' as const, id: settings.actors[0].id }
+      syncStage3DScene(handle, settings, actorSel, palette, true)
+      expect(handle.skeletonOverlay.group.visible).toBe(true)
+      expect(handle.skeletonOverlay.jointDots).toHaveLength(16)
+      handle.skeletonOverlay.group.traverse((obj) => {
+        expect(obj.userData.stage3dEditorOnly).toBe(true)
+      })
+
+      syncStage3DScene(handle, settings, actorSel, palette, false)
+      expect(handle.skeletonOverlay.group.visible).toBe(false)
+
+      syncStage3DScene(handle, settings, null, palette, true)
+      expect(handle.skeletonOverlay.group.visible).toBe(false)
+    } finally {
+      disposeStage3DScene(handle)
+    }
+  })
+})
+
 describe('Stage3D 目录全量文件动态零硬编码色值扫描', () => {
-  it('自动发现 stage3d/ 下全部源码文件（含新增时间线与 AI 搭景面板）均无硬编码颜色', () => {
+  it('自动发现 stage3d/ 下全部源码文件（含雕塑几何库、时间线与 AI 搭景面板）均无硬编码颜色', () => {
     const dir = fileURLToPath(new URL('./', import.meta.url))
     const files = readdirSync(dir).filter(
       (f) => (f.endsWith('.ts') || f.endsWith('.tsx') || f.endsWith('.css')) && !f.endsWith('.test.ts'),
     )
-    expect(files.length).toBeGreaterThanOrEqual(11)
+    expect(files.length).toBeGreaterThanOrEqual(12)
+    expect(files).toContain('geometryLib.ts')
     expect(files).toContain('Stage3DTimeline.tsx')
     expect(files).toContain('Stage3DAgentDock.tsx')
     expect(files).toContain('agentDockState.ts')

@@ -150,6 +150,8 @@ export interface CanvasStage3DPalette {
   propWood: string
   propEdge: string
   selectionOutline: string
+  skeletonJoint: string
+  skeletonBone: string
   cameraBody: string
   cameraFrustum: string
   cameraActiveFrustum: string
@@ -340,6 +342,8 @@ const LIGHT: ChartPalette = {
     propWood: '#b39574',
     propEdge: '#7d8a80',
     selectionOutline: '#285548',
+    skeletonJoint: '#16b8c9',
+    skeletonBone: '#2bc9d6',
     cameraBody: '#344740',
     cameraFrustum: '#56756b',
     cameraActiveFrustum: '#c96f24',
@@ -481,6 +485,8 @@ const DARK: ChartPalette = {
     propWood: '#8c7258',
     propEdge: '#8a9c90',
     selectionOutline: '#a9c6af',
+    skeletonJoint: '#5ef0f8',
+    skeletonBone: '#72ecf4',
     cameraBody: '#b6c9be',
     cameraFrustum: '#7d9e90',
     cameraActiveFrustum: '#f0a24b',

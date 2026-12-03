@@ -21,6 +21,7 @@ import {
   createStage3DScene,
   disposeStage3DScene,
   syncStage3DScene,
+  updateSkeletonOverlay,
   type Stage3DPickTarget,
   type Stage3DSceneHandle,
 } from './sceneBuilder'
@@ -45,6 +46,7 @@ export interface Stage3DViewportProps {
   selection: Stage3DSelection
   viewMode: Stage3DViewMode
   gizmoMode: Stage3DGizmoMode
+  showSkeleton?: boolean
   readOnly: boolean
   palette: CanvasStage3DPalette
   isPlaying: boolean
@@ -66,6 +68,7 @@ export default function Stage3DViewport({
   selection,
   viewMode,
   gizmoMode,
+  showSkeleton = true,
   readOnly,
   palette,
   isPlaying,
@@ -126,6 +129,7 @@ export default function Stage3DViewport({
     selection,
     viewMode,
     gizmoMode,
+    showSkeleton,
     readOnly,
     palette,
     isPlaying,
@@ -147,6 +151,7 @@ export default function Stage3DViewport({
       selection,
       viewMode,
       gizmoMode,
+      showSkeleton,
       readOnly,
       palette,
       isPlaying,
@@ -187,7 +192,13 @@ export default function Stage3DViewport({
     let handle: Stage3DSceneHandle | null = null
     let ro: ResizeObserver | null = null
 
-    const { palette: initPalette, evaluatedSettings: initEval, selection: initSelection } = latestRef.current
+    const {
+      palette: initPalette,
+      evaluatedSettings: initEval,
+      selection: initSelection,
+      viewMode: initViewMode,
+      showSkeleton: initShowSkeleton,
+    } = latestRef.current
 
     try {
       renderer = new THREE.WebGLRenderer({
@@ -257,7 +268,7 @@ export default function Stage3DViewport({
     }
     runtimeRef.current = rt
 
-    syncStage3DScene(handle, initEval, initSelection, initPalette)
+    syncStage3DScene(handle, initEval, initSelection, initPalette, initViewMode === 'free' && initShowSkeleton)
 
     const onDraggingChanged = (event: { value: unknown }) => {
       const dragging = Boolean(event.value)
@@ -394,7 +405,13 @@ export default function Stage3DViewport({
       const cur = latestRef.current
       if (handle) {
         applyStage3DTheme(handle, cur.palette)
-        syncStage3DScene(handle, cur.evaluatedSettings, cur.selection, cur.palette)
+        syncStage3DScene(
+          handle,
+          cur.evaluatedSettings,
+          cur.selection,
+          cur.palette,
+          cur.viewMode === 'free' && cur.showSkeleton,
+        )
       }
       lastRafTs = 0
       if (!rafId) rafId = requestAnimationFrame(renderLoop)
@@ -437,7 +454,12 @@ export default function Stage3DViewport({
 
         // 零几何体分配：直接在 RAF 同帧更新骨骼与机位视锥矩阵
         const evaluated = evaluateStage3DAtTime(cur.settings, nextMs)
-        applyStage3DEvaluatedPose(handle, evaluated, cur.selection)
+        applyStage3DEvaluatedPose(
+          handle,
+          evaluated,
+          cur.selection,
+          cur.viewMode === 'free' && cur.showSkeleton,
+        )
 
         if (cur.viewMode === 'camera' && !rt.draggingOrbit) {
           const evCam =
@@ -465,6 +487,9 @@ export default function Stage3DViewport({
         }
       } else {
         lastRafTs = 0
+        if (rt.draggingGizmo) {
+          updateSkeletonOverlay(handle, cur.selection, cur.viewMode === 'free' && cur.showSkeleton)
+        }
       }
 
       orbit.update()
@@ -517,7 +542,13 @@ export default function Stage3DViewport({
     if (!rt) return
     const cur = latestRef.current
     rt.transform.detach()
-    syncStage3DScene(rt.handle, cur.evaluatedSettings, cur.selection, palette)
+    syncStage3DScene(
+      rt.handle,
+      cur.evaluatedSettings,
+      cur.selection,
+      palette,
+      cur.viewMode === 'free' && cur.showSkeleton,
+    )
   }, [sceneStructureKey, palette])
 
   // 姿态/时间轴采样、选区与 TransformControls 绑定（零网格重建，播放态自动解绑 Gizmo）
@@ -525,14 +556,18 @@ export default function Stage3DViewport({
     const rt = runtimeRef.current
     if (!rt) return
     rt.handle.camerasGroup.visible = viewMode === 'free'
+    const skeletonVisible = viewMode === 'free' && showSkeleton
 
     if (isPlaying) {
       rt.transform.detach()
+      updateSkeletonOverlay(rt.handle, selection, skeletonVisible)
       return
     }
 
     if (!rt.draggingGizmo) {
-      applyStage3DEvaluatedPose(rt.handle, evaluatedSettings, selection)
+      applyStage3DEvaluatedPose(rt.handle, evaluatedSettings, selection, skeletonVisible)
+    } else {
+      updateSkeletonOverlay(rt.handle, selection, skeletonVisible)
     }
 
     if (readOnly || !selection || viewMode !== 'free') {
@@ -574,6 +609,7 @@ export default function Stage3DViewport({
     selection,
     gizmoMode,
     viewMode,
+    showSkeleton,
     readOnly,
     isPlaying,
     sceneStructureKey,

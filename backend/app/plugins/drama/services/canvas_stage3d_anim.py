@@ -150,15 +150,16 @@ POSE_PRESET_JOINTS: dict[str, dict[str, float]] = {
     },
     "combat_stance": {
         **_DEFAULT_JOINTS_DICT,
-        "head_yaw": -10.0,
+        "head_yaw": -8.0,
         "torso_pitch": 12.0,
-        "torso_yaw": 20.0,
+        "torso_yaw": 10.0,
         "l_shoulder_pitch": -46.0,
         "l_shoulder_roll": 24.0,
         "l_elbow_pitch": -78.0,
-        "r_shoulder_pitch": -34.0,
-        "r_shoulder_roll": 20.0,
-        "r_elbow_pitch": -62.0,
+        "r_shoulder_pitch": -38.0,
+        "r_shoulder_roll": 14.0,
+        "r_shoulder_yaw": 10.0,
+        "r_elbow_pitch": -56.0,
         "l_hip_pitch": -26.0,
         "l_hip_roll": 12.0,
         "l_knee_pitch": 34.0,
@@ -168,16 +169,16 @@ POSE_PRESET_JOINTS: dict[str, dict[str, float]] = {
     },
     "sword_slash": {
         **_DEFAULT_JOINTS_DICT,
-        "head_yaw": 8.0,
-        "torso_pitch": 14.0,
-        "torso_yaw": -22.0,
-        "l_shoulder_pitch": -24.0,
-        "l_shoulder_roll": 28.0,
+        "head_yaw": 4.0,
+        "torso_pitch": 16.0,
+        "torso_yaw": 6.0,
+        "l_shoulder_pitch": -26.0,
+        "l_shoulder_roll": 26.0,
         "l_shoulder_yaw": 14.0,
-        "l_elbow_pitch": -48.0,
-        "r_shoulder_pitch": -110.0,
-        "r_shoulder_roll": 22.0,
-        "r_shoulder_yaw": -26.0,
+        "l_elbow_pitch": -50.0,
+        "r_shoulder_pitch": -62.0,
+        "r_shoulder_roll": 12.0,
+        "r_shoulder_yaw": 14.0,
         "r_elbow_pitch": -24.0,
         "l_hip_pitch": -28.0,
         "l_hip_roll": 8.0,
@@ -189,17 +190,17 @@ POSE_PRESET_JOINTS: dict[str, dict[str, float]] = {
     "guard": {
         **_DEFAULT_JOINTS_DICT,
         "head_pitch": -6.0,
-        "head_yaw": -8.0,
-        "torso_pitch": 10.0,
-        "torso_yaw": 18.0,
-        "l_shoulder_pitch": -48.0,
+        "head_yaw": -4.0,
+        "torso_pitch": 12.0,
+        "torso_yaw": 6.0,
+        "l_shoulder_pitch": -46.0,
         "l_shoulder_roll": 22.0,
-        "l_shoulder_yaw": 18.0,
-        "l_elbow_pitch": -84.0,
-        "r_shoulder_pitch": -64.0,
+        "l_shoulder_yaw": 16.0,
+        "l_elbow_pitch": -80.0,
+        "r_shoulder_pitch": -44.0,
         "r_shoulder_roll": 16.0,
-        "r_shoulder_yaw": -32.0,
-        "r_elbow_pitch": -74.0,
+        "r_shoulder_yaw": 14.0,
+        "r_elbow_pitch": -56.0,
         "l_hip_pitch": -20.0,
         "l_hip_roll": 10.0,
         "l_knee_pitch": 28.0,
@@ -685,17 +686,19 @@ def compile_action_clip(
                 Stage3DJoints.model_validate(POSE_PRESET_JOINTS["combat_stance"]),
             ),
             (
-                0.35,
+                0.32,
                 "ease_out_snap",
                 "sword_slash",
                 0.0,
-                -24.0,
+                -20.0,
                 _joints_with(
                     POSE_PRESET_JOINTS["sword_slash"],
-                    torso_yaw=-36.0,
-                    r_shoulder_pitch=-152.0,
-                    r_shoulder_roll=34.0,
-                    r_elbow_pitch=-42.0,
+                    torso_pitch=6.0,
+                    torso_yaw=-28.0,
+                    r_shoulder_pitch=-146.0,
+                    r_shoulder_roll=28.0,
+                    r_shoulder_yaw=-14.0,
+                    r_elbow_pitch=-40.0,
                 ),
             ),
             (
@@ -703,17 +706,17 @@ def compile_action_clip(
                 "ease_in_out",
                 "sword_slash",
                 0.0,
-                22.0,
+                4.0,
                 _joints_with(
                     POSE_PRESET_JOINTS["sword_slash"],
-                    torso_pitch=22.0,
-                    torso_yaw=32.0,
-                    r_shoulder_pitch=-22.0,
-                    r_shoulder_roll=14.0,
-                    r_shoulder_yaw=38.0,
-                    r_elbow_pitch=-16.0,
-                    l_hip_pitch=-38.0,
-                    l_knee_pitch=46.0,
+                    torso_pitch=18.0,
+                    torso_yaw=6.0,
+                    r_shoulder_pitch=-56.0,
+                    r_shoulder_roll=12.0,
+                    r_shoulder_yaw=16.0,
+                    r_elbow_pitch=-20.0,
+                    l_hip_pitch=-36.0,
+                    l_knee_pitch=44.0,
                 ),
             ),
             (1.0, easing, "combat_stance", 0.0, 0.0, Stage3DJoints.model_validate(POSE_PRESET_JOINTS["combat_stance"])),
@@ -733,13 +736,14 @@ def compile_action_clip(
                 "ease_out_snap",
                 "combat_stance",
                 0.0,
-                -18.0,
+                -16.0,
                 _joints_with(
                     POSE_PRESET_JOINTS["combat_stance"],
-                    torso_pitch=16.0,
-                    torso_yaw=-24.0,
-                    r_shoulder_pitch=-12.0,
-                    r_elbow_pitch=-110.0,
+                    torso_pitch=14.0,
+                    torso_yaw=-22.0,
+                    r_shoulder_pitch=-14.0,
+                    r_shoulder_yaw=6.0,
+                    r_elbow_pitch=-108.0,
                 ),
             ),
             (
@@ -747,19 +751,19 @@ def compile_action_clip(
                 "ease_in_out",
                 "sword_slash",
                 0.0,
-                16.0,
+                4.0,
                 _joints_with(
                     POSE_PRESET_JOINTS["sword_slash"],
-                    torso_pitch=28.0,
-                    torso_yaw=26.0,
-                    r_shoulder_pitch=-88.0,
+                    torso_pitch=14.0,
+                    torso_yaw=6.0,
+                    r_shoulder_pitch=-98.0,
                     r_shoulder_roll=8.0,
-                    r_shoulder_yaw=0.0,
-                    r_elbow_pitch=-6.0,
-                    l_hip_pitch=-54.0,
-                    l_knee_pitch=58.0,
-                    r_hip_pitch=34.0,
-                    r_knee_pitch=12.0,
+                    r_shoulder_yaw=14.0,
+                    r_elbow_pitch=-8.0,
+                    l_hip_pitch=-48.0,
+                    l_knee_pitch=54.0,
+                    r_hip_pitch=30.0,
+                    r_knee_pitch=14.0,
                 ),
             ),
             (1.0, easing, "combat_stance", 0.0, 0.0, Stage3DJoints.model_validate(POSE_PRESET_JOINTS["combat_stance"])),
@@ -821,15 +825,18 @@ def compile_action_clip(
                 "ease_in_out",
                 "guard",
                 0.0,
-                8.0,
+                2.0,
                 _joints_with(
                     POSE_PRESET_JOINTS["guard"],
-                    torso_pitch=-10.0,
-                    torso_yaw=26.0,
-                    l_shoulder_pitch=-68.0,
-                    r_shoulder_pitch=-82.0,
+                    torso_pitch=12.0,
+                    torso_yaw=6.0,
+                    l_shoulder_pitch=-54.0,
+                    r_shoulder_pitch=-40.0,
+                    r_shoulder_roll=16.0,
+                    r_shoulder_yaw=16.0,
+                    r_elbow_pitch=-55.0,
                     l_hip_pitch=-28.0,
-                    l_knee_pitch=40.0,
+                    l_knee_pitch=38.0,
                 ),
             ),
             (1.0, easing, "guard", 0.0, 0.0, Stage3DJoints.model_validate(POSE_PRESET_JOINTS["guard"])),
@@ -1083,7 +1090,7 @@ def build_animated_scene_preset(preset: Literal["sword_clash_anim", "chase_dodge
         )
         return compile_stage3d_choreography(dump_stage3d_settings(base), choreo)
 
-    # sword_clash_anim（3.6s 剑戟交锋动画）
+    # sword_clash_anim（3.6s 剑戟交锋动画：双人两回合实刃交锋 + 右环绕运镜）
     base_dict = default_stage3d_settings("duel_confrontation")
     choreo = AgentStage3DChoreography(
         duration_ms=3600,
@@ -1092,16 +1099,16 @@ def build_animated_scene_preset(preset: Literal["sword_clash_anim", "chase_dodge
         camera_intensity=0.85,
         beats=[
             AgentStage3DActionBeat(
-                actor_index=0, start_ms=0, end_ms=1300, action="dash_sprint", move_dx=0.65, move_dz=-0.08
+                actor_index=0, start_ms=0, end_ms=1800, action="draw_sword_slash", move_dx=0.16, move_dz=0.0
             ),
             AgentStage3DActionBeat(
-                actor_index=0, start_ms=1300, end_ms=3600, action="draw_sword_slash", move_dx=0.35, move_dz=0.0
+                actor_index=0, start_ms=1800, end_ms=3600, action="guard_retreat", move_dx=-0.18, move_dz=0.0
             ),
             AgentStage3DActionBeat(
-                actor_index=1, start_ms=0, end_ms=2000, action="guard_retreat", move_dx=0.55, move_dz=0.1
+                actor_index=1, start_ms=0, end_ms=1800, action="guard_retreat", move_dx=0.12, move_dz=0.0
             ),
             AgentStage3DActionBeat(
-                actor_index=1, start_ms=2000, end_ms=3600, action="thrust_lunge", move_dx=-0.7, move_dz=-0.05
+                actor_index=1, start_ms=1800, end_ms=3600, action="thrust_lunge", move_dx=-0.32, move_dz=0.0
             ),
         ],
     )
@@ -1123,8 +1130,24 @@ class AgentStage3DActorSpec(_AgentModel):
         default=None, description="水平站位区：left|center_left|center|center_right|right"
     )
     zone_z: Stage3DZoneZ | None = Field(default=None, description="前后景深区：foreground|midground|background")
-    x: float | None = Field(default=None, ge=-20.0, le=20.0, description="可选：显式世界 X 坐标（米）")
-    z: float | None = Field(default=None, ge=-20.0, le=20.0, description="可选：显式世界 Z 坐标（米）")
+    x: float | None = Field(
+        default=None,
+        ge=-20.0,
+        le=20.0,
+        description=(
+            "可选：显式世界 X 坐标（米）；近身刀剑交锋建议双方间距 1.8~2.1m"
+            "（如 -1.0 与 +1.0），匕首/徒手 1.3~1.6m，避免过远隔空挥砍"
+        ),
+    )
+    z: float | None = Field(
+        default=None,
+        ge=-20.0,
+        le=20.0,
+        description=(
+            "可选：显式世界 Z 坐标（米）；双方右手持剑对决时可微错位"
+            "（左方 -0.07、右方 +0.07）使双刃实打实交叉交锋"
+        ),
+    )
     facing: Stage3DFacing | None = Field(default=None, description="朝向：camera|away|left|right|center")
     face_actor_index: int | None = Field(default=None, ge=0, le=11, description="可选：面向指定索引的角色")
     rotation_y: float | None = Field(default=None, ge=-360.0, le=360.0, description="可选：显式朝向角（度）")
