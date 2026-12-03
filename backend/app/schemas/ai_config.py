@@ -4,9 +4,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-ProviderName = Literal["openai_compat", "anthropic", "gemini", "volcengine", "minimax", "aliyun_wan"]
-# embedding = 向量模型（知识库与剧情记忆的语义检索），Anthropic 不提供；audio = TTS 配音模型
-ModelType = Literal["text", "image", "embedding", "video", "audio"]
+ProviderName = Literal[
+    "openai_compat", "anthropic", "gemini", "volcengine", "minimax", "aliyun_wan",
+    "kling", "sync", "self_hosted_lipsync",
+]
+# embedding = 向量模型（知识库与剧情记忆的语义检索），Anthropic 不提供；audio = TTS 配音；lip_sync = 对口型
+ModelType = Literal["text", "image", "embedding", "video", "audio", "lip_sync"]
 ThinkingLevel = Literal["off", "low", "medium", "high", "xhigh", "max"]
 
 # 单位 K（×1000 tokens）
@@ -26,29 +29,42 @@ EMBEDDING_UNSUPPORTED = "该提供方不支持向量模型"
 VIDEO_ONLY_PROVIDERS = frozenset({"volcengine", "aliyun_wan"})
 VIDEO_PROVIDERS = frozenset({"volcengine", "minimax", "aliyun_wan", "openai_compat"})
 AUDIO_PROVIDERS = frozenset({"openai_compat", "minimax"})
-MANUAL_MODEL_PROVIDERS = frozenset({"volcengine", "minimax", "aliyun_wan"})
+LIP_SYNC_ONLY_PROVIDERS = frozenset({"kling", "sync", "self_hosted_lipsync"})
+LIP_SYNC_PROVIDERS = frozenset({"kling", "sync", "openai_compat", "self_hosted_lipsync"})
+MANUAL_MODEL_PROVIDERS = frozenset({"volcengine", "minimax", "aliyun_wan", "kling", "sync", "self_hosted_lipsync"})
+EMPTY_KEY_ALLOWED_PROVIDERS = frozenset({"openai_compat", "self_hosted_lipsync"})
 
 
 def check_model_provider(provider: str | None, model_type: str | None) -> None:
     if provider in VIDEO_ONLY_PROVIDERS and model_type != "video":
         raise ValueError("该提供方仅支持视频模型")
+    if provider in LIP_SYNC_ONLY_PROVIDERS and model_type != "lip_sync":
+        raise ValueError("该提供方仅支持对口型模型")
     if provider == "minimax" and model_type not in ("video", "audio"):
         raise ValueError("MiniMax 仅支持视频或音频模型")
     if model_type == "video" and provider not in VIDEO_PROVIDERS:
         raise ValueError("该提供方不支持视频模型")
     if model_type == "audio" and provider not in AUDIO_PROVIDERS:
         raise ValueError("该提供方不支持音频模型")
+    if model_type == "lip_sync" and provider not in LIP_SYNC_PROVIDERS:
+        raise ValueError("该提供方不支持对口型模型")
     if model_type == "embedding" and provider in EMBEDDING_UNSUPPORTED_PROVIDERS:
         raise ValueError(EMBEDDING_UNSUPPORTED)
 
 
 def check_video_endpoint(provider: str, model_type: str, base_url: str | None) -> None:
-    if model_type != "video" or (base_url or "").strip():
+    if (base_url or "").strip():
         return
-    if provider == "aliyun_wan":
-        raise ValueError("请填写百炼工作空间对应地域的 Base URL")
-    if provider == "openai_compat":
-        raise ValueError("请填写兼容视频接口的 Base URL")
+    if model_type == "video":
+        if provider == "aliyun_wan":
+            raise ValueError("请填写百炼工作空间对应地域的 Base URL")
+        if provider == "openai_compat":
+            raise ValueError("请填写兼容视频接口的 Base URL")
+    elif model_type == "lip_sync":
+        if provider == "openai_compat":
+            raise ValueError("请填写兼容对口型接口的 Base URL")
+        if provider == "self_hosted_lipsync":
+            raise ValueError("请填写自托管 MuseTalk / LatentSync 服务的 Base URL")
 
 
 class VideoProbeRequest(BaseModel):
@@ -87,8 +103,9 @@ class AIConfigUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100)
     provider: ProviderName | None = None
     base_url: str | None = Field(default=None, max_length=500)
-    # 省略或空字符串 = 保持原 Key 不变
+    # 省略或空字符串 = 保持原 Key 不变；需清空本地无认证服务 Key 时显式传 clear_api_key=True
     api_key: str | None = Field(default=None, max_length=1000)
+    clear_api_key: bool = False
     model: str | None = Field(default=None, min_length=1, max_length=200)
     model_type: ModelType | None = None
     is_default: bool | None = None
@@ -96,6 +113,12 @@ class AIConfigUpdate(BaseModel):
     # 显式传 null = 清空（恢复默认）；省略 = 不修改
     context_window_k: int | None = ContextWindowK
     max_output_k: int | None = MaxOutputK
+
+    @model_validator(mode="after")
+    def _check_clear_key(self) -> Self:
+        if self.clear_api_key and (self.api_key or "").strip():
+            raise ValueError("不能同时填写新 API Key 并请求清空密钥")
+        return self
 
 
 class AIConfigOut(BaseModel):

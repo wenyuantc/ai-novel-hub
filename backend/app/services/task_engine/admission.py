@@ -132,10 +132,32 @@ async def prepare_task_admission(
                 raise _invalid()
         params_json = _json(params)
         # 只做可用性/DNS 检查；该 provider 不用于后续传输。
-        await ai_config_service.build_provider(
-            original.config, ctx.cipher, ctx.factory, ctx.settings.ai_request_timeout,
-            allow_private=original.allow_private,
-        )
+        cfg = original.config
+        if cfg.model_type in ("video", "lip_sync"):
+            from app.ai.endpoint_guard import ensure_endpoint_allowed
+
+            api_key = ctx.cipher.decrypt(cfg.api_key_enc)
+            if cfg.model_type == "video":
+                from app.ai.providers.video import build_video_provider
+
+                provider_obj = build_video_provider(
+                    cfg.provider, api_key, cfg.base_url, ctx.settings.ai_request_timeout,
+                    allow_private=original.allow_private,
+                )
+            else:
+                from app.ai.providers.lip_sync import build_lip_sync_provider
+
+                provider_obj = build_lip_sync_provider(
+                    cfg.provider, api_key, cfg.base_url, ctx.settings.ai_request_timeout,
+                    allow_private=original.allow_private,
+                )
+            if not original.allow_private:
+                await ensure_endpoint_allowed(provider_obj.base_url)
+        else:
+            await ai_config_service.build_provider(
+                cfg, ctx.cipher, ctx.factory, ctx.settings.ai_request_timeout,
+                allow_private=original.allow_private,
+            )
         proof = TaskAdmission(actor, kind, params_json, original, retry_source)
         _ADMISSIONS[proof] = _evidence(proof)
         return proof

@@ -12,7 +12,7 @@ from app.models.base import Base
 class AiExternalJob(Base):
     __tablename__ = "ai_external_jobs"
     __table_args__ = (
-        CheckConstraint("kind = 'video'", name="kind"),
+        CheckConstraint("kind IN ('video', 'lip_sync')", name="kind"),
         CheckConstraint(
             "state IN ('created','submitting','submitted','succeeded','failed','cancelled','expired')",
             name="state",

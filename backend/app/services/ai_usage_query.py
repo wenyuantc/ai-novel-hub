@@ -146,7 +146,7 @@ def _usage_summary(visible):
         and_(c.model_type == "text", or_(c.input_tokens.is_(None), c.output_tokens.is_(None))),
         and_(c.model_type == "embedding", c.input_tokens.is_(None)),
         and_(c.model_type == "image", c.image_count.is_(None)),
-        and_(c.model_type == "video", c.video_seconds.is_(None)),
+        and_(c.model_type.in_(("video", "lip_sync")), c.video_seconds.is_(None)),
     )
     currency_columns = []
     for currency in CURRENCIES:

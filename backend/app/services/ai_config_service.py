@@ -12,6 +12,7 @@ from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.security import SecretCipher, mask_secret
 from app.models import AIConfig, User
 from app.schemas.ai_config import (
+    EMPTY_KEY_ALLOWED_PROVIDERS,
     MANUAL_MODEL_PROVIDERS,
     AIConfigCreate,
     AIConfigOut,
@@ -152,6 +153,8 @@ async def _resolve_create_api_key(
     """解析新建配置密钥：填写新值优先采用，否则按需复用本人源配置已保存密钥。"""
     provided_key = data.api_key.strip()
     if data.source_config_id is None:
+        if not provided_key and data.provider in {"kling", "sync"}:
+            raise BadRequestError("请输入 API Key")
         return provided_key
     source = await get_config(db, user_id, data.source_config_id)
     if provided_key:
@@ -160,7 +163,7 @@ async def _resolve_create_api_key(
         inherited_key = cipher.decrypt(source.api_key_enc).strip()
     except ValueError as exc:
         raise BadRequestError("源配置 API Key 解密失败，请重新填写 API Key") from exc
-    if not inherited_key and data.provider != "openai_compat":
+    if not inherited_key and data.provider not in EMPTY_KEY_ALLOWED_PROVIDERS:
         raise BadRequestError("请输入 API Key")
     return inherited_key
 
@@ -206,7 +209,11 @@ async def update_config(
         cfg.provider = data.provider
     if "base_url" in fields:
         cfg.base_url = _clean_base_url(data.base_url)
-    if data.api_key:
+    if data.clear_api_key:
+        if cfg.provider not in EMPTY_KEY_ALLOWED_PROVIDERS:
+            raise BadRequestError("仅 OpenAI 兼容接口或自托管对口型服务支持清空密钥")
+        cfg.api_key_enc = cipher.encrypt("")
+    elif data.api_key:
         cfg.api_key_enc = cipher.encrypt(data.api_key.strip())
     if data.model is not None:
         cfg.model = data.model.strip()
@@ -281,7 +288,14 @@ async def _promote_default(db: AsyncSession, user_id: int, model_type: str) -> N
         nxt.is_default = True
 
 
-MODEL_TYPE_LABELS = {"text": "文本", "image": "图片", "embedding": "向量", "video": "视频", "audio": "音频 / 配音"}
+MODEL_TYPE_LABELS = {
+    "text": "文本",
+    "image": "图片",
+    "embedding": "向量",
+    "video": "视频",
+    "audio": "音频 / 配音",
+    "lip_sync": "对口型",
+}
 
 
 async def resolve_config(
@@ -347,6 +361,8 @@ async def test_config(
     cfg = await get_config(db, user_id, config_id)
     if cfg.model_type == "video":
         raise BadRequestError("请使用视频模型的「测试生成」")
+    if cfg.model_type == "lip_sync":
+        return await _test_lip_sync_config(cfg, cipher, allow_private=allow_private)
     started = time.perf_counter()
     try:
         provider = await build_provider(cfg, cipher, factory, TEST_TIMEOUT_SECONDS, allow_private=allow_private)
@@ -435,6 +451,36 @@ async def _test_audio_config(provider: LLMProvider, model: str, started: float) 
     size_kb = max(1, round(len(audio.data) / 1024))
     return AIConfigTestResult(
         ok=True, message=f"连接成功，已合成测试音频（约 {size_kb} KB）", latency_ms=_elapsed(started)
+    )
+
+
+async def _test_lip_sync_config(cfg: AIConfig, cipher: SecretCipher, *, allow_private: bool) -> AIConfigTestResult:
+    """对口型模型不发起计费视频生成；校验密钥解密、端点安全与适配器配置。"""
+    from app.ai.providers.lip_sync import build_lip_sync_provider
+
+    started = time.perf_counter()
+    try:
+        api_key = cipher.decrypt(cfg.api_key_enc)
+    except ValueError as exc:
+        return AIConfigTestResult(ok=False, message=str(exc), latency_ms=_elapsed(started))
+    try:
+        provider = build_lip_sync_provider(
+            cfg.provider, api_key, cfg.base_url, TEST_TIMEOUT_SECONDS, allow_private=allow_private,
+        )
+        if not allow_private:
+            await ensure_endpoint_allowed(provider.base_url)
+        cap = provider.capabilities(cfg.model)
+    except AIProviderError as exc:
+        return AIConfigTestResult(ok=False, message=str(exc), latency_ms=_elapsed(started))
+    transport_label = {
+        "signed_url": "公网签名外链",
+        "multipart_upload": "流式文件上传",
+        "auto": "签名外链 / 流式上传自动回退",
+    }[cap.input_transport]
+    return AIConfigTestResult(
+        ok=True,
+        message=f"对口型配置校验通过（{cfg.provider} / {cfg.model}，传输模式：{transport_label}；不触发计费任务）",
+        latency_ms=_elapsed(started),
     )
 
 

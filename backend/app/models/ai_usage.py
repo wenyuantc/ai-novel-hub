@@ -53,7 +53,7 @@ class AiModelPrice(Base):
             "AND output_price_nano IS NULL AND image_price_nano IS NULL) OR "
             "(model_type = 'image' AND image_price_nano IS NOT NULL "
             "AND input_price_nano IS NULL AND output_price_nano IS NULL)) AND video_price_nano IS NULL OR "
-            "(model_type = 'video' AND video_price_nano IS NOT NULL AND image_price_nano IS NULL "
+            "(model_type IN ('video', 'lip_sync') AND video_price_nano IS NOT NULL AND image_price_nano IS NULL "
             "AND input_price_nano IS NULL AND output_price_nano IS NULL)",
             name="rate_shape",
         ),
@@ -121,7 +121,10 @@ class AiUsageCall(Base):
     __table_args__ = (
         CheckConstraint("length(id) = 36", name="id_length"),
         CheckConstraint("project_id IS NULL OR had_project", name="project_origin"),
-        CheckConstraint("model_type IN ('text', 'embedding', 'image', 'video', 'audio')", name="model_type"),
+        CheckConstraint(
+            "model_type IN ('text', 'embedding', 'image', 'video', 'audio', 'lip_sync')",
+            name="model_type",
+        ),
         CheckConstraint("currency IN ('CNY', 'USD')", name="currency"),
         CheckConstraint(
             "(status = 'pending' AND finished_at IS NULL AND pricing_status = 'pending' AND sent IS NOT FALSE) OR "
@@ -147,11 +150,13 @@ class AiUsageCall(Base):
             )
         ),
         CheckConstraint(
-            f"video_seconds IS NULL OR (model_type = 'video' AND video_seconds BETWEEN 0 AND {MAX_VIDEO_SECONDS})",
+            "video_seconds IS NULL OR "
+            f"(model_type IN ('video', 'lip_sync') AND video_seconds BETWEEN 0 AND {MAX_VIDEO_SECONDS})",
             name="video_seconds",
         ),
         CheckConstraint(
-            f"price_video_nano IS NULL OR (model_type = 'video' AND price_video_nano BETWEEN 0 AND {MAX_RATE_NANO})",
+            "price_video_nano IS NULL OR "
+            f"(model_type IN ('video', 'lip_sync') AND price_video_nano BETWEEN 0 AND {MAX_RATE_NANO})",
             name="price_video_nano",
         ),
         Index("ix_ai_usage_calls_started_id", "started_at", "id"),

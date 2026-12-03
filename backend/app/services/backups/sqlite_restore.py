@@ -85,10 +85,64 @@ def _snapshot_revision(path: Path) -> str:
         canvas_pref_columns = {
             "canvas_id", "user_id", "text_config_id", "image_config_id", "video_config_id", "audio_config_id",
         }
-        if canvas_preferences in tables and not canvas_pref_columns <= {
-            row[1] for row in db.execute("PRAGMA table_info(drama_canvas_model_preferences)")
-        }:
+        pref_actual_columns = (
+            {row[1] for row in db.execute("PRAGMA table_info(drama_canvas_model_preferences)")}
+            if canvas_preferences in tables
+            else set()
+        )
+        if canvas_preferences in tables and not canvas_pref_columns <= pref_actual_columns:
             raise ValueError("快照的短剧画布模型偏好表不完整")
+        if canvas_preferences in tables and ("lip_sync_config_id" in pref_actual_columns) != (int(revision) >= 95):
+            raise ValueError("快照的短剧画布对口型模型偏好列与迁移版本不一致")
+        if canvas_preferences in tables and int(revision) >= 95:
+            pref_fks = db.execute("PRAGMA foreign_key_list(drama_canvas_model_preferences)").fetchall()
+            has_lip_sync_fk = any(
+                row[2] == "ai_configs" and row[3] == "lip_sync_config_id" and row[4] == "id"
+                and (row[6] or "").upper() == "SET NULL"
+                for row in pref_fks
+            )
+            if not has_lip_sync_fk:
+                raise ValueError("快照的短剧画布对口型模型偏好外键约束不完整")
+            pref_indexes = db.execute("PRAGMA index_list(drama_canvas_model_preferences)").fetchall()
+            has_lip_sync_idx = False
+            for idx_row in pref_indexes:
+                idx_name = idx_row[1]
+                idx_cols = [
+                    col_row[2] for col_row in db.execute(f'PRAGMA index_info("{idx_name}")').fetchall()
+                ]
+                if idx_cols == ["lip_sync_config_id"]:
+                    has_lip_sync_idx = True
+                    break
+            if not has_lip_sync_idx:
+                raise ValueError("快照的短剧画布对口型模型偏好索引缺失")
+        if int(revision) >= 82 and {"ai_external_jobs", "ai_model_prices", "ai_usage_calls"} <= tables:
+            ext_ddl = db.execute(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ai_external_jobs'"
+            ).fetchone()
+            price_ddl = db.execute(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ai_model_prices'"
+            ).fetchone()
+            call_ddl = db.execute(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ai_usage_calls'"
+            ).fetchone()
+            lip_sync_checks = (
+                _check_allows_literal(ext_ddl[0] if ext_ddl else None, "ck_ai_external_jobs_kind", "kind", "lip_sync"),
+                _check_allows_literal(
+                    price_ddl[0] if price_ddl else None, "ck_ai_model_prices_rate_shape", "model_type", "lip_sync"
+                ),
+                _check_allows_literal(
+                    call_ddl[0] if call_ddl else None, "ck_ai_usage_calls_model_type", "model_type", "lip_sync"
+                ),
+                _check_allows_literal(
+                    call_ddl[0] if call_ddl else None, "ck_ai_usage_calls_video_seconds", "model_type", "lip_sync"
+                ),
+                _check_allows_literal(
+                    call_ddl[0] if call_ddl else None, "ck_ai_usage_calls_price_video_nano", "model_type", "lip_sync"
+                ),
+            )
+            expect_lip_sync = int(revision) >= 95
+            if any(actual != expect_lip_sync for actual in lip_sync_checks):
+                raise ValueError("快照的对口型模型与计费约束和迁移版本不一致")
         community_plugins = {
             "community_plugin_sources": {
                 "id", "name", "repo", "branch", "index_path", "token_encrypted", "enabled", "cached_index",

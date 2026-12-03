@@ -275,7 +275,7 @@ class DramaCanvasExport(TimestampMixin, Base):
 
 
 class DramaCanvasModelPreference(Base):
-    """操作账号在当前画布选择的四类默认模型，不参与画布 revision 与单书备份。"""
+    """操作账号在当前画布选择的五类默认模型，不参与画布 revision 与单书备份。"""
 
     __tablename__ = "drama_canvas_model_preferences"
     canvas_id: Mapped[int] = mapped_column(ForeignKey("drama_canvases.id", ondelete="CASCADE"), primary_key=True)
@@ -284,3 +284,4 @@ class DramaCanvasModelPreference(Base):
     image_config_id: Mapped[int | None] = mapped_column(ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True)
     video_config_id: Mapped[int | None] = mapped_column(ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True)
     audio_config_id: Mapped[int | None] = mapped_column(ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True)
+    lip_sync_config_id: Mapped[int | None] = mapped_column(ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True)
