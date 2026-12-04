@@ -1114,3 +1114,28 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 103: AI 音乐与环境音效生成及音频三单位计价 (TODO 41)
+<!-- trellis-session: v=2 fp=da01d0e339700720 -->
+
+**Date**: 2026-12-04
+**Task**: AI 音乐与环境音效生成及音频三单位计价 (TODO 41)
+**Branch**: `main`
+
+### Summary
+
+完成迁移 0096、MiniMax/ElevenLabs/OpenAI 兼容音乐与音效适配器、音频三单位互斥计价与毫秒精度预算结算、短剧画布三模式音频节点（TTS/BGM/SFX）与配乐/音效细分模型槽位、一键入轨时间线与 409 并发守卫、单书备份 v27 及全量前后端验证。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `cde8239` | feat(db,ai): add migration 0096, audio music/sfx providers and 3-unit audio pricing |
+| `4a83ee8` | feat(drama): support TTS/BGM/SFX canvas audio modes, model sub-slots and backup v27 |
+| `e127fd4` | feat(frontend): add audio 3-unit pricing UI, ElevenLabs config and 3-mode canvas audio |
+| `8f673e2` | docs(spec,todos): document audio music/sfx generation, pricing and backup v27 |
+
+### Status
+
+[OK] **Completed**
