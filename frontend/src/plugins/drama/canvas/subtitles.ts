@@ -2,6 +2,7 @@
 
 import { SUBTITLE_STYLE_DEFAULTS } from '../../../theme/palette'
 import { codePointLength } from '../../../utils/textOffset'
+import { resolveAudioNodeMode, resolveAudioResultMode } from './model'
 import type {
   CanvasEdge,
   CanvasNode,
@@ -186,6 +187,10 @@ export function extractUpstreamDialogueForClip(
   const directAudio = orderedNodes(nodes.filter((node) => node.type === 'audio' && incoming.has(node.id)))
   const upstream = upstreamNodes(video.id, nodes, edges)
   for (const audio of directAudio) {
+    const audioMode = audio.current_result
+      ? resolveAudioResultMode(audio.current_result)
+      : resolveAudioNodeMode(audio)
+    if (audioMode !== 'tts') continue
     const prompt = audio.current_result?.params.prompt
     const own = dialogue(audio.text) ?? (typeof prompt === 'string' ? dialogue(prompt) : null)
     if (own) return own

@@ -47,6 +47,9 @@ export interface UsageRow {
   output_tokens: number | null
   video_seconds: number | null
   image_count: number | null
+  audio_chars?: number | null
+  audio_duration_ms?: number | null
+  audio_calls?: number | null
   input_source: UsageSource
   output_source: UsageSource
   image_source: UsageSource
@@ -60,6 +63,9 @@ export interface UsageRow {
   output_per_million: string | null
   per_video_second?: string | null
   per_image: string | null
+  per_1k_chars?: string | null
+  per_audio_second?: string | null
+  per_audio_call?: string | null
 }
 
 export interface UsageSummary {
@@ -68,6 +74,9 @@ export interface UsageSummary {
   output_tokens: number
   video_seconds: number
   image_count: number
+  audio_chars?: number
+  audio_duration_ms?: number
+  audio_calls?: number
   unknown_usage_calls: number
   unpriced_calls: number
   costs: { currency: UsageCurrency; amount: string; calls: number }[]
@@ -88,6 +97,9 @@ export interface UsagePriceRates {
   output_per_million: string | null
   per_video_second?: string | null
   per_image: string | null
+  per_1k_chars?: string | null
+  per_audio_second?: string | null
+  per_audio_call?: string | null
 }
 
 export interface UsageOffPeakWindow {

@@ -74,6 +74,7 @@ export interface CanvasNodeActions {
   onOpenCharacterSheet: (nodeId: string) => void
   onOpenVideoErase: (nodeId: string) => void
   onOpenVideoLipSync: (nodeId: string) => void
+  onAddAudioToTimeline: (nodeId: string) => void
   onRunNode: (nodeId: string) => void
   onCancelNode: (nodeId: string) => void
   onOpenInspector: (nodeId: string) => void
@@ -132,6 +133,7 @@ export const CanvasNodeActionContext = createContext<CanvasNodeActions>({
   onOpenCharacterSheet: noop,
   onOpenVideoErase: noop,
   onOpenVideoLipSync: noop,
+  onAddAudioToTimeline: noop,
   onRunNode: noop,
   onCancelNode: noop,
   onOpenInspector: noop,

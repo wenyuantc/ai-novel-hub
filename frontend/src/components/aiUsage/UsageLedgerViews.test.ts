@@ -53,6 +53,71 @@ it('展示对口型实际秒数和每秒单价（不按 token 展示）', () => 
   expect(html).not.toContain('tokens')
 })
 
+it('展示音频三单位用量与单价（字符/毫秒秒数/次）并保护作者单价', () => {
+  const audioSec: UsageRow = {
+    ...baseline,
+    provider: 'elevenlabs',
+    model: 'music_v1',
+    model_type: 'audio',
+    kind: 'drama.canvas_node_audio',
+    input_tokens: null,
+    cached_input_tokens: null,
+    output_tokens: null,
+    audio_chars: 120,
+    audio_duration_ms: 15500,
+    audio_calls: 1,
+    per_audio_second: '0.02',
+    input_per_million: null,
+    output_per_million: null,
+    cached_input_per_million: null,
+  }
+  const htmlSec = renderDetail(audioSec)
+  expect(htmlSec).toContain('15.5 秒')
+  expect(htmlSec).toContain('每秒音频')
+  expect(renderDetail({ ...audioSec, pricing_status: 'private' })).not.toContain('每秒音频')
+
+  const audioChars: UsageRow = {
+    ...audioSec,
+    per_audio_second: null,
+    per_1k_chars: '0.15',
+  }
+  expect(renderDetail(audioChars)).toContain('每千字符')
+
+  const audioCall: UsageRow = {
+    ...audioSec,
+    per_audio_second: null,
+    per_audio_call: '0.5',
+  }
+  expect(renderDetail(audioCall)).toContain('每次音频')
+
+  const summaryHtml = renderToStaticMarkup(
+    createElement(UsageLedgerSummary, {
+      data: {
+        items: [audioSec],
+        total: 1,
+        page: 1,
+        page_size: 20,
+        tracking_since: null,
+        summary: {
+          input_tokens: 0,
+          cached_input_tokens: 0,
+          output_tokens: 0,
+          video_seconds: 0,
+          image_count: 0,
+          audio_chars: 120,
+          audio_duration_ms: 15500,
+          audio_calls: 1,
+          costs: [],
+          unknown_usage_calls: 0,
+          unpriced_calls: 0,
+        },
+      },
+    }),
+  )
+  expect(summaryHtml).toContain('音频')
+  expect(summaryHtml).toContain('15.5')
+})
+
 describe('调用账单的缓存命中', () => {
   it('在输入总量中展示命中用量、归属档位及零元单价', () => {
     const data: UsagePage = {

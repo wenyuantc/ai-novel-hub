@@ -16,7 +16,16 @@ const PRICE_LABELS = [
   ['output_per_million', '输出 / 百万 tokens'],
   ['per_image', '每张图片'],
   ['per_video_second', '每秒视频'],
+  ['per_1k_chars', '每千字符音频'],
+  ['per_audio_second', '每秒音频'],
+  ['per_audio_call', '每次音频'],
 ] as const
+
+function formatAudioDurationSec(ms: number): string {
+  const sec = ms / 1000
+  const formatted = Number.isInteger(sec) ? sec.toLocaleString('zh-CN') : Number(sec.toFixed(2)).toLocaleString('zh-CN')
+  return `${formatted} 秒`
+}
 
 function modelLabel(row: UsageRow): string {
   if (row.model) return row.model
@@ -46,7 +55,13 @@ function RowUsage({ row }: { row: UsageRow }) {
     return <span>{label} {row.video_seconds == null ? '时长未知' : row.video_seconds.toLocaleString('zh-CN') + ' 秒'}</span>
   }
   if (row.model_type === 'image') return <span>图片 {usageCount(row.image_count, row.image_source)}</span>
-  if (row.model_type === 'audio') return <span>音频配音</span>
+  if (row.model_type === 'audio') {
+    const parts: string[] = []
+    if (row.audio_chars != null) parts.push(`${row.audio_chars.toLocaleString('zh-CN')} 字`)
+    if (row.audio_duration_ms != null) parts.push(formatAudioDurationSec(row.audio_duration_ms))
+    if (row.audio_calls != null) parts.push(`${row.audio_calls.toLocaleString('zh-CN')} 次`)
+    return <span>{parts.length ? `音频 ${parts.join(' · ')}` : '音频用量未知'}</span>
+  }
   return <Space direction="vertical" size={0}>
     <span>输入 {usageCount(row.input_tokens, row.input_source)}</span>
     {row.model_type === 'text' && <Typography.Text type="secondary">其中缓存命中 {usageCount(row.cached_input_tokens ?? null, 'provider')}</Typography.Text>}
@@ -65,6 +80,9 @@ export function UsageLedgerSummary({ data }: { data: UsagePage }) {
       <span>已记录输出 {summary.output_tokens.toLocaleString('zh-CN')} tokens</span>
       {summary.video_seconds > 0 && <span>已记录视频 {summary.video_seconds.toLocaleString('zh-CN')} 秒</span>}
       {summary.image_count > 0 && <span>已记录图片 {summary.image_count.toLocaleString('zh-CN')} 张</span>}
+      {(summary.audio_chars ?? 0) > 0 && <span>已记录音频 {(summary.audio_chars ?? 0).toLocaleString('zh-CN')} 字</span>}
+      {(summary.audio_duration_ms ?? 0) > 0 && <span>已记录音频时长 {formatAudioDurationSec(summary.audio_duration_ms ?? 0)}</span>}
+      {(summary.audio_calls ?? 0) > 0 && <span>已记录音频生成 {(summary.audio_calls ?? 0).toLocaleString('zh-CN')} 次</span>}
     </Space>
     <Space wrap size={[16, 8]}>
       {summary.costs.map(({ currency, amount, calls }) => <Typography.Text strong key={currency}>估算 {usageMoney(amount, currency)}（{calls} 次）</Typography.Text>)}

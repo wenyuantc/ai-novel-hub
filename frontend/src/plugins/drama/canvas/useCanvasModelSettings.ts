@@ -4,25 +4,26 @@ import { useLoader } from '../../../hooks/useLoader'
 import { useAIConfigStore } from '../../../stores/aiConfigs'
 import { canvasApi } from './api'
 import {
-  CANVAS_MODEL_TYPES,
+  CANVAS_MODEL_SLOTS,
   confirmCanvasModel,
+  slotModelType,
   type CanvasModelBinding,
   type CanvasModelIds,
-  type CanvasModelType,
+  type CanvasModelSlot,
 } from './canvasModels'
 
 export interface CanvasModelSettingsState {
   values: CanvasModelIds | null
   ready: boolean
   saving: boolean
-  unavailable: readonly CanvasModelType[]
+  unavailable: readonly CanvasModelSlot[]
   error: string
   reload: () => void
-  change: (type: CanvasModelType, id: number | null) => Promise<void>
+  change: (slot: CanvasModelSlot, id: number | null) => Promise<void>
   binding: CanvasModelBinding
 }
 
-/** 管理当前画布的个人四类模型偏好（文本/图片/视频/音频），携带跨设备核验与实例防误扣费守卫。 */
+/** 管理当前画布的个人模型偏好（主槽位 + 音频配乐/音效子槽位），携带跨设备核验与实例防误扣费守卫。 */
 export function useCanvasModelSettings(
   cid: number,
   enabled: boolean,
@@ -44,10 +45,10 @@ export function useCanvasModelSettings(
   const attempted = useRef('')
   const values = prefs.data ?? null
 
-  const unavailable = CANVAS_MODEL_TYPES.filter(
-    (type) => values && loaded && confirmCanvasModel(values, type, catalog) === undefined,
+  const unavailable = CANVAS_MODEL_SLOTS.filter(
+    (slot) => values && loaded && confirmCanvasModel(values, slot, catalog) === undefined,
   )
-  const mismatch = unavailable.map((type) => `${type}:${values?.[type]}`).join('/')
+  const mismatch = unavailable.map((slot) => `${slot}:${values?.[slot]}`).join('/')
   const reloadPrefs = prefs.reload
 
   useEffect(() => {
@@ -76,19 +77,20 @@ export function useCanvasModelSettings(
   const ready = enabled && Boolean(values) && loaded && !prefs.loading && !prefs.error && !saving
 
   const configFor = useCallback(
-    (type: CanvasModelType) => {
+    (slot: CanvasModelSlot) => {
       if (!ready || !values || writing.current || !current()) return undefined
-      return confirmCanvasModel(values, type, useAIConfigStore.getState().configs)
+      return confirmCanvasModel(values, slot, useAIConfigStore.getState().configs)
     },
     [ready, values, current],
   )
 
   const instanceFor = useCallback(
-    (type: CanvasModelType) => {
-      const id = configFor(type)
+    (slot: CanvasModelSlot) => {
+      const id = configFor(slot)
       if (id === undefined) return undefined
+      const modelType = slotModelType(slot)
       const seen = catalog.find(
-        (config) => config.id === id || (id === null && config.model_type === type && config.is_default),
+        (config) => config.id === id || (id === null && config.model_type === modelType && config.is_default),
       )
       const currentCatalog = useAIConfigStore.getState().configs
       return seen && currentCatalog.some((config) => config.id === seen.id && config.instance_key === seen.instance_key)
@@ -99,13 +101,14 @@ export function useCanvasModelSettings(
   )
 
   const change = useCallback(
-    async (type: CanvasModelType, id: number | null) => {
-      if (!ready || !current() || writing.current || values?.[type] === id) return
+    async (slot: CanvasModelSlot, id: number | null) => {
+      if (!ready || !current() || writing.current || (values?.[slot] ?? null) === id) return
       writing.current = true
       setSaving(true)
       setSaveError('')
       try {
-        const seen = catalog.find((config) => config.id === id && config.model_type === type)
+        const modelType = slotModelType(slot)
+        const seen = catalog.find((config) => config.id === id && config.model_type === modelType)
         if (
           id !== null &&
           (!seen ||
@@ -115,7 +118,7 @@ export function useCanvasModelSettings(
         ) {
           throw new Error('模型配置已变化，请刷新后重新选择。')
         }
-        const updated = await canvasApi.setModel(cid, type, id, current, seen?.instance_key)
+        const updated = await canvasApi.setModel(cid, slot, id, current, seen?.instance_key)
         if (current()) prefs.setData(() => updated, { invalidatePending: true })
       } catch (err) {
         if (current()) {

@@ -10,6 +10,7 @@ import {
   CopyOutlined,
   DeleteOutlined,
   IdcardOutlined,
+  PlusCircleOutlined,
   ReloadOutlined,
   SendOutlined,
   SettingOutlined,
@@ -52,12 +53,21 @@ import { useDramaSettings } from '../settings'
 import { CanvasNoteEditor } from './CanvasNoteNode'
 import { describeLightingRig } from './lighting'
 import {
+  AUDIO_BGM_STYLE_OPTIONS,
+  AUDIO_EMOTION_OPTIONS,
+  AUDIO_MODE_LABELS,
+  AUDIO_SFX_STYLE_OPTIONS,
+  AUDIO_SPEED_OPTIONS,
+  AUDIO_VOICE_OPTIONS,
+  buildAudioModeSwitchSettings,
   isStage3DRenderedDerived,
   isStage3DRenderedSnapshot,
   isStage3DRenderedVideo,
   nodeDisplayTitle,
   nodeTypeLabel,
   refTypeLabel,
+  resolveAudioNodeMode,
+  resolveAudioResultMode,
   resolveCurrentSheetMeta,
 } from './model'
 import { sanitizeStage3DSettings } from './stage3d/schema'
@@ -68,6 +78,7 @@ import {
   type NodeTaskState,
 } from './taskState'
 import type {
+  AudioNodeMode,
   CanvasInputsPreview,
   CanvasNode,
   CanvasNodeSettings,
@@ -208,6 +219,7 @@ export default function NodeDetailsPanel({
   onOpenStage3DModal,
   onOpenCharacterSheet,
   onSplitSheet,
+  onAddAudioToTimeline,
   canComment = false,
   onOpenComments,
   onOpenVideoReview,
@@ -241,6 +253,7 @@ export default function NodeDetailsPanel({
   onOpenStage3DModal?: (nodeId: string, initialCameraId?: string | null) => void
   onOpenCharacterSheet?: (nodeId: string) => void
   onSplitSheet?: (nodeId: string, meta: ResolvedSheetMeta) => void
+  onAddAudioToTimeline?: (nodeId: string) => void
   canComment?: boolean
   onOpenComments?: (nodeId: string) => void
   onOpenVideoReview?: (nodeId: string) => void
@@ -268,6 +281,11 @@ export default function NodeDetailsPanel({
     || (isRunning && node.latest_result?.params.fingerprint_kind === 'lip_sync')
   const mediaBusy = erasing || lipSyncing
   const isLipSyncMode = !isRef && node.type === 'video' && node.settings.video_mode === 'lip_sync'
+  const audioMode: AudioNodeMode = node.type === 'audio' ? resolveAudioNodeMode(node) : 'tts'
+  const frozenAudioMode =
+    node.type === 'audio' && node.current_result?.status === 'ready'
+      ? resolveAudioResultMode(node.current_result)
+      : null
 
   const [results, setResults] = useState<CanvasResult[]>([])
   const [resultsLoading, setResultsLoading] = useState(!isRef && !isNote && persisted)
@@ -919,6 +937,213 @@ export default function NodeDetailsPanel({
                     </div>
                   )}
 
+                  {node.type === 'audio' && (
+                    <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                      <div>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          音频模式
+                        </Typography.Text>
+                        <div style={{ marginTop: 4 }}>
+                          <Radio.Group
+                            size="small"
+                            optionType="button"
+                            buttonStyle="solid"
+                            disabled={isRunning || submitting}
+                            value={audioMode}
+                            onChange={(e) => {
+                              const nextMode = e.target.value as AudioNodeMode
+                              if (nextMode === audioMode) return
+                              onSettingsChange(node.id, buildAudioModeSwitchSettings(node.settings, nextMode))
+                            }}
+                          >
+                            <Radio.Button value="tts">TTS 配音</Radio.Button>
+                            <Radio.Button value="bgm">BGM 配乐</Radio.Button>
+                            <Radio.Button value="sfx">SFX 音效</Radio.Button>
+                          </Radio.Group>
+                        </div>
+                        {frozenAudioMode && frozenAudioMode !== audioMode && (
+                          <Typography.Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 4 }}>
+                            当前激活音频结果生成于「{AUDIO_MODE_LABELS[frozenAudioMode]}」模式，重跑前加入时间线或下游引用仍沿用该模式。
+                          </Typography.Text>
+                        )}
+                      </div>
+
+                      {audioMode === 'tts' && (
+                        <Space direction="vertical" style={{ width: '100%' }} size={6}>
+                          <div>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              音色
+                            </Typography.Text>
+                            <Select
+                              style={{ width: '100%', marginTop: 4 }}
+                              size="small"
+                              value={node.settings.voice ?? 'alloy'}
+                              options={AUDIO_VOICE_OPTIONS}
+                              onChange={(val) => updateSetting('voice', val)}
+                            />
+                          </div>
+                          <Space style={{ width: '100%' }} size={8}>
+                            <div style={{ flex: 1 }}>
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                语速
+                              </Typography.Text>
+                              <Select
+                                style={{ width: '100%', marginTop: 4 }}
+                                size="small"
+                                value={node.settings.speed ?? 1}
+                                options={AUDIO_SPEED_OPTIONS}
+                                onChange={(val) => updateSetting('speed', val)}
+                              />
+                            </div>
+                            <div style={{ flex: 1 }}>
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                情绪
+                              </Typography.Text>
+                              <Select
+                                style={{ width: '100%', marginTop: 4 }}
+                                size="small"
+                                value={node.settings.emotion ?? ''}
+                                options={AUDIO_EMOTION_OPTIONS}
+                                onChange={(val) => updateSetting('emotion', val || undefined)}
+                              />
+                            </div>
+                          </Space>
+                        </Space>
+                      )}
+
+                      {audioMode === 'bgm' && (
+                        <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                          <Space style={{ width: '100%', justifyContent: 'space-between' }} size={8}>
+                            <div style={{ flex: 1 }}>
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                时长（3–300 秒）
+                              </Typography.Text>
+                              <InputNumber
+                                style={{ width: '100%', marginTop: 4 }}
+                                size="small"
+                                min={3}
+                                max={300}
+                                step={5}
+                                changeOnBlur={false}
+                                placeholder="模型默认"
+                                value={node.settings.duration_seconds ?? null}
+                                onChange={(value) =>
+                                  updateSetting('duration_seconds', typeof value === 'number' ? value : undefined)
+                                }
+                              />
+                            </div>
+                            <div>
+                              <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block' }}>
+                                纯音乐
+                              </Typography.Text>
+                              <Switch
+                                style={{ marginTop: 6 }}
+                                size="small"
+                                checked={node.settings.instrumental ?? true}
+                                onChange={(checked) => updateSetting('instrumental', checked)}
+                              />
+                            </div>
+                          </Space>
+                          <div>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              风格标签（最多 10 个）
+                            </Typography.Text>
+                            <Select<string[]>
+                              style={{ width: '100%', marginTop: 4 }}
+                              size="small"
+                              mode="tags"
+                              maxCount={10}
+                              placeholder="如：古风、悬疑、弦乐"
+                              value={node.settings.style_tags ?? []}
+                              options={AUDIO_BGM_STYLE_OPTIONS}
+                              onChange={(vals) => {
+                                const cleaned = Array.from(
+                                  new Set(vals.map((v) => v.trim()).filter((v) => v.length > 0 && v.length <= 40)),
+                                ).slice(0, 10)
+                                updateSetting('style_tags', cleaned.length > 0 ? cleaned : undefined)
+                              }}
+                            />
+                          </div>
+                        </Space>
+                      )}
+
+                      {audioMode === 'sfx' && (
+                        <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                          <Space style={{ width: '100%' }} size={8}>
+                            <div style={{ flex: 1 }}>
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                时长（0.5–30 秒）
+                              </Typography.Text>
+                              <InputNumber
+                                style={{ width: '100%', marginTop: 4 }}
+                                size="small"
+                                min={0.5}
+                                max={30}
+                                step={0.5}
+                                precision={1}
+                                changeOnBlur={false}
+                                placeholder="自动"
+                                value={node.settings.duration_seconds ?? null}
+                                onChange={(value) =>
+                                  updateSetting('duration_seconds', typeof value === 'number' ? value : undefined)
+                                }
+                              />
+                            </div>
+                            <div style={{ flex: 1 }}>
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                提示词紧贴度（0–1）
+                              </Typography.Text>
+                              <InputNumber
+                                style={{ width: '100%', marginTop: 4 }}
+                                size="small"
+                                min={0}
+                                max={1}
+                                step={0.1}
+                                precision={2}
+                                changeOnBlur={false}
+                                placeholder="默认 0.3"
+                                value={node.settings.prompt_influence ?? null}
+                                onChange={(value) =>
+                                  updateSetting('prompt_influence', typeof value === 'number' ? value : undefined)
+                                }
+                              />
+                            </div>
+                          </Space>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              无缝循环（加入时间线时默认勾选循环）
+                            </Typography.Text>
+                            <Switch
+                              size="small"
+                              checked={Boolean(node.settings.loop)}
+                              onChange={(checked) => updateSetting('loop', checked)}
+                            />
+                          </div>
+                          <div>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              音效标签（最多 10 个）
+                            </Typography.Text>
+                            <Select<string[]>
+                              style={{ width: '100%', marginTop: 4 }}
+                              size="small"
+                              mode="tags"
+                              maxCount={10}
+                              placeholder="如：雨声、脚步、剑鸣"
+                              value={node.settings.style_tags ?? []}
+                              options={AUDIO_SFX_STYLE_OPTIONS}
+                              onChange={(vals) => {
+                                const cleaned = Array.from(
+                                  new Set(vals.map((v) => v.trim()).filter((v) => v.length > 0 && v.length <= 40)),
+                                ).slice(0, 10)
+                                updateSetting('style_tags', cleaned.length > 0 ? cleaned : undefined)
+                              }}
+                            />
+                          </div>
+                        </Space>
+                      )}
+                    </Space>
+                  )}
+
                   {node.type === 'video' && (
                     <Space style={{ width: '100%' }} size={8}>
                       <div style={{ flex: 1 }}>
@@ -980,7 +1205,7 @@ export default function NodeDetailsPanel({
                   </Button>
                 )
               )}
-              {(node.type === 'image' || node.type === 'video') && (
+              {(node.type === 'image' || node.type === 'video' || node.type === 'audio') && (
                 <Button
                   icon={<UploadOutlined />}
                   disabled={isRunning || resultsFull}
@@ -989,6 +1214,18 @@ export default function NodeDetailsPanel({
                   上传
                 </Button>
               )}
+              {node.type === 'audio' &&
+                onAddAudioToTimeline &&
+                node.current_result?.status === 'ready' &&
+                node.current_result.media_object_id && (
+                  <Button
+                    icon={<PlusCircleOutlined />}
+                    disabled={isRunning}
+                    onClick={() => onAddAudioToTimeline(node.id)}
+                  >
+                    加入时间线
+                  </Button>
+                )}
               {node.type === 'image' && capabilities.canGenerate && onOpenCharacterSheet && (
                 <Button
                   icon={<IdcardOutlined />}
@@ -1188,6 +1425,11 @@ export default function NodeDetailsPanel({
                             </Tag>
                           )}
                           <Tag>{RESULT_SOURCE_LABELS[item.source]}</Tag>
+                          {item.kind === 'audio' && (
+                            <Tag color={resolveAudioResultMode(item) === 'bgm' ? 'purple' : resolveAudioResultMode(item) === 'sfx' ? 'cyan' : 'magenta'}>
+                              {AUDIO_MODE_LABELS[resolveAudioResultMode(item)]}
+                            </Tag>
+                          )}
                           {typeof item.params.erase_mode === 'string' && <Tag color="processing">擦除</Tag>}
                           {item.params.fingerprint_kind === 'lip_sync' && <Tag color="purple">对口型</Tag>}
                           {item.status !== 'ready' && (

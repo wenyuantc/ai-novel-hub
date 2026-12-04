@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { AIConfig } from '../../../api/types'
 import {
+  CANVAS_MODEL_SLOTS,
   CANVAS_MODEL_TYPES,
   confirmCanvasModel,
   resolveCanvasTaskModel,
   resolveConfirmedCanvasModelId,
+  slotModelType,
   type CanvasModelBinding,
   type CanvasModelIds,
 } from './canvasModels'
@@ -141,5 +143,74 @@ describe('canvasModels 纯函数契约', () => {
     const mismatchRes = resolveCanvasTaskModel('image', null, mismatchBinding, CATALOG)
     expect(mismatchRes.ok).toBe(false)
     if (!mismatchRes.ok) expect(mismatchRes.reason).toContain('清除')
+  })
+
+  it('音频模式子槽位（audio_bgm / audio_sfx）按 节点覆盖 > 子槽位 > 音频主槽位 > 默认 解析且失配时拦截', () => {
+    expect(CANVAS_MODEL_SLOTS).toEqual(['text', 'image', 'video', 'audio', 'audio_bgm', 'audio_sfx', 'lip_sync'])
+    expect(slotModelType('audio_bgm')).toBe('audio')
+    expect(slotModelType('audio_sfx')).toBe('audio')
+
+    const audioCatalog: AIConfig[] = [
+      ...CATALOG,
+      makeConfig({ id: 32, model_type: 'audio', provider: 'elevenlabs', model: 'music_v1', instance_key: 'inst-bgm' }),
+      makeConfig({ id: 33, model_type: 'audio', provider: 'openai_compat', model: 'sfx-v1', instance_key: 'inst-sfx' }),
+    ]
+    const prefs: CanvasModelIds = {
+      text: null,
+      image: null,
+      video: null,
+      audio: 31,
+      audio_bgm: 32,
+      audio_sfx: null,
+      lip_sync: null,
+      instances: { audio: 'inst-aud-alt', audio_bgm: 'inst-bgm', audio_sfx: null },
+    }
+    const binding: CanvasModelBinding = {
+      ready: true,
+      unavailable: [],
+      configFor: (slot) => confirmCanvasModel(prefs, slot, audioCatalog),
+      instanceFor: (slot) => {
+        const id = confirmCanvasModel(prefs, slot, audioCatalog)
+        const expectedType = slotModelType(slot)
+        const cfg = audioCatalog.find((c) => c.id === id || (id === null && c.model_type === expectedType && c.is_default))
+        return cfg?.instance_key
+      },
+    }
+
+    // BGM 命中 audio_bgm 子槽位
+    expect(resolveCanvasTaskModel('audio', null, binding, audioCatalog, 'bgm')).toEqual({
+      ok: true,
+      source: 'canvas',
+      aiConfigId: 32,
+      expectedInstanceKey: 'inst-bgm',
+    })
+    expect(resolveConfirmedCanvasModelId(prefs, 'audio', audioCatalog, 'bgm')).toBe(32)
+
+    // SFX 未设置子槽位，自动回退 audio 主槽位
+    expect(resolveCanvasTaskModel('audio', null, binding, audioCatalog, 'sfx')).toEqual({
+      ok: true,
+      source: 'canvas',
+      aiConfigId: 31,
+      expectedInstanceKey: 'inst-aud-alt',
+    })
+    expect(resolveConfirmedCanvasModelId(prefs, 'audio', audioCatalog, 'sfx')).toBe(31)
+
+    // 节点级覆盖优先于子槽位
+    expect(resolveCanvasTaskModel('audio', 33, binding, audioCatalog, 'bgm')).toEqual({
+      ok: true,
+      source: 'node',
+      aiConfigId: 33,
+      expectedInstanceKey: 'inst-sfx',
+    })
+
+    // 子槽位失配时 fail-closed 拦截，不静默回退主槽位
+    const badBgmBinding: CanvasModelBinding = {
+      ready: true,
+      unavailable: ['audio_bgm'],
+      configFor: (slot) => (slot === 'audio_bgm' ? undefined : 31),
+    }
+    const blocked = resolveCanvasTaskModel('audio', null, badBgmBinding, audioCatalog, 'bgm')
+    expect(blocked.ok).toBe(false)
+    if (!blocked.ok) expect(blocked.reason).toContain('配乐模型')
   })
 })

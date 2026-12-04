@@ -46,8 +46,12 @@ import { SUBTITLE_COLOR_PRESETS, SUBTITLE_STYLE_DEFAULTS } from '../../../theme/
 import { canvasApi } from './api'
 import type { CanvasExportState } from './exportController'
 import {
+  AUDIO_MODE_LABELS,
+  MAX_TIMELINE_AUDIO_TRACKS,
+  buildAudioTimelineTrack,
   collectReadyVideoClips,
   resolveAudioNodeMedia,
+  resolveAudioResultMode,
   resolveVideoNodeMedia,
 } from './model'
 import {
@@ -78,6 +82,7 @@ interface Props {
   isCurrent: () => boolean
   ensureSaved: () => Promise<boolean>
   exportState: CanvasExportState
+  highlightedAudioTrackId?: string | null
   onAttachExportTask: (task: Task) => void
   onRefreshExports: () => Promise<CanvasExportRecord[] | null>
   onPlayExport: (record: CanvasExportRecord) => void
@@ -361,6 +366,7 @@ export default function CanvasTimelineDock({
   isCurrent,
   ensureSaved,
   exportState,
+  highlightedAudioTrackId = null,
   onAttachExportTask,
   onRefreshExports,
   onPlayExport,
@@ -483,16 +489,23 @@ export default function CanvasTimelineDock({
   }
 
   const handleAddAudioTrack = (nodeId: string) => {
-    const next: CanvasTimelineAudioTrack = {
-      id: makeTimelineItemId('aud'),
-      node_id: nodeId,
-      track_type: 'voiceover',
-      offset_ms: 0,
-      volume: 1,
-      fade_in_ms: 0,
-      fade_out_ms: 0,
-      loop: false,
+    if (timeline.audio_tracks.length >= MAX_TIMELINE_AUDIO_TRACKS) {
+      message.warning(`时间线最多支持 ${MAX_TIMELINE_AUDIO_TRACKS} 条音频轨，请先移除不需要的音轨`)
+      return
     }
+    const audioNode = nodeById.get(nodeId)
+    const next: CanvasTimelineAudioTrack = audioNode
+      ? buildAudioTimelineTrack(audioNode, makeTimelineItemId('aud'))
+      : {
+          id: makeTimelineItemId('aud'),
+          node_id: nodeId,
+          track_type: 'voiceover',
+          offset_ms: 0,
+          volume: 1,
+          fade_in_ms: 0,
+          fade_out_ms: 0,
+          loop: false,
+        }
     updateAudios([...timeline.audio_tracks, next], '添加音频轨到时间线')
   }
 
@@ -1131,11 +1144,14 @@ export default function CanvasTimelineDock({
                 menu={{
                   items:
                     readyAudios.length > 0
-                      ? readyAudios.map(({ node, media }) => ({
-                          key: node.id,
-                          label: `${media.label} (${formatMs(media.durationMs)})`,
-                          onClick: () => handleAddAudioTrack(node.id),
-                        }))
+                      ? readyAudios.map(({ node, media }) => {
+                          const modeLabel = AUDIO_MODE_LABELS[resolveAudioResultMode(node.current_result)]
+                          return {
+                            key: node.id,
+                            label: `[${modeLabel}] ${media.label} (${formatMs(media.durationMs)})`,
+                            onClick: () => handleAddAudioTrack(node.id),
+                          }
+                        })
                       : [{ key: 'empty', label: '暂无就绪音频节点', disabled: true }],
                 }}
               >
@@ -1155,9 +1171,14 @@ export default function CanvasTimelineDock({
                 const node = nodeById.get(track.node_id)
                 const media = node ? resolveAudioNodeMedia(node) : null
                 const trackType = track.track_type ?? 'voiceover'
+                const tagColor = trackType === 'bgm' ? 'purple' : trackType === 'sfx' ? 'cyan' : 'magenta'
+                const isHighlighted = highlightedAudioTrackId === track.id
                 return (
-                  <div key={track.id} className="drama-canvas-timeline-audio-chip">
-                    <Tag color="magenta" style={{ margin: 0, fontSize: 11 }}>
+                  <div
+                    key={track.id}
+                    className={`drama-canvas-timeline-audio-chip${isHighlighted ? ' is-highlighted' : ''}`}
+                  >
+                    <Tag color={tagColor} style={{ margin: 0, fontSize: 11 }}>
                       {TRACK_TYPE_LABELS[trackType]}
                     </Tag>
                     <span

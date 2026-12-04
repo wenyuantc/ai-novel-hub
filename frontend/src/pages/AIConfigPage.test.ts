@@ -75,13 +75,16 @@ describe('模型配置页表格操作与复制入口', () => {
       makeConfig({ id: 1, name: '文本默认', model_type: 'text', is_default: true }),
       makeConfig({ id: 2, name: '视频模型', model_type: 'video', provider: 'volcengine', is_default: false }),
       makeConfig({ id: 3, name: '配音模型', model_type: 'audio', provider: 'minimax', is_default: false }),
+      makeConfig({ id: 4, name: 'ElevenLabs 音乐', model_type: 'audio', provider: 'elevenlabs', model: 'music_v1', is_default: false }),
     ]
     const html = renderPage()
     expect(text(html)).toContain('模型配置')
     expect(text(html)).toContain('新增配置')
+    expect(text(html)).toContain('ElevenLabs')
 
     expect(buttonNames(rowHtml(html, 1))).toEqual(['测试', '编辑', '复制', '设置单价', '删除'])
     expect(buttonNames(rowHtml(html, 2))).toEqual(['测试生成', '编辑', '复制', '设置单价', '设为默认', '删除'])
-    expect(buttonNames(rowHtml(html, 3))).toEqual(['测试', '编辑', '复制', '设为默认', '删除'])
+    expect(buttonNames(rowHtml(html, 3))).toEqual(['测试', '编辑', '复制', '设置单价', '设为默认', '删除'])
+    expect(buttonNames(rowHtml(html, 4))).toEqual(['测试', '编辑', '复制', '设置单价', '设为默认', '删除'])
   })
 })

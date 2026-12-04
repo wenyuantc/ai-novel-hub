@@ -1,7 +1,7 @@
 import { ApiError, api, request, type RequestOptions } from '../../../api/client'
 import type { Task } from '../../../api/types'
 import { dramaActorRequest, dramaWrite } from '../write'
-import type { CanvasModelIds, CanvasModelType } from './canvasModels'
+import type { CanvasModelIds, CanvasModelSlot } from './canvasModels'
 import type {
   CandidateCount,
   CanvasCharacterSheetOut,
@@ -84,14 +84,14 @@ export const canvasApi = {
 
   setModel: (
     canvasId: number,
-    type: CanvasModelType,
+    slot: CanvasModelSlot,
     configId: number | null,
     isCurrent?: () => boolean,
     expectedInstance?: string,
   ) =>
     dramaWrite<CanvasModelIds>(`${BASE}/canvases/${canvasId}/models`, {
       method: 'PATCH',
-      body: expectedInstance ? { [type]: configId, expected_instances: { [type]: expectedInstance } } : { [type]: configId },
+      body: expectedInstance ? { [slot]: configId, expected_instances: { [slot]: expectedInstance } } : { [slot]: configId },
       isCurrent,
     }),
 

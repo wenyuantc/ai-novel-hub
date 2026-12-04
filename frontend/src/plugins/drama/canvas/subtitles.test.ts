@@ -101,6 +101,30 @@ describe('按上游资料自动生成字幕', () => {
       .toEqual({ speaker: '', text: '别怕，有我在。' })
   })
 
+  it('跳过冻结模式为 BGM 或 SFX 的音频节点，即使节点配置事后改回 TTS 也不把配乐提示词当字幕', () => {
+    const clips = [{ id: 'c', node_id: 'v' }]
+    const bgmAudio = node('a-bgm', 'audio', {
+      text: '古风悬疑弦乐，渐强',
+      settings: { audio_mode: 'tts' },
+      current_result: result('a-bgm', { kind: 'audio', params: { audio_mode: 'bgm', prompt: '古风悬疑弦乐' } }),
+    })
+    const sfxAudio = node('a-sfx', 'audio', {
+      text: '雨夜脚步声',
+      settings: { audio_mode: 'sfx' },
+      current_result: result('a-sfx', { kind: 'audio', params: { audio_mode: 'sfx' } }),
+    })
+    const script = node('s', 'script', {
+      current_result: result('s', { params: { shots: [{ dialogue: '苏棠：别出声。' }] } }),
+    })
+    const edges = [
+      { source_id: 'a-bgm', target_id: 'v', role: 'audio' as const },
+      { source_id: 'a-sfx', target_id: 'v', role: 'audio' as const },
+      { source_id: 's', target_id: 'v' as const },
+    ]
+    expect(extractUpstreamDialogueForClip(clips[0], 0, [node('v'), bgmAudio, sfxAudio, script], edges))
+      .toEqual({ speaker: '苏棠', text: '别出声。' })
+  })
+
   it('展开后的节点可从同画布脚本精确匹配视频提示词或【镜N】标记', () => {
     const script = node('s', 'script', { current_result: result('s', { params: { shots: [
       { index: 1, video_prompt: 'first prompt', dialogue: '阿甲：第一句' },

@@ -1,5 +1,6 @@
 import {
   AudioOutlined,
+  ControlOutlined,
   ExclamationCircleOutlined,
   FileTextOutlined,
   PictureOutlined,
@@ -8,14 +9,14 @@ import {
   SoundOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons'
-import { Alert, Button, Select, Space, Spin, Tooltip, Typography } from 'antd'
+import { Alert, Badge, Button, Popover, Select, Space, Spin, Tooltip, Typography } from 'antd'
 import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { MODEL_TYPE_LABELS, PROVIDER_LABELS } from '../../../api/aiConfigs'
 import type { AIConfig } from '../../../api/types'
 import { useAIModelSource } from '../../../hooks/useAIModelSource'
 import { useAIConfigStore } from '../../../stores/aiConfigs'
-import { CANVAS_MODEL_TYPES, type CanvasModelType } from './canvasModels'
+import { CANVAS_MODEL_TYPES, type CanvasModelSlot as CanvasModelSlotKey, type CanvasModelType } from './canvasModels'
 import type { CanvasModelSettingsState } from './useCanvasModelSettings'
 
 const TYPE_ICONS: Record<CanvasModelType, ReactNode> = {
@@ -25,6 +26,19 @@ const TYPE_ICONS: Record<CanvasModelType, ReactNode> = {
   audio: <SoundOutlined aria-hidden="true" />,
   lip_sync: <AudioOutlined aria-hidden="true" />,
 }
+
+const AUDIO_SUB_SLOTS: ReadonlyArray<{ slot: 'audio_bgm' | 'audio_sfx'; label: string; hint: string }> = [
+  {
+    slot: 'audio_bgm',
+    label: '配乐模型（BGM）',
+    hint: '用于「BGM 配乐」模式；留空则自动跟随主「音频 / 配音」槽位。',
+  },
+  {
+    slot: 'audio_sfx',
+    label: '音效模型（SFX）',
+    hint: '用于「SFX 音效」模式；留空则自动跟随主「音频 / 配音」槽位。',
+  },
+]
 
 function formatConfigDisplay(cfg: AIConfig): string {
   const name = cfg.name.trim()
@@ -38,6 +52,89 @@ function formatConfigDisplay(cfg: AIConfig): string {
 function formatConfigTooltip(prefix: string, cfg: AIConfig): string {
   const provider = PROVIDER_LABELS[cfg.provider] ?? cfg.provider
   return `${prefix}：${cfg.name}（${provider} · ${cfg.model}）`
+}
+
+function AudioSubSlotSelector({
+  slot,
+  label,
+  hint,
+  configs,
+  loadingCatalog,
+  settings,
+}: {
+  slot: CanvasModelSlotKey
+  label: string
+  hint: string
+  configs: readonly AIConfig[]
+  loadingCatalog: boolean
+  settings: CanvasModelSettingsState
+}) {
+  const isUnavailable = settings.unavailable.includes(slot)
+  const selectedId = settings.values?.[slot] ?? null
+  const inputId = `drama-canvas-model-${slot}`
+
+  return (
+    <div className={`drama-canvas-audio-subslot${isUnavailable ? ' is-unavailable' : ''}`} data-model-slot={slot}>
+      <label className="drama-canvas-audio-subslot-label" htmlFor={inputId}>
+        {label}
+      </label>
+      {isUnavailable ? (
+        <div id={inputId} className="drama-canvas-model-mismatch" role="status">
+          <span className="drama-canvas-model-mismatch-text">
+            <ExclamationCircleOutlined aria-hidden="true" />
+            配置待确认
+          </span>
+          <Button size="small" type="link" onClick={settings.reload}>
+            重读
+          </Button>
+          <Button
+            size="small"
+            type="link"
+            disabled={!settings.ready}
+            onClick={() => void settings.change(slot, null)}
+          >
+            清除
+          </Button>
+        </div>
+      ) : (
+        <Select<number>
+          id={inputId}
+          size="small"
+          style={{ width: '100%' }}
+          allowClear
+          showSearch
+          popupMatchSelectWidth={false}
+          optionFilterProp="searchText"
+          loading={loadingCatalog}
+          disabled={!settings.ready || (configs.length === 0 && selectedId === null)}
+          placeholder="跟随音频主槽位"
+          value={selectedId ?? undefined}
+          onChange={(next) => void settings.change(slot, next ?? null)}
+          options={configs.map((cfg) => ({
+            value: cfg.id,
+            label: formatConfigDisplay(cfg),
+            searchText: `${cfg.name} ${cfg.model} ${PROVIDER_LABELS[cfg.provider] ?? cfg.provider}`,
+            config: cfg,
+          }))}
+          optionRender={(option) => {
+            const cfg = option.data.config as AIConfig
+            return (
+              <Space size={4}>
+                <span>{cfg.name}</span>
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {PROVIDER_LABELS[cfg.provider] ?? cfg.provider} · {cfg.model}
+                  {cfg.is_default ? ' · 默认' : ''}
+                </Typography.Text>
+              </Space>
+            )
+          }}
+        />
+      )}
+      <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+        {hint}
+      </Typography.Text>
+    </div>
+  )
 }
 
 function CanvasModelSlot({
@@ -60,6 +157,64 @@ function CanvasModelSlot({
   const selectedId = settings.values?.[type] ?? null
   const selectedConfig = selectedId != null ? (configs.find((cfg) => cfg.id === selectedId) ?? null) : null
   const inputId = `drama-canvas-model-${type}`
+
+  const audioSubCount =
+    type === 'audio'
+      ? Number(settings.values?.audio_bgm != null) + Number(settings.values?.audio_sfx != null)
+      : 0
+  const audioSubUnavailable =
+    type === 'audio' &&
+    (settings.unavailable.includes('audio_bgm') || settings.unavailable.includes('audio_sfx'))
+
+  const audioSubTrigger =
+    type === 'audio' ? (
+      <Popover
+        trigger="click"
+        placement="bottomRight"
+        title="按音频模式细分模型（可选）"
+        content={
+          <div className="drama-canvas-audio-subslots">
+            {AUDIO_SUB_SLOTS.map((item) => (
+              <AudioSubSlotSelector
+                key={item.slot}
+                slot={item.slot}
+                label={item.label}
+                hint={item.hint}
+                configs={configs}
+                loadingCatalog={loadingCatalog}
+                settings={settings}
+              />
+            ))}
+          </div>
+        }
+      >
+        <Tooltip
+          title={
+            audioSubUnavailable
+              ? '配乐/音效细分模型配置待确认，点击查看并处理'
+              : audioSubCount > 0
+                ? `已独立指定 ${audioSubCount} 项配乐/音效模型`
+                : '单独设置 BGM 配乐与 SFX 音效模型（可选）'
+          }
+        >
+          <Badge
+            dot={audioSubUnavailable || audioSubCount > 0}
+            status={audioSubUnavailable ? 'warning' : 'processing'}
+            size="small"
+          >
+            <Button
+              size="small"
+              type="text"
+              className="drama-canvas-audio-subslot-btn"
+              icon={audioSubUnavailable ? <ExclamationCircleOutlined /> : <ControlOutlined />}
+              aria-label="配置配乐与音效专用模型"
+            >
+              配乐/音效
+            </Button>
+          </Badge>
+        </Tooltip>
+      </Popover>
+    ) : null
 
   if (isUnavailable) {
     return (
@@ -87,6 +242,7 @@ function CanvasModelSlot({
             清除
           </Button>
         </div>
+        {audioSubTrigger}
       </div>
     )
   }
@@ -159,6 +315,7 @@ function CanvasModelSlot({
       ) : (
         <div className="drama-canvas-model-select-wrap">{selectNode}</div>
       )}
+      {audioSubTrigger}
     </div>
   )
 }

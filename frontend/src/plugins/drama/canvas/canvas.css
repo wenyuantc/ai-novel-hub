@@ -94,6 +94,31 @@
   min-width: 0;
 }
 
+.drama-canvas-audio-subslot-btn {
+  padding-inline: 4px;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.drama-canvas-audio-subslots {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 280px;
+}
+
+.drama-canvas-audio-subslot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.drama-canvas-audio-subslot-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text);
+}
+
 .drama-canvas-model-mismatch {
   display: inline-flex;
   align-items: center;
@@ -1780,6 +1805,27 @@
   margin-top: 6px;
 }
 
+.drama-canvas-audio-mode-row {
+  margin-bottom: 6px;
+}
+
+.drama-canvas-audio-mode-params {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.drama-canvas-audio-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
 .drama-canvas-audio-select {
   flex: 1;
   min-width: 0;
@@ -1957,6 +2003,13 @@
   background: var(--color-bg-container);
   border: 1px solid var(--color-border-secondary);
   flex-shrink: 0;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.drama-canvas-timeline-audio-chip.is-highlighted {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-bg-container));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 24%, transparent);
 }
 
 .drama-canvas-timeline-audio-name {

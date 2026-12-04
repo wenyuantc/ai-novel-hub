@@ -70,6 +70,7 @@ it('画布顶部展示文本、图片、视频、音频与对口型五类模型�
     expect(html).toContain(label)
   }
   expect(html).not.toContain('向量模型')
+  expect(html).toContain('配乐/音效')
   expect(html).toContain('保存中')
   expect(html).toContain('/settings/ai')
   expect(html).toContain('模型配置')

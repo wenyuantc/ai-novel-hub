@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import cases from './connectionCases.json'
+import { extractWorkflowGraph } from './layout'
 import {
   applyOpsLocally,
+  buildAudioModeSwitchSettings,
+  buildAudioTimelineTrack,
   buildForceOverwriteOps,
   buildNoteSettings,
   canAcceptIncoming,
+  cloneNodeSettings,
   isStage3DRenderedDerived,
   isStage3DRenderedSnapshot,
   isStage3DRenderedVideo,
+  MAX_TIMELINE_AUDIO_TRACKS,
   nodeDisplayTitle,
   nodeTypeLabel,
   coalesceOpList,
@@ -17,6 +22,8 @@ import {
   computeTimelineDurationMs,
   outputKind,
   replayOpsOnServer,
+  resolveAudioResultLoop,
+  resolveAudioResultMode,
   validateConnection,
 } from './model'
 import type { CanvasDetail, CanvasEdge, CanvasNode, CanvasOp, CanvasTimeline, NodeType, RefType } from './types'
@@ -562,5 +569,125 @@ describe('严格全序时间线视频收集（6 排列不变性）', () => {
     expect(isStage3DRenderedSnapshot(renderedVideo)).toBe(false)
     expect(isStage3DRenderedVideo(renderedVideo)).toBe(true)
     expect(isStage3DRenderedDerived(renderedVideo)).toBe(true)
+  })
+})
+
+describe('三模式音频节点、冻结语义与 409 时间线并发保护', () => {
+  it('按冻结结果模式构建默认音轨（BGM/SFX/TTS），切节点模式不污染旧结果语义', () => {
+    const bgmNode = makeNode('a-bgm', 'audio', {
+      settings: { audio_mode: 'tts', voice: 'alloy', ai_config_id: 9 },
+      current_result: {
+        id: 1, node_id: 'a-bgm', kind: 'audio', text: '', media_object_id: 'm-bgm', poster_object_id: null,
+        duration_ms: 15000, job_id: null, task_id: null, status: 'ready',
+        params: { audio_mode: 'bgm' }, error_message: '', source: 'generated', created_at: '', updated_at: '',
+      },
+    })
+    expect(resolveAudioResultMode(bgmNode.current_result)).toBe('bgm')
+    expect(buildAudioTimelineTrack(bgmNode, 'aud-1')).toEqual({
+      id: 'aud-1', node_id: 'a-bgm', track_type: 'bgm', offset_ms: 0,
+      volume: 0.35, fade_in_ms: 500, fade_out_ms: 800, loop: true,
+    })
+
+    const sfxNode = makeNode('a-sfx', 'audio', {
+      settings: { audio_mode: 'sfx', loop: false },
+      current_result: {
+        id: 2, node_id: 'a-sfx', kind: 'audio', text: '', media_object_id: 'm-sfx', poster_object_id: null,
+        duration_ms: 2500, job_id: null, task_id: null, status: 'ready',
+        params: { audio_mode: 'sfx', audio_options: { loop: true } },
+        error_message: '', source: 'generated', created_at: '', updated_at: '',
+      },
+    })
+    expect(resolveAudioResultLoop(sfxNode.current_result)).toBe(true)
+    expect(buildAudioTimelineTrack(sfxNode, 'aud-2')).toMatchObject({
+      track_type: 'sfx', volume: 1, loop: true,
+    })
+
+    // 切换模式清理不兼容字段但保留 ai_config_id
+    expect(
+      buildAudioModeSwitchSettings({ ai_config_id: 9, audio_mode: 'bgm', duration_seconds: 20, style_tags: ['古风'] }, 'sfx'),
+    ).toEqual({ ai_config_id: 9, audio_mode: 'sfx', loop: false })
+
+    // cloneNodeSettings 深拷贝 style_tags，且工作流导出保留三模式音频参数并剥离 ai_config_id
+    const settings = { audio_mode: 'bgm' as const, duration_seconds: 15, instrumental: true, style_tags: ['古风', '弦乐'], ai_config_id: 7 }
+    const cloned = cloneNodeSettings(settings)
+    cloned.style_tags!.push('电子')
+    expect(settings.style_tags).toEqual(['古风', '弦乐'])
+
+    const wf = extractWorkflowGraph([makeNode('n-bgm', 'audio', { settings })], [], [], new Set(['n-bgm']))
+    expect(wf?.graph.nodes[0].settings).toEqual({
+      audio_mode: 'bgm', duration_seconds: 15, instrumental: true, style_tags: ['古风', '弦乐'],
+    })
+  })
+
+  it('409 重放 set_timeline：服务端未改自动重放，服务端已改时纯追加音轨自动合并，其他改动报冲突绝不静默覆盖', () => {
+    const a1 = makeNode('a1', 'audio')
+    const a2 = makeNode('a2', 'audio')
+    const a3 = makeNode('a3', 'audio')
+    const baseTl: CanvasTimeline = {
+      clips: [{ id: 'c1', node_id: 'v1' }],
+      audio_tracks: [{ id: 't1', node_id: 'a1', track_type: 'voiceover', offset_ms: 0, volume: 1 }],
+      subtitles: [],
+    }
+    const base = { ...makeCanvas([makeNode('v1', 'video'), a1, a2, a3]), timeline: baseTl }
+
+    // 1) 服务端已由另一窗口追加 t2，本地纯追加 t3 → 安全自动合并为 [t1, t2, t3]
+    const serverConcurrent = {
+      ...cloneCanvas(base),
+      revision: 2,
+      timeline: {
+        ...baseTl,
+        audio_tracks: [
+          ...baseTl.audio_tracks,
+          { id: 't2', node_id: 'a2', track_type: 'bgm' as const, offset_ms: 0, volume: 0.35, loop: true },
+        ],
+      },
+    }
+    const localAppendOp: CanvasOp = {
+      op: 'set_timeline',
+      timeline: {
+        ...baseTl,
+        audio_tracks: [
+          ...baseTl.audio_tracks,
+          { id: 't3', node_id: 'a3', track_type: 'sfx' as const, offset_ms: 0, volume: 1, loop: false },
+        ],
+      },
+    }
+    const merged = replayOpsOnServer(serverConcurrent, [localAppendOp], base)
+    expect(merged.canAutoReplay).toBe(true)
+    expect(merged.replayedCanvas.timeline?.audio_tracks.map((t) => t.id)).toEqual(['t1', 't2', 't3'])
+
+    // 2) 服务端已删除目标音频节点 a3 → 纯追加被 dropped
+    const serverDeletedAudio = {
+      ...serverConcurrent,
+      nodes: serverConcurrent.nodes.filter((n) => n.id !== 'a3'),
+    }
+    const dropped = replayOpsOnServer(serverDeletedAudio, [localAppendOp], base)
+    expect(dropped.canAutoReplay).toBe(false)
+    expect(dropped.droppedOps).toHaveLength(1)
+
+    // 3) 服务端已满 50 条音轨 → 合并超限报冲突
+    const fullServer = {
+      ...cloneCanvas(base),
+      revision: 3,
+      timeline: {
+        ...baseTl,
+        audio_tracks: Array.from({ length: MAX_TIMELINE_AUDIO_TRACKS }, (_, idx) => ({
+          id: `full-${idx}`, node_id: 'a1', track_type: 'bgm' as const, offset_ms: 0, volume: 0.35,
+        })),
+      },
+    }
+    const overflowed = replayOpsOnServer(fullServer, [localAppendOp], base)
+    expect(overflowed.canAutoReplay).toBe(false)
+    expect(overflowed.conflicts).toHaveLength(1)
+
+    // 4) 服务端已修改时间线且本地同时改了 clips → 报冲突，绝不静默覆盖服务端！
+    const localEditClipsOp: CanvasOp = {
+      op: 'set_timeline',
+      timeline: { clips: [], audio_tracks: baseTl.audio_tracks, subtitles: [] },
+    }
+    const conflicted = replayOpsOnServer(serverConcurrent, [localEditClipsOp], base)
+    expect(conflicted.canAutoReplay).toBe(false)
+    expect(conflicted.conflicts).toHaveLength(1)
+    expect(conflicted.replayedCanvas.timeline?.audio_tracks.map((t) => t.id)).toEqual(['t1', 't2'])
   })
 })

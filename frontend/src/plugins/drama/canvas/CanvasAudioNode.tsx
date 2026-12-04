@@ -5,6 +5,7 @@ import {
   HistoryOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
+  PlusCircleOutlined,
   PlusOutlined,
   SoundOutlined,
   StopOutlined,
@@ -12,49 +13,45 @@ import {
   UploadOutlined,
 } from '@ant-design/icons'
 import { Handle, Position, useConnection, type NodeProps } from '@xyflow/react'
-import { Button, Input, Progress, Select, Tag, Tooltip } from 'antd'
+import { Button, Input, InputNumber, Progress, Radio, Select, Switch, Tag, Tooltip } from 'antd'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { buildUrl } from '../../../api/client'
 import { usePalette } from '../../../theme/usePalette'
 import { CanvasNodeResizer } from './CanvasNodeResizer'
 import { formatTimecodeMs } from './comments'
 import { applyPendingReviewSeek, createReviewSeekState, queueReviewSeek } from './mediaReview'
+import {
+  AUDIO_BGM_STYLE_OPTIONS,
+  AUDIO_EMOTION_OPTIONS,
+  AUDIO_MODE_LABELS,
+  AUDIO_SFX_STYLE_OPTIONS,
+  AUDIO_SPEED_OPTIONS,
+  AUDIO_VOICE_OPTIONS,
+  buildAudioModeSwitchSettings,
+  resolveAudioNodeMode,
+  resolveAudioResultMode,
+} from './model'
 import { CanvasNodeActionContext, type BusinessFlowNode } from './nodeContext'
+import type { AudioNodeMode } from './types'
 
 const DEFAULT_WAVEFORM = [
   0.2, 0.35, 0.55, 0.42, 0.72, 0.85, 0.5, 0.32, 0.64, 0.9, 0.78, 0.45, 0.3, 0.62, 0.82, 0.54,
   0.38, 0.74, 0.92, 0.68, 0.4, 0.28, 0.58, 0.76, 0.6, 0.36, 0.48, 0.7, 0.52, 0.34, 0.24, 0.18,
 ]
 
-const VOICE_OPTIONS = [
-  { value: 'alloy', label: 'Alloy · 中性均衡' },
-  { value: 'nova', label: 'Nova · 明亮女声' },
-  { value: 'shimmer', label: 'Shimmer · 柔和女声' },
-  { value: 'onyx', label: 'Onyx · 沉稳男声' },
-  { value: 'echo', label: 'Echo · 磁性男声' },
-  { value: 'fable', label: 'Fable · 叙事旁白' },
-  { value: 'male-qn-qingse', label: 'MiniMax · 青涩男声' },
-  { value: 'female-shaonv', label: 'MiniMax · 少女音色' },
-  { value: 'presenter_male', label: 'MiniMax · 播音男声' },
-]
+const MODE_TAG_COLOR: Record<AudioNodeMode, string> = {
+  tts: 'magenta',
+  bgm: 'purple',
+  sfx: 'cyan',
+}
 
-const SPEED_OPTIONS = [
-  { value: 0.75, label: '0.75x' },
-  { value: 0.9, label: '0.9x' },
-  { value: 1, label: '1.0x' },
-  { value: 1.15, label: '1.15x' },
-  { value: 1.3, label: '1.3x' },
-  { value: 1.5, label: '1.5x' },
-]
-
-const EMOTION_OPTIONS = [
-  { value: '', label: '默认情绪' },
-  { value: 'neutral', label: '平静' },
-  { value: 'happy', label: '欢快' },
-  { value: 'sad', label: '低沉' },
-  { value: 'angry', label: '激烈' },
-  { value: 'fearful', label: '紧张' },
-]
+function sanitizeStyleTags(raw: string[]): string[] | undefined {
+  const cleaned = raw
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0 && item.length <= 40)
+    .slice(0, 10)
+  return cleaned.length > 0 ? Array.from(new Set(cleaned)) : undefined
+}
 
 function formatDurationSec(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
@@ -183,8 +180,26 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
   }
 
   const patchSettings = (patch: Partial<typeof node.settings>) => {
-    actions.onSettingsChange(node.id, { ...node.settings, ...patch })
+    const next = { ...node.settings, ...patch }
+    for (const [k, v] of Object.entries(patch)) {
+      if (v === undefined) delete next[k as keyof typeof next]
+    }
+    actions.onSettingsChange(node.id, next)
   }
+
+  const audioMode = resolveAudioNodeMode(node)
+  const frozenResultMode = cur?.status === 'ready' ? resolveAudioResultMode(cur) : null
+  const modeActionLabel = audioMode === 'bgm' ? '配乐' : audioMode === 'sfx' ? '音效' : 'TTS 配音'
+  const textPlaceholder =
+    audioMode === 'bgm'
+      ? (node.settings.instrumental ?? true)
+        ? '描述配乐氛围、乐器、节奏（如：古风悬疑弦乐，渐强紧张感）…'
+        : '输入歌词或音乐氛围描述（可结合下方风格标签）…'
+      : audioMode === 'sfx'
+        ? '描述环境音或拟音效果（如：雨夜急促脚步声、古寺钟鸣）…'
+        : incomingTextCount > 0
+          ? '可选：补充台词或旁白（不填则自动朗读上游文本）'
+          : '输入配音台词 / 旁白文案，或直接上传 BGM / 音效…'
 
   return (
     <div
@@ -243,11 +258,18 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
 
       <div className="drama-canvas-node-header">
         <div className="drama-canvas-node-title">
-          <Tag color="magenta" style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
-            <SoundOutlined /> 音频
+          <Tag color={MODE_TAG_COLOR[audioMode]} style={{ margin: 0, fontSize: 11, lineHeight: '18px' }}>
+            <SoundOutlined /> {AUDIO_MODE_LABELS[audioMode]}
           </Tag>
+          {frozenResultMode && frozenResultMode !== audioMode && (
+            <Tooltip title={`当前已生成音频属于「${AUDIO_MODE_LABELS[frozenResultMode]}」，重跑前加入时间线或下游引用仍沿用此模式`}>
+              <Tag style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}>
+                结果:{frozenResultMode.toUpperCase()}
+              </Tag>
+            </Tooltip>
+          )}
           {isStale && (
-            <Tooltip title={node.stale_reason || '上游文本已更新，建议重新配音'}>
+            <Tooltip title={node.stale_reason || '上游文本或音频参数已更新，建议重新生成'}>
               <Tag color="warning" style={{ margin: 0, fontSize: 10, lineHeight: '16px', paddingInline: 4 }}>
                 上游已改
               </Tag>
@@ -259,7 +281,7 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
         </div>
         <div className="drama-canvas-node-actions nodrag nopan">
           {capabilities.canGenerate && (
-            <Tooltip title={isRunning ? '停止配音生成' : '生成 TTS 配音'}>
+            <Tooltip title={isRunning ? `停止${modeActionLabel}生成` : `生成${modeActionLabel}`}>
               <Button
                 type="text"
                 size="small"
@@ -270,6 +292,20 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
                   e.stopPropagation()
                   if (isRunning) actions.onCancelNode(node.id)
                   else actions.onRunNode(node.id)
+                }}
+              />
+            </Tooltip>
+          )}
+          {capabilities.canEdit && audioSrc && (
+            <Tooltip title="一键加入底部成片时间线音轨">
+              <Button
+                type="text"
+                size="small"
+                icon={<PlusCircleOutlined />}
+                aria-label="加入时间线"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  actions.onAddAudioToTimeline(node.id)
                 }}
               />
             </Tooltip>
@@ -425,24 +461,40 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
       {showError && <div className="drama-canvas-node-error">{latest.error_message}</div>}
 
       <div className="drama-canvas-node-body nodrag nopan nowheel">
+        {capabilities.canEdit && (
+          <div className="drama-canvas-audio-mode-row">
+            <Radio.Group
+              size="small"
+              optionType="button"
+              buttonStyle="solid"
+              disabled={isRunning || submitting}
+              value={audioMode}
+              onChange={(e) => {
+                const nextMode = e.target.value as AudioNodeMode
+                if (nextMode === audioMode) return
+                actions.onSettingsChange(node.id, buildAudioModeSwitchSettings(node.settings, nextMode))
+              }}
+            >
+              <Radio.Button value="tts">TTS 配音</Radio.Button>
+              <Radio.Button value="bgm">BGM 配乐</Radio.Button>
+              <Radio.Button value="sfx">SFX 音效</Radio.Button>
+            </Radio.Group>
+          </div>
+        )}
         <Input.TextArea
           value={node.text}
           readOnly={!capabilities.canEdit}
           autoSize={{ minRows: 2, maxRows: 4 }}
-          placeholder={
-            incomingTextCount > 0
-              ? '可选：补充台词或旁白（不填则自动朗读上游文本）'
-              : '输入配音台词 / 旁白文案，或直接上传 BGM / 音效…'
-          }
+          placeholder={textPlaceholder}
           onChange={(e) => actions.onTextChange(node.id, e.target.value)}
         />
-        {capabilities.canEdit && (
+        {capabilities.canEdit && audioMode === 'tts' && (
           <div className="drama-canvas-audio-controls">
             <Select
               size="small"
               className="drama-canvas-audio-select"
               value={node.settings.voice ?? 'alloy'}
-              options={VOICE_OPTIONS}
+              options={AUDIO_VOICE_OPTIONS}
               popupMatchSelectWidth={false}
               onChange={(val) => patchSettings({ voice: val })}
             />
@@ -450,15 +502,113 @@ export const AudioCanvasNode = memo(function AudioCanvasNode({
               size="small"
               style={{ width: 68 }}
               value={node.settings.speed ?? 1}
-              options={SPEED_OPTIONS}
+              options={AUDIO_SPEED_OPTIONS}
               onChange={(val) => patchSettings({ speed: val })}
             />
             <Select
               size="small"
               style={{ width: 84 }}
               value={node.settings.emotion ?? ''}
-              options={EMOTION_OPTIONS}
+              options={AUDIO_EMOTION_OPTIONS}
               onChange={(val) => patchSettings({ emotion: val || undefined })}
+            />
+          </div>
+        )}
+        {capabilities.canEdit && audioMode === 'bgm' && (
+          <div className="drama-canvas-audio-mode-params">
+            <div className="drama-canvas-audio-controls">
+              <InputNumber
+                size="small"
+                style={{ width: 96 }}
+                min={3}
+                max={300}
+                step={5}
+                changeOnBlur={false}
+                addonAfter="秒"
+                placeholder="时长"
+                aria-label="配乐时长秒数"
+                value={node.settings.duration_seconds ?? null}
+                onChange={(val) =>
+                  patchSettings({ duration_seconds: typeof val === 'number' ? val : undefined })
+                }
+              />
+              <label className="drama-canvas-audio-switch">
+                <Switch
+                  size="small"
+                  checked={node.settings.instrumental ?? true}
+                  onChange={(checked) => patchSettings({ instrumental: checked })}
+                />
+                <span>纯音乐</span>
+              </label>
+            </div>
+            <Select<string[]>
+              size="small"
+              mode="tags"
+              style={{ width: '100%' }}
+              maxCount={10}
+              maxTagCount="responsive"
+              placeholder="风格标签（可选，如古风/悬疑/弦乐）"
+              value={node.settings.style_tags ?? []}
+              options={AUDIO_BGM_STYLE_OPTIONS}
+              onChange={(vals) => patchSettings({ style_tags: sanitizeStyleTags(vals) })}
+            />
+          </div>
+        )}
+        {capabilities.canEdit && audioMode === 'sfx' && (
+          <div className="drama-canvas-audio-mode-params">
+            <div className="drama-canvas-audio-controls">
+              <InputNumber
+                size="small"
+                style={{ width: 94 }}
+                min={0.5}
+                max={30}
+                step={0.5}
+                precision={1}
+                changeOnBlur={false}
+                addonAfter="秒"
+                placeholder="时长"
+                aria-label="音效时长秒数"
+                value={node.settings.duration_seconds ?? null}
+                onChange={(val) =>
+                  patchSettings({ duration_seconds: typeof val === 'number' ? val : undefined })
+                }
+              />
+              <Tooltip title="提示词紧贴度（0–1，越高越贴近文字描述）">
+                <InputNumber
+                  size="small"
+                  style={{ width: 76 }}
+                  min={0}
+                  max={1}
+                  step={0.1}
+                  precision={2}
+                  changeOnBlur={false}
+                  placeholder="紧贴度"
+                  aria-label="提示词紧贴度"
+                  value={node.settings.prompt_influence ?? null}
+                  onChange={(val) =>
+                    patchSettings({ prompt_influence: typeof val === 'number' ? val : undefined })
+                  }
+                />
+              </Tooltip>
+              <label className="drama-canvas-audio-switch">
+                <Switch
+                  size="small"
+                  checked={Boolean(node.settings.loop)}
+                  onChange={(checked) => patchSettings({ loop: checked })}
+                />
+                <span>循环</span>
+              </label>
+            </div>
+            <Select<string[]>
+              size="small"
+              mode="tags"
+              style={{ width: '100%' }}
+              maxCount={10}
+              maxTagCount="responsive"
+              placeholder="音效标签（可选，如雨声/脚步/剑鸣）"
+              value={node.settings.style_tags ?? []}
+              options={AUDIO_SFX_STYLE_OPTIONS}
+              onChange={(vals) => patchSettings({ style_tags: sanitizeStyleTags(vals) })}
             />
           </div>
         )}

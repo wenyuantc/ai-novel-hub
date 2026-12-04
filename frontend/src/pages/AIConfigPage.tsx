@@ -100,8 +100,9 @@ const MODEL_HINTS: Record<ModelType, Partial<Record<ProviderName, string>>> = {
     gemini: '例如：gemini-embedding-001、text-embedding-004',
   },
   audio: {
-    openai_compat: '例如：tts-1、tts-1-hd、gpt-4o-mini-tts',
-    minimax: '例如：speech-02-hd、speech-02-turbo',
+    openai_compat: '例如：tts-1、gpt-4o-mini-tts、music-1、sfx-1',
+    minimax: '例如：speech-02-hd、speech-02-turbo、music-2.5',
+    elevenlabs: '例如：eleven_multilingual_v2、music_v1、eleven_text_to_sound_v2',
   },
   lip_sync: {
     kling: '例如：kling-lip-sync',
@@ -110,6 +111,15 @@ const MODEL_HINTS: Record<ModelType, Partial<Record<ProviderName, string>>> = {
     self_hosted_lipsync: '例如：musetalk-v1.5、latentsync-1.6',
   },
 }
+
+const MANUAL_MODEL_PROVIDERS: ReadonlySet<ProviderName> = new Set([
+  'volcengine',
+  'minimax',
+  'aliyun_wan',
+  'kling',
+  'sync',
+  'self_hosted_lipsync',
+])
 
 const MODEL_TYPE_COLORS: Record<ModelType, string> = {
   text: 'green',
@@ -379,7 +389,7 @@ export default function AIConfigPage() {
                   <Button type="link" size="small" onClick={() => openCopy(r)}>
                     复制
                   </Button>
-                  {usageSession && r.model_type !== 'audio' && (
+                  {usageSession && (
                     <Button type="link" size="small" onClick={() => setPriceTarget({ identity: usageSession.key, config: r })}>
                       设置单价
                     </Button>
@@ -496,6 +506,10 @@ export default function AIConfigPage() {
                   ? '留空使用可灵官方默认地址 https://api.klingai.com/v1；使用代理时填写。'
                 : provider === 'sync'
                   ? '留空使用 Sync Labs 官方默认地址 https://api.sync.so/v2；使用代理时填写。'
+                : provider === 'elevenlabs'
+                  ? '留空使用 ElevenLabs 官方默认地址 https://api.elevenlabs.io；使用代理时填写。'
+                : provider === 'minimax' && modelType === 'audio'
+                  ? '留空使用 MiniMax 官方默认地址 https://api.minimax.io；使用代理时填写。'
                 : modelType === 'video' && provider === 'openai_compat'
                   ? '填写提供 /videos 的兼容服务地址，包含版本前缀（如 /v1）。'
                 : provider === 'openai_compat'
@@ -585,7 +599,7 @@ export default function AIConfigPage() {
                   }
                 />
               </Form.Item>
-              {((modelType !== 'video' && modelType !== 'lip_sync') || provider === 'openai_compat') && <Button
+              {!MANUAL_MODEL_PROVIDERS.has(provider ?? 'openai_compat') && <Button
                 htmlType="button"
                 icon={<CloudDownloadOutlined />}
                 loading={fetchingModels}

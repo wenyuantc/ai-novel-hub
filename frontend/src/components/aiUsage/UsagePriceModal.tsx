@@ -1,6 +1,6 @@
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons'
-import { Alert, Button, Col, Form, Input, Modal, Popconfirm, Row, Select, Skeleton, Space, Switch, Typography } from 'antd'
-import { useCallback } from 'react'
+import { Alert, Button, Col, Form, Input, Modal, Popconfirm, Radio, Row, Select, Skeleton, Space, Switch, Typography } from 'antd'
+import { useCallback, useState } from 'react'
 import { aiUsageApi, type UsageModelPrice, type UsageOffPeakWindow, type UsagePriceRates, type UsagePriceRevision } from '../../api/aiUsage'
 import type { AIConfig, UsagePricePeriod } from '../../api/types'
 import { useModalWidth } from '../../hooks/useIsMobile'
@@ -15,6 +15,26 @@ type PriceFormValues = Omit<UsageModelPrice, 'off_peak'> & {
   off_peak: UsagePriceRates & { timezone: string; windows: UsageOffPeakWindow[] }
 }
 
+type AudioPricingUnit = 'per_1k_chars' | 'per_audio_second' | 'per_audio_call'
+
+const AUDIO_UNIT_OPTIONS: ReadonlyArray<{ value: AudioPricingUnit; label: string }> = [
+  { value: 'per_1k_chars', label: '按字符（每千字符）' },
+  { value: 'per_audio_second', label: '按时长（每秒）' },
+  { value: 'per_audio_call', label: '按次数（每次）' },
+]
+
+const AUDIO_UNIT_FIELDS: Record<AudioPricingUnit, PriceField> = {
+  per_1k_chars: { name: 'per_1k_chars', label: '每千字符音频' },
+  per_audio_second: { name: 'per_audio_second', label: '每秒生成音频' },
+  per_audio_call: { name: 'per_audio_call', label: '每次音频生成' },
+}
+
+function inferAudioUnit(price: UsageModelPrice | null | undefined): AudioPricingUnit {
+  if (price?.per_audio_second != null) return 'per_audio_second'
+  if (price?.per_audio_call != null) return 'per_audio_call'
+  return 'per_1k_chars'
+}
+
 const priceFields: Record<AIConfig['model_type'], readonly PriceField[]> = {
   text: [
     { name: 'input_per_million', label: '每百万输入 tokens' },
@@ -25,7 +45,7 @@ const priceFields: Record<AIConfig['model_type'], readonly PriceField[]> = {
   video: [{ name: 'per_video_second', label: '每秒生成视频' }],
   lip_sync: [{ name: 'per_video_second', label: '每秒对口型视频' }],
   image: [{ name: 'per_image', label: '每张返回图片' }],
-  audio: [],
+  audio: [AUDIO_UNIT_FIELDS.per_1k_chars],
 }
 
 const PRICE_FORM_NAME = 'usage-price'
@@ -109,7 +129,22 @@ function UsagePriceForm({ config, session, onClose, current, reload }: Props & {
   const [form] = Form.useForm<PriceFormValues>()
   const savedOffPeak = current.price?.off_peak
   const scheduled = Form.useWatch('scheduled', form) ?? (savedOffPeak != null)
-  const fields = priceFields[config.model_type]
+  const [audioUnit, setAudioUnit] = useState<AudioPricingUnit>(() => inferAudioUnit(current.price))
+  const fields = config.model_type === 'audio' ? [AUDIO_UNIT_FIELDS[audioUnit]] : priceFields[config.model_type]
+  const handleAudioUnitChange = (next: AudioPricingUnit) => {
+    setAudioUnit(next)
+    const cleared: Partial<UsagePriceRates> = {}
+    for (const key of ['per_1k_chars', 'per_audio_second', 'per_audio_call'] as const) {
+      if (key !== next) cleared[key] = null
+    }
+    form.setFieldsValue({
+      ...cleared,
+      off_peak: {
+        ...(form.getFieldValue('off_peak') ?? {}),
+        ...cleared,
+      },
+    })
+  }
   const save = (body: UsageModelPrice | null) => {
     void commit((options) => aiUsageApi.setPrice(config.id, current.version, body, options), onClose,
       body ? '模型单价已保存' : '模型单价已清除', reload)
@@ -148,6 +183,18 @@ function UsagePriceForm({ config, session, onClose, current, reload }: Props & {
     <Form.Item name="currency" label="定价币种" rules={[{ required: true, message: '请选择币种' }]}>
       <Select options={[...USAGE_CURRENCIES]} />
     </Form.Item>
+    {config.model_type === 'audio' && (
+      <Form.Item label="音频计价单位" extra="三选一互斥；开启分时定价时，高峰与空闲时段共用同一计价单位。">
+        <Radio.Group
+          optionType="button"
+          buttonStyle="solid"
+          size="small"
+          value={audioUnit}
+          options={[...AUDIO_UNIT_OPTIONS]}
+          onChange={(event) => handleAudioUnitChange(event.target.value as AudioPricingUnit)}
+        />
+      </Form.Item>
+    )}
     <Form.Item name="scheduled" label="分时定价" valuePropName="checked">
       <Switch aria-label="分时定价" />
     </Form.Item>

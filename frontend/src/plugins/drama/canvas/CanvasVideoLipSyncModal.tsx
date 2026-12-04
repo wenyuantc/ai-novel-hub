@@ -10,7 +10,13 @@ import { useLoader } from '../../../hooks/useLoader'
 import { useAIConfigStore } from '../../../stores/aiConfigs'
 import { canvasApi } from './api'
 import { resolveLipSyncModelConfig, type CanvasModelBinding } from './canvasModels'
-import { nodeDisplayTitle, resolveAudioNodeMedia, resolveVideoNodeMedia } from './model'
+import {
+  AUDIO_MODE_LABELS,
+  nodeDisplayTitle,
+  resolveAudioNodeMedia,
+  resolveAudioResultMode,
+  resolveVideoNodeMedia,
+} from './model'
 import type {
   CanvasEdge,
   CanvasFaceBox,
@@ -130,8 +136,15 @@ export default function CanvasVideoLipSyncModal({
     () =>
       nodes
         .filter((n) => n.type === 'audio' && resolveAudioNodeMedia(n) !== null)
-        .map((n) => ({ node: n, media: resolveAudioNodeMedia(n)! })),
+        .map((n) => {
+          const mode = resolveAudioResultMode(n.current_result)
+          return { node: n, media: resolveAudioNodeMedia(n)!, mode, eligible: mode === 'tts' }
+        }),
     [nodes],
+  )
+  const eligibleAudioNodes = useMemo(
+    () => readyAudioNodes.filter((item) => item.eligible),
+    [readyAudioNodes],
   )
 
   const isDownstreamNode = Boolean(upstreamVideoNode) || node.settings.video_mode === 'lip_sync'
@@ -142,8 +155,14 @@ export default function CanvasVideoLipSyncModal({
 
   const existingLs = node.settings.lip_sync
   const [selectedAudioNodeId, setSelectedAudioNodeId] = useState<string | undefined>(() => {
-    if (connectedAudioNode && resolveAudioNodeMedia(connectedAudioNode)) return connectedAudioNode.id
-    return readyAudioNodes[0]?.node.id
+    if (
+      connectedAudioNode &&
+      resolveAudioNodeMedia(connectedAudioNode) &&
+      resolveAudioResultMode(connectedAudioNode.current_result) === 'tts'
+    ) {
+      return connectedAudioNode.id
+    }
+    return eligibleAudioNodes[0]?.node.id
   })
   const [outputMode, setOutputMode] = useState<'new_version' | 'new_node'>(() =>
     isRef ? 'new_node' : 'new_version',
@@ -196,7 +215,8 @@ export default function CanvasVideoLipSyncModal({
   )
   const caps = capabilities.data
 
-  const chosenAudioEntry = readyAudioNodes.find((item) => item.node.id === selectedAudioNodeId) ?? null
+  const chosenAudioEntry =
+    readyAudioNodes.find((item) => item.node.id === selectedAudioNodeId && item.eligible) ?? null
   const willAutoConnectAudio =
     !isRef &&
     !isDownstreamNode &&
@@ -530,20 +550,31 @@ export default function CanvasVideoLipSyncModal({
               <SoundOutlined /> 目标配音节点
             </legend>
             <Select<string>
-              placeholder={readyAudioNodes.length > 0 ? '选择画布中已就绪的音频节点' : '画布中暂无已就绪的音频节点'}
+              placeholder={
+                eligibleAudioNodes.length > 0
+                  ? '选择画布中已就绪的 TTS 配音节点'
+                  : '画布中暂无可用的 TTS 配音节点'
+              }
               value={selectedAudioNodeId}
-              disabled={submitting || readyAudioNodes.length === 0}
+              disabled={submitting || eligibleAudioNodes.length === 0}
               onChange={setSelectedAudioNodeId}
-              options={readyAudioNodes.map(({ node: aNode, media }) => ({
+              options={readyAudioNodes.map(({ node: aNode, media, mode, eligible }) => ({
                 value: aNode.id,
-                label: `${nodeDisplayTitle(aNode)}（${formatSeconds(media.durationMs)}）${connectedAudioNode?.id === aNode.id ? ' · 已连线' : ''}`,
+                disabled: !eligible,
+                label: eligible
+                  ? `${nodeDisplayTitle(aNode)}（${formatSeconds(media.durationMs)}）${connectedAudioNode?.id === aNode.id ? ' · 已连线' : ''}`
+                  : `${nodeDisplayTitle(aNode)}（${AUDIO_MODE_LABELS[mode]}，不可用于对口型）`,
               }))}
             />
-            {readyAudioNodes.length === 0 && (
+            {eligibleAudioNodes.length === 0 && (
               <Alert
                 type="info"
                 showIcon
-                message="画布中尚无可用配音音频。请先新建「音频」节点并生成 TTS 配音或上传 WAV/MP3 音频。"
+                message={
+                  readyAudioNodes.length > 0
+                    ? '当前画布仅包含配乐/音效节点，对口型需要人声配音（TTS）节点。请新建音频节点并选择「TTS 配音」模式。'
+                    : '画布中尚无可用配音音频。请先新建「音频」节点并生成 TTS 配音或上传人声 WAV/MP3 音频。'
+                }
               />
             )}
             {willAutoConnectAudio && (

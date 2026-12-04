@@ -5,6 +5,7 @@ import { cloneLightingSettings } from './lighting'
 import { createDefaultStage3DSettings } from './stage3d/presets'
 import { cloneStage3DSettings } from './stage3d/schema'
 import type {
+  AudioNodeMode,
   CanvasDetail,
   CanvasEdge,
   CanvasGroup,
@@ -15,8 +16,10 @@ import type {
   CanvasOpIssue,
   CanvasRef,
   CanvasReplayResult,
+  CanvasResult,
   CanvasSources,
   CanvasTimeline,
+  CanvasTimelineAudioTrack,
   CanvasTimelineClip,
   CharacterSheetMode,
   EdgeRole,
@@ -29,6 +32,134 @@ export const MAX_CANVASES_PER_SERIES = 10
 export const MAX_NODES_PER_CANVAS = 300
 export const MAX_GROUPS_PER_CANVAS = 50
 export const MAX_RESULTS_PER_NODE = 24
+export const MAX_TIMELINE_AUDIO_TRACKS = 50
+
+export const AUDIO_MODE_LABELS: Record<AudioNodeMode, string> = {
+  tts: 'TTS 配音',
+  bgm: 'BGM 配乐',
+  sfx: 'SFX 音效',
+}
+
+export const AUDIO_VOICE_OPTIONS = [
+  { value: 'alloy', label: 'Alloy · 中性均衡' },
+  { value: 'nova', label: 'Nova · 明亮女声' },
+  { value: 'shimmer', label: 'Shimmer · 柔和女声' },
+  { value: 'onyx', label: 'Onyx · 沉稳男声' },
+  { value: 'echo', label: 'Echo · 磁性男声' },
+  { value: 'fable', label: 'Fable · 叙事旁白' },
+  { value: 'male-qn-qingse', label: 'MiniMax · 青涩男声' },
+  { value: 'female-shaonv', label: 'MiniMax · 少女音色' },
+  { value: 'presenter_male', label: 'MiniMax · 播音男声' },
+]
+
+export const AUDIO_SPEED_OPTIONS = [
+  { value: 0.75, label: '0.75x' },
+  { value: 0.9, label: '0.9x' },
+  { value: 1, label: '1.0x' },
+  { value: 1.15, label: '1.15x' },
+  { value: 1.3, label: '1.3x' },
+  { value: 1.5, label: '1.5x' },
+]
+
+export const AUDIO_EMOTION_OPTIONS = [
+  { value: '', label: '默认情绪' },
+  { value: 'neutral', label: '平静' },
+  { value: 'happy', label: '欢快' },
+  { value: 'sad', label: '低沉' },
+  { value: 'angry', label: '激烈' },
+  { value: 'fearful', label: '紧张' },
+]
+
+export const AUDIO_BGM_STYLE_OPTIONS = [
+  '古风', '悬疑', '弦乐', '史诗', '舒缓', '紧张', '温情', '钢琴', '电子', '燃系',
+].map((tag) => ({ value: tag, label: tag }))
+
+export const AUDIO_SFX_STYLE_OPTIONS = [
+  '雨声', '雷鸣', '脚步', '风声', '剑鸣', '心跳', '门轴', '钟声', '人群', '环境底噪',
+].map((tag) => ({ value: tag, label: tag }))
+
+/** 读取音频节点当前配置的模式（缺省为 tts）。 */
+export function resolveAudioNodeMode(node: Pick<CanvasNode, 'settings'>): AudioNodeMode {
+  const raw = node.settings?.audio_mode
+  return raw === 'bgm' || raw === 'sfx' ? raw : 'tts'
+}
+
+/** 从已生成/已上传结果的冻结 params 读取音频模式（缺省兼容旧数据为 tts）。 */
+export function resolveAudioResultMode(
+  result: Pick<CanvasResult, 'params'> | null | undefined,
+): AudioNodeMode {
+  const raw = result?.params?.audio_mode
+  return raw === 'bgm' || raw === 'sfx' ? raw : 'tts'
+}
+
+/** 从结果冻结 params 读取 SFX 循环标记（缺省 false）。 */
+export function resolveAudioResultLoop(
+  result: Pick<CanvasResult, 'params'> | null | undefined,
+): boolean {
+  const opts = result?.params?.audio_options
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) return false
+  return (opts as Record<string, unknown>).loop === true
+}
+
+/** 切换音频节点模式时清理不兼容参数，仅保留节点级 ai_config_id 并补全目标模式默认值。 */
+export function buildAudioModeSwitchSettings(
+  currentSettings: CanvasNodeSettings,
+  nextMode: AudioNodeMode,
+): CanvasNodeSettings {
+  const base: CanvasNodeSettings = {}
+  if (currentSettings.ai_config_id !== undefined) {
+    base.ai_config_id = currentSettings.ai_config_id
+  }
+  base.audio_mode = nextMode
+  if (nextMode === 'bgm') {
+    base.instrumental = true
+  } else if (nextMode === 'sfx') {
+    base.loop = false
+  }
+  return base
+}
+
+/** 按音频节点当前选定结果的冻结模式构造默认时间线音轨配置。 */
+export function buildAudioTimelineTrack(
+  node: Pick<CanvasNode, 'id' | 'settings' | 'current_result'>,
+  id: string,
+): CanvasTimelineAudioTrack {
+  const mode = node.current_result ? resolveAudioResultMode(node.current_result) : resolveAudioNodeMode(node)
+  if (mode === 'bgm') {
+    return {
+      id,
+      node_id: node.id,
+      track_type: 'bgm',
+      offset_ms: 0,
+      volume: 0.35,
+      fade_in_ms: 500,
+      fade_out_ms: 800,
+      loop: true,
+    }
+  }
+  if (mode === 'sfx') {
+    return {
+      id,
+      node_id: node.id,
+      track_type: 'sfx',
+      offset_ms: 0,
+      volume: 1,
+      fade_in_ms: 0,
+      fade_out_ms: 0,
+      loop: node.current_result ? resolveAudioResultLoop(node.current_result) : Boolean(node.settings.loop),
+    }
+  }
+  return {
+    id,
+    node_id: node.id,
+    track_type: 'voiceover',
+    offset_ms: 0,
+    volume: 1,
+    fade_in_ms: 0,
+    fade_out_ms: 0,
+    loop: false,
+  }
+}
 
 /** 纯逻辑默认沿用代码限额，页面可传当前运行时设置。 */
 export type CanvasLimits = Partial<Pick<DramaSettings, 'max_nodes_per_canvas' | 'max_groups_per_canvas'>>
@@ -419,6 +550,9 @@ export function cloneNodeSettings(settings: CanvasNodeSettings | undefined): Can
   }
   if (settings.stage3d) {
     next.stage3d = cloneStage3DSettings(settings.stage3d)
+  }
+  if (Array.isArray(settings.style_tags)) {
+    next.style_tags = [...settings.style_tags]
   }
   return next
 }
@@ -943,6 +1077,9 @@ export function replayOpsOnServer(
   if (baseCanvas) {
     for (const n of baseCanvas.nodes) baseNodes.set(n.id, n)
   }
+  let expectedTimeline: CanvasTimeline | null = baseCanvas ? cloneTimeline(baseCanvas.timeline) : null
+  const sameTimeline = (a: CanvasTimeline | undefined, b: CanvasTimeline | undefined) =>
+    canonicalSerialize(cloneTimeline(a)) === canonicalSerialize(cloneTimeline(b))
 
   for (const op of pendingOps) {
     switch (op.op) {
@@ -1114,8 +1251,67 @@ export function replayOpsOnServer(
         break
       }
       case 'set_timeline': {
-        working = applyOpLocally(working, op, sources)
-        validOps.push(op)
+        const nextTimeline = cloneTimeline(op.timeline)
+        const serverTimeline = cloneTimeline(working.timeline)
+        if (sameTimeline(serverTimeline, nextTimeline)) {
+          redundantCount += 1
+          expectedTimeline = nextTimeline
+          continue
+        }
+        if (expectedTimeline === null || sameTimeline(expectedTimeline, serverTimeline)) {
+          working = applyOpLocally(working, op, sources)
+          validOps.push(op)
+          expectedTimeline = nextTimeline
+          break
+        }
+        // 服务端时间线已被另一窗口修改：仅在本地变更为「纯音频轨追加」且不越界时自动合并，否则上报冲突。
+        const sameClips = canonicalSerialize(expectedTimeline.clips) === canonicalSerialize(nextTimeline.clips)
+        const sameSubtitles =
+          canonicalSerialize(expectedTimeline.subtitles) === canonicalSerialize(nextTimeline.subtitles)
+        const baseAudioLen = expectedTimeline.audio_tracks.length
+        const isPureAudioAppend =
+          sameClips &&
+          sameSubtitles &&
+          nextTimeline.audio_tracks.length > baseAudioLen &&
+          canonicalSerialize(nextTimeline.audio_tracks.slice(0, baseAudioLen)) ===
+            canonicalSerialize(expectedTimeline.audio_tracks)
+        if (!isPureAudioAppend) {
+          conflicts.push({ op, reason: '时间线已被另一窗口修改，请确认合并方式', kind: 'conflict' })
+          continue
+        }
+        const existingIds = new Set(serverTimeline.audio_tracks.map((t) => t.id))
+        const appended = nextTimeline.audio_tracks.slice(baseAudioLen).filter((t) => !existingIds.has(t.id))
+        if (appended.length === 0) {
+          redundantCount += 1
+          expectedTimeline = nextTimeline
+          continue
+        }
+        const missingAudioNode = appended.some((track) => {
+          const target = working.nodes.find((n) => n.id === track.node_id)
+          return !target || target.type !== 'audio'
+        })
+        if (missingAudioNode) {
+          droppedOps.push({ op, reason: '目标音频节点已在最新画布中被删除', kind: 'dropped' })
+          continue
+        }
+        if (serverTimeline.audio_tracks.length + appended.length > MAX_TIMELINE_AUDIO_TRACKS) {
+          conflicts.push({
+            op,
+            reason: `合并后时间线音轨数超过上限（${MAX_TIMELINE_AUDIO_TRACKS} 条），请确认合并方式`,
+            kind: 'conflict',
+          })
+          continue
+        }
+        const mergedOp: CanvasOp = {
+          op: 'set_timeline',
+          timeline: {
+            ...serverTimeline,
+            audio_tracks: [...serverTimeline.audio_tracks, ...appended.map((t) => ({ ...t }))],
+          },
+        }
+        working = applyOpLocally(working, mergedOp, sources)
+        validOps.push(mergedOp)
+        expectedTimeline = nextTimeline
         break
       }
       case 'set_current_result': {

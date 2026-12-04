@@ -729,6 +729,23 @@ export function extractWorkflowGraph(
           cleanedSettings.lip_sync = cloneLipSyncSettings(n.settings.lip_sync)
         }
       }
+      if (normalizedType === 'audio') {
+        if (n.settings.audio_mode !== undefined) cleanedSettings.audio_mode = n.settings.audio_mode
+        if (n.settings.voice !== undefined) cleanedSettings.voice = n.settings.voice
+        if (n.settings.speed !== undefined) cleanedSettings.speed = n.settings.speed
+        if (n.settings.emotion !== undefined) cleanedSettings.emotion = n.settings.emotion
+        if (n.settings.duration_seconds !== undefined) {
+          cleanedSettings.duration_seconds = n.settings.duration_seconds
+        }
+        if (n.settings.instrumental !== undefined) cleanedSettings.instrumental = n.settings.instrumental
+        if (Array.isArray(n.settings.style_tags)) {
+          cleanedSettings.style_tags = [...n.settings.style_tags]
+        }
+        if (n.settings.prompt_influence !== undefined) {
+          cleanedSettings.prompt_influence = n.settings.prompt_influence
+        }
+        if (n.settings.loop !== undefined) cleanedSettings.loop = n.settings.loop
+      }
     }
     return {
       key,

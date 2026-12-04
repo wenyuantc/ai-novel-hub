@@ -27,6 +27,7 @@ export type VideoResolution = '480p' | '720p' | '1080p'
 export type SubtitlePosition = 'bottom' | 'middle' | 'top'
 export type VideoEraseMode = 'ffmpeg_delogo' | 'external_api'
 export type VideoNodeMode = 'generate' | 'lip_sync'
+export type AudioNodeMode = 'tts' | 'bgm' | 'sfx'
 export type LipSyncSyncMode = 'cut_off' | 'loop' | 'bounce' | 'silence'
 
 export interface CanvasFaceBox {
@@ -83,6 +84,11 @@ export interface CanvasNodeSettings {
   voice?: string
   speed?: number
   emotion?: string
+  audio_mode?: AudioNodeMode
+  instrumental?: boolean
+  style_tags?: string[]
+  prompt_influence?: number
+  loop?: boolean
   shot_count?: number
   generate_audio?: boolean
   video_mode?: VideoNodeMode

@@ -79,14 +79,21 @@ import {
   type SubgraphClipboard,
 } from './layout'
 import {
+  AUDIO_MODE_LABELS,
+  MAX_TIMELINE_AUDIO_TRACKS,
+  buildAudioTimelineTrack,
   cloneCanvas,
   cloneNodeSettings,
+  cloneTimeline,
   createNodeId,
   buildNoteSettings,
   isStage3DRenderedDerived,
   nodeDisplayTitle,
   edgeRoleLabel,
   opSummary,
+  resolveAudioNodeMedia,
+  resolveAudioNodeMode,
+  resolveAudioResultMode,
   validateConnection,
   validateEdgeRole,
 } from './model'
@@ -230,6 +237,23 @@ function CanvasWorkspace({
   const [sidebarOpen, setSidebarOpen] = useState(!isCompact)
   const [sidebarTab, setSidebarTab] = useState<CanvasSidebarTab>('sources')
   const [timelineOpen, setTimelineOpen] = useState(false)
+  const [highlightedAudioTrackId, setHighlightedAudioTrackId] = useState<string | null>(null)
+  const highlightAudioTimerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (highlightAudioTimerRef.current !== null) {
+      window.clearTimeout(highlightAudioTimerRef.current)
+    }
+  }, [])
+  const flashHighlightedAudioTrack = useCallback((trackId: string) => {
+    setHighlightedAudioTrackId(trackId)
+    if (highlightAudioTimerRef.current !== null) {
+      window.clearTimeout(highlightAudioTimerRef.current)
+    }
+    highlightAudioTimerRef.current = window.setTimeout(() => {
+      setHighlightedAudioTrackId(null)
+      highlightAudioTimerRef.current = null
+    }, 2500)
+  }, [])
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [selectedNodeIds, setSelectedNodeIds] = useState<ReadonlySet<string>>(() => new Set())
   // 方案 A：单击节点仅高亮选中，点击「详情/历史」/ 双击节点头 / 右键「打开详情」再展开右侧详情栏
@@ -1309,7 +1333,11 @@ function CanvasWorkspace({
       if (isLipSyncRun) {
         const hasAudioEdge = curCanvas.edges.some((e) => {
           if (e.target_id !== nodeId) return false
-          return curCanvas.nodes.some((n) => n.id === e.source_id && n.type === 'audio')
+          return curCanvas.nodes.some((n) => {
+            if (n.id !== e.source_id || n.type !== 'audio') return false
+            const mode = n.current_result ? resolveAudioResultMode(n.current_result) : resolveAudioNodeMode(n)
+            return mode === 'tts'
+          })
         })
         if (!waitForCompletion && !hasAudioEdge) {
           setVideoLipSyncNodeId(nodeId)
@@ -1370,6 +1398,7 @@ function CanvasWorkspace({
         latestNode.settings.ai_config_id,
         canvasModelBinding,
         aiConfigs,
+        latestNode.type === 'audio' ? resolveAudioNodeMode(latestNode) : undefined,
       )
       if (!resolved.ok) {
         message.warning(resolved.reason)
@@ -2439,6 +2468,51 @@ function CanvasWorkspace({
     ],
   )
 
+  const handleAddAudioToTimeline = useCallback(
+    (nodeId: string) => {
+      if (!canEditNow()) return
+      const curCanvas = controller.getSnapshot().localCanvas
+      const node = curCanvas.nodes.find((n) => n.id === nodeId)
+      if (!node || node.type !== 'audio' || !resolveAudioNodeMedia(node)) {
+        message.warning('该音频节点尚未生成可用音频，请先生成或上传音频')
+        return
+      }
+      const curTimeline = cloneTimeline(curCanvas.timeline)
+      const trackId = `aud-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+      const nextTrack = buildAudioTimelineTrack(node, trackId)
+      const nextTrackType = nextTrack.track_type ?? 'voiceover'
+      setTimelineOpen(true)
+      const existing = curTimeline.audio_tracks.find(
+        (t) => t.node_id === nodeId && (t.track_type ?? 'voiceover') === nextTrackType,
+      )
+      if (existing) {
+        flashHighlightedAudioTrack(existing.id)
+        message.info('该音频已在时间线中，如需再次叠加可在时间线音频轨点击「+ 添加」')
+        return
+      }
+      if (curTimeline.audio_tracks.length >= MAX_TIMELINE_AUDIO_TRACKS) {
+        message.warning(`时间线最多支持 ${MAX_TIMELINE_AUDIO_TRACKS} 条音频轨，请先移除不需要的音轨`)
+        return
+      }
+      controller.enqueue(
+        [
+          {
+            op: 'set_timeline',
+            timeline: {
+              ...curTimeline,
+              audio_tracks: [...curTimeline.audio_tracks, nextTrack],
+            },
+          },
+        ],
+        { label: '添加音频到时间线' },
+      )
+      flashHighlightedAudioTrack(nextTrack.id)
+      const mode = node.current_result ? resolveAudioResultMode(node.current_result) : resolveAudioNodeMode(node)
+      message.success(`已作为「${AUDIO_MODE_LABELS[mode]}」加入底部时间线`)
+    },
+    [canEditNow, controller, flashHighlightedAudioTrack, message],
+  )
+
   const nodeActions = useMemo<CanvasNodeActions>(
     () => ({
       capabilities,
@@ -2465,6 +2539,7 @@ function CanvasWorkspace({
       onOpenCharacterSheet: (nid) => setCharacterSheetNodeId(nid),
       onOpenVideoErase: handleOpenVideoErase,
       onOpenVideoLipSync: handleOpenVideoLipSync,
+      onAddAudioToTimeline: handleAddAudioToTimeline,
       onRunNode: (nid) => void handleRunNode(nid),
       onCancelNode: handleCancelNode,
       onOpenInspector: handleOpenInspector,
@@ -2509,6 +2584,7 @@ function CanvasWorkspace({
       handleOpenStage3DModal,
       handleOpenVideoErase,
       handleOpenVideoLipSync,
+      handleAddAudioToTimeline,
       handleRunNode,
       handleCancelNode,
       handleOpenInspector,
@@ -2557,7 +2633,12 @@ function CanvasWorkspace({
       return null
     }
     const modelType: CanvasModelType = selectedNode.type === 'script' ? 'text' : selectedNode.type
-    return resolveConfirmedCanvasModelId(canvasModels.values, modelType, aiConfigs)
+    return resolveConfirmedCanvasModelId(
+      canvasModels.values,
+      modelType,
+      aiConfigs,
+      selectedNode.type === 'audio' ? resolveAudioNodeMode(selectedNode) : undefined,
+    )
   }, [selectedNode, canvasModels.values, aiConfigs])
   const videoEraseNode = videoEraseNodeId ? canvas.nodes.find((node) => node.id === videoEraseNodeId) ?? null : null
   const videoLipSyncNode = videoLipSyncNodeId ? canvas.nodes.find((node) => node.id === videoLipSyncNodeId) ?? null : null
@@ -2970,6 +3051,7 @@ function CanvasWorkspace({
               onOpenStage3DModal={handleOpenStage3DModal}
               onOpenCharacterSheet={(nid) => setCharacterSheetNodeId(nid)}
               onSplitSheet={(nid, meta) => void handleSplitSheet(nid, meta)}
+              onAddAudioToTimeline={handleAddAudioToTimeline}
               canComment={review.canComment}
               onOpenComments={handleOpenComments}
               onOpenVideoReview={handleOpenVideoReview}
@@ -2986,6 +3068,7 @@ function CanvasWorkspace({
           isCurrent={canEditNow}
           ensureSaved={ensureSavedBeforeNodeAction}
           exportState={exportState}
+          highlightedAudioTrackId={highlightedAudioTrackId}
           onAttachExportTask={(task) => exportController.attachTask(task)}
           onRefreshExports={() => exportController.loadExports()}
           onPlayExport={(record) => exportController.openPlayer(record)}
@@ -3108,6 +3191,7 @@ function CanvasWorkspace({
             onOpenStage3DModal={handleOpenStage3DModal}
             onOpenCharacterSheet={(nid) => setCharacterSheetNodeId(nid)}
             onSplitSheet={(nid, meta) => void handleSplitSheet(nid, meta)}
+            onAddAudioToTimeline={handleAddAudioToTimeline}
               canComment={review.canComment}
               onOpenComments={handleOpenComments}
               onOpenVideoReview={handleOpenVideoReview}

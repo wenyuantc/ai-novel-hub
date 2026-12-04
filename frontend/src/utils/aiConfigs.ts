@@ -154,6 +154,9 @@ export function apiKeyHint(
   if (provider === 'sync') {
     return '填写 Sync Labs API Key（请求头 x-api-key）'
   }
+  if (provider === 'elevenlabs') {
+    return '填写 ElevenLabs API Key（请求头 xi-api-key）'
+  }
   if (provider === 'self_hosted_lipsync') {
     return '无鉴权的本地 MuseTalk / LatentSync 服务可留空；若启用 Bearer 鉴权请填写密钥'
   }
@@ -172,6 +175,7 @@ export function apiKeyPlaceholder(modalState: AIConfigModalMode | null, provider
   if (modalState?.mode === 'copy' && canReuseCopiedApiKey(modalState.source)) return '留空复用原 Key'
   if (provider === 'kling') return 'AccessKey:SecretKey 或 Bearer Token'
   if (provider === 'self_hosted_lipsync') return '无鉴权可留空'
+  if (provider === 'elevenlabs') return 'sk_...'
   return 'sk-...'
 }
 
