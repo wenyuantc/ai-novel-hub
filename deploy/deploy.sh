@@ -11,6 +11,8 @@ DEFAULT_CONFIG="${SCRIPT_DIR}/deploy.conf"
 
 CONFIG_FILE="${DEFAULT_CONFIG}"
 CLI_DEPLOY_MODE=""
+CLI_BUMP_MODE=""
+CLI_EXPLICIT_VERSION=""
 NO_BUILD=false
 DRY_RUN=false
 
@@ -34,6 +36,9 @@ usage() {
   -c, --config <路径>   指定部署配置文件（默认: deploy/deploy.conf）
       --local           强制使用本地 Docker 部署（覆盖配置文件中的 DEPLOY_MODE）
       --remote          强制使用远程服务器部署（覆盖配置文件中的 DEPLOY_MODE）
+      --bump <类型>     版本递增方式：patch（默认）/ minor / major / none
+      --no-bump         本次发布不递增版本号（沿用 VERSION 文件）
+      --version <版本>  显式指定本次发布版本号（如 1.2.0），并更新 VERSION 文件
       --no-build        仅同步/更新配置并重启容器，跳过镜像重新构建
       --dry-run         预演模式：检查配置并展示将执行的动作，不实际修改目标环境
   -h, --help            显示此帮助信息
@@ -54,6 +59,20 @@ while [[ $# -gt 0 ]]; do
     --remote)
       CLI_DEPLOY_MODE="remote"
       shift
+      ;;
+    --bump)
+      [[ $# -lt 2 ]] && { log_error "参数 $1 需要指定递增类型 (patch|minor|major|none)"; exit 1; }
+      CLI_BUMP_MODE="$2"
+      shift 2
+      ;;
+    --no-bump)
+      CLI_BUMP_MODE="none"
+      shift
+      ;;
+    --version)
+      [[ $# -lt 2 ]] && { log_error "参数 $1 需要指定版本号"; exit 1; }
+      CLI_EXPLICIT_VERSION="$2"
+      shift 2
       ;;
     --no-build)
       NO_BUILD=true
@@ -98,6 +117,7 @@ COOKIE_SECURE="${COOKIE_SECURE:-false}"
 REGISTRATION_ENABLED="${REGISTRATION_ENABLED:-true}"
 ALLOW_PRIVATE_AI_ENDPOINTS="${ALLOW_PRIVATE_AI_ENDPOINTS:-false}"
 USE_SUDO="${USE_SUDO:-auto}"
+AUTO_BUMP_VERSION="${CLI_BUMP_MODE:-${AUTO_BUMP_VERSION:-patch}}"
 JWT_SECRET="${JWT_SECRET:-}"
 ENCRYPTION_KEY="${ENCRYPTION_KEY:-}"
 ADMIN_USERNAME="${ADMIN_USERNAME:-}"
@@ -153,6 +173,63 @@ case "$DB_MODE" in
     exit 1
     ;;
 esac
+
+# 2.5 解析并递增发布版本号（在同步代码前更新 VERSION 文件）
+VERSION_FILE="${PROJECT_ROOT}/VERSION"
+if [[ -f "$VERSION_FILE" ]]; then
+  CURRENT_VERSION="$(tr -d '[:space:]' < "$VERSION_FILE")"
+else
+  CURRENT_VERSION="0.1.0"
+fi
+
+if [[ -n "$CLI_EXPLICIT_VERSION" ]]; then
+  if [[ ! "$CLI_EXPLICIT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+    log_error "无效的版本号格式: $CLI_EXPLICIT_VERSION（示例: 1.2.3）"
+    exit 1
+  fi
+  APP_VERSION="$CLI_EXPLICIT_VERSION"
+elif [[ "$NO_BUILD" == true && -z "$CLI_BUMP_MODE" ]]; then
+  # --no-build 时默认保持当前版本不递增，除非显式传了 --bump
+  APP_VERSION="$CURRENT_VERSION"
+else
+  if [[ ! "$CURRENT_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+    log_error "VERSION 文件格式非法: '$CURRENT_VERSION'（期望如 0.1.0）"
+    exit 1
+  fi
+  VER_MAJOR="${BASH_REMATCH[1]}"
+  VER_MINOR="${BASH_REMATCH[2]}"
+  VER_PATCH="${BASH_REMATCH[3]}"
+
+  case "$AUTO_BUMP_VERSION" in
+    patch)
+      APP_VERSION="${VER_MAJOR}.${VER_MINOR}.$((VER_PATCH + 1))"
+      ;;
+    minor)
+      APP_VERSION="${VER_MAJOR}.$((VER_MINOR + 1)).0"
+      ;;
+    major)
+      APP_VERSION="$((VER_MAJOR + 1)).0.0"
+      ;;
+    none)
+      APP_VERSION="$CURRENT_VERSION"
+      ;;
+    *)
+      log_error "无效的 AUTO_BUMP_VERSION: $AUTO_BUMP_VERSION（仅支持 patch / minor / major / none）"
+      exit 1
+      ;;
+  esac
+fi
+
+if [[ "$APP_VERSION" != "$CURRENT_VERSION" ]]; then
+  if [[ "$DRY_RUN" == true ]]; then
+    log_warn "[DRY-RUN] 版本号将从 v${CURRENT_VERSION} 自动更新为 v${APP_VERSION}"
+  else
+    printf '%s\n' "$APP_VERSION" > "$VERSION_FILE"
+    log_ok "版本号已自动更新: v${CURRENT_VERSION} -> v${APP_VERSION}"
+  fi
+else
+  log_info "本次发布版本: v${APP_VERSION}"
+fi
 
 # 3. 抽象目标环境执行器（local vs remote）
 if [[ "$DEPLOY_MODE" == "remote" ]]; then
@@ -302,6 +379,7 @@ else
 
   ENV_CONTENT=$(cat <<EOF
 # 由 deploy/deploy.sh 自动生成，请勿手动提交至版本库
+APP_VERSION=${APP_VERSION}
 POSTGRES_USER=${EFFECTIVE_PG_USER}
 POSTGRES_PASSWORD=${EFFECTIVE_PG_PASSWORD}
 POSTGRES_DB=${EFFECTIVE_PG_DB}
@@ -377,4 +455,4 @@ run_target "cd '${TARGET_DIR}' && ${COMPOSE_CMD}"
 log_info "当前容器状态："
 run_target "cd '${TARGET_DIR}' && ${PS_CMD}"
 
-log_ok "部署完成！访问地址: http://${ACCESS_HOST}:${APP_PORT}"
+log_ok "部署完成！版本: v${APP_VERSION} (镜像: ainovel-app:${APP_VERSION}) | 访问地址: http://${ACCESS_HOST}:${APP_PORT}"
