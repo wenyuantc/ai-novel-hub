@@ -54,16 +54,35 @@ async def reset_progress(db: AsyncSession, budget: AiUsageBudget) -> None:
         await db.flush()
 
 
-async def record_settlement(db: AsyncSession, call: AiUsageCall, amount: int) -> None:
+def _settlement_scopes(
+    payer_id: int | None, project_id: int | None, author_paid: bool,
+) -> list[tuple[int | None, int | None]]:
+    if payer_id is None:
+        return []
+    scopes: list[tuple[int | None, int | None]] = [(payer_id, None)]
+    if author_paid and project_id is not None:
+        scopes.append((None, project_id))
+    return scopes
+
+
+async def lock_settlement_scopes(
+    db: AsyncSession, *, payer_id: int | None, project_id: int | None, author_paid: bool,
+) -> None:
+    """在锁定 ai_usage_calls 之前先按账号 → 作品顺序取得预算范围锁，与全站授权/作品锁序一致。"""
+    for user_id, scope_project_id in _settlement_scopes(payer_id, project_id, author_paid):
+        await lock_budget_scope(db, user_id=user_id, project_id=scope_project_id)
+
+
+async def record_settlement(
+    db: AsyncSession, call: AiUsageCall, amount: int, *, started_at: datetime | None = None,
+) -> None:
     from app.services.notification_service import deliver
 
     if not amount or call.payer_id is None or call.currency is None:
         return
-    scopes = [(call.payer_id, None)]
-    if call.author_paid and call.project_id is not None:
-        scopes.append((None, call.project_id))
+    effective_started_at = started_at or call.started_at
     # 所有结算先锁账号再锁作品。当前调用及这两个预算的累计与提醒同事务提交。
-    for user_id, project_id in scopes:
+    for user_id, project_id in _settlement_scopes(call.payer_id, call.project_id, call.author_paid):
         await lock_budget_scope(db, user_id=user_id, project_id=project_id)
         scope = AiUsageBudget.user_id == user_id if user_id is not None else AiUsageBudget.project_id == project_id
         budget = await db.scalar(select(AiUsageBudget).where(
@@ -71,7 +90,7 @@ async def record_settlement(db: AsyncSession, call: AiUsageCall, amount: int) ->
         ).execution_options(populate_existing=True))
         if budget is None:
             continue
-        row = await _period_progress(db, budget, call.payer_id, call.started_at, exclude_call=call.id)
+        row = await _period_progress(db, budget, call.payer_id, effective_started_at, exclude_call=call.id)
         previous = budget_state(row.spent_nano, budget.limit_nano, budget.threshold_percent)
         row.spent_nano = min(row.spent_nano + amount, budget.limit_nano)
         current = budget_state(row.spent_nano, budget.limit_nano, budget.threshold_percent)

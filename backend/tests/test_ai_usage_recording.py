@@ -266,3 +266,69 @@ async def test_over_budget_image_is_refused_before_provider_call(app, client, fa
         with pytest.raises(BadRequestError, match="预算"):
             await provider.generate_image("超预算", cfg.model)
         assert await db.scalar(select(AiUsageCall.id)) is None
+
+
+async def test_unreserved_fallback_commits_reservation_before_settlement_and_retries_finish_only(
+    app, client, fake_llm, monkeypatch,
+):
+    from app.models import Notification
+
+    user = await register(client)
+    project = await create_project(client)
+    config = await create_ai_config(client)
+    maker = app.state.sessionmaker
+    async with maker() as db:
+        cfg = await db.get(AIConfig, config["id"])
+        model = cfg.model
+        await ai_usage_storage.set_price(
+            db, cfg, currency="CNY", input_price_nano=1_000_000, output_price_nano=2_000_000,
+        )
+        await ai_usage_storage.set_budget(
+            db, user_id=user["id"], currency="CNY", limit_nano=10, threshold_percent=80,
+        )
+        await db.commit()
+        raw = await ai_config_service.build_provider(cfg, app.state.cipher, fake_llm.factory, 2, allow_private=False)
+        provider = ai_usage_recording.meter_provider(
+            raw, cfg, maker, actor_id=user["id"], kind="chapter.analyze",
+            project_id=project["id"], project_owner_id=user["id"],
+        )
+
+    orig_reserve = ai_usage_storage.reserve_call
+    orig_finish = ai_usage_storage.finish_call
+    reserve_calls = 0
+    finish_calls = 0
+
+    async def fail_first_reserve(db, *args, **kwargs):
+        nonlocal reserve_calls
+        reserve_calls += 1
+        if reserve_calls == 1:
+            error = sqlite3.OperationalError("database is locked")
+            error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise OperationalError(None, None, error)
+        return await orig_reserve(db, *args, **kwargs)
+
+    async def fail_first_finish(db, *args, **kwargs):
+        nonlocal finish_calls
+        finish_calls += 1
+        if finish_calls == 1:
+            error = sqlite3.OperationalError("database is locked")
+            error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise OperationalError(None, None, error)
+        return await orig_finish(db, *args, **kwargs)
+
+    monkeypatch.setattr(ai_usage_storage, "reserve_call", fail_first_reserve)
+    monkeypatch.setattr(ai_usage_storage, "finish_call", fail_first_finish)
+
+    fake_llm.push_tools([("usage", {"input_tokens": 5, "output_tokens": 3})])
+    async with aclosing(provider.chat_tools_stream([], model, [])) as stream:
+        assert [kind async for kind, _ in stream] == ["usage", "finish"]
+
+    # begin() 失败 1 次；_persist_result 独立提交补预留 1 次后记入 _reserved，finish_call 重试时不再重复预留。
+    assert reserve_calls == 2
+    assert finish_calls == 2
+    async with maker() as db:
+        saved = await db.scalar(select(AiUsageCall))
+        notifs = list(await db.scalars(select(Notification).where(Notification.kind == "budget")))
+    assert saved is not None and saved.status == "succeeded" and saved.pricing_status == "priced"
+    assert saved.amount_nano == 11
+    assert len(notifs) == 1 and notifs[0].variant == "exceeded"

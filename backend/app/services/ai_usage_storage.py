@@ -509,7 +509,31 @@ async def reserve_call(
     )
 
 
+async def _lock_pending_settlement_scopes(
+    db: AsyncSession, call_id: str, *, unsent_only: bool = False,
+) -> bool:
+    """无锁读取待收尾调用的计费归属并按账号 → 作品预锁；记录已不满足条件时返回 False。"""
+    conditions = [AiUsageCall.id == call_id, AiUsageCall.status == "pending"]
+    if unsent_only:
+        conditions.append(AiUsageCall.sent.is_(None))
+    row = (await db.execute(
+        select(
+            AiUsageCall.currency, AiUsageCall.payer_id, AiUsageCall.project_id, AiUsageCall.author_paid,
+        ).where(*conditions)
+    )).one_or_none()
+    if row is None:
+        return False
+    if row.currency is not None and row.payer_id is not None:
+        await ai_budget_notifications.lock_settlement_scopes(
+            db, payer_id=row.payer_id, project_id=row.project_id, author_paid=row.author_paid,
+        )
+    return True
+
+
 async def mark_call_sent(db: AsyncSession, call_id: str, *, started_at: datetime | None = None) -> bool:
+    # 同事务紧接 finish_call 时需锁预算范围；先按账号 → 作品预锁再更新 ai_usage_calls，避免与删章/删作品死锁。
+    if not await _lock_pending_settlement_scopes(db, call_id, unsent_only=True):
+        return False
     values = {"sent": True}
     if started_at is not None:
         values["started_at"] = as_utc(started_at)
@@ -519,7 +543,7 @@ async def mark_call_sent(db: AsyncSession, call_id: str, *, started_at: datetime
     return updated is not None
 
 
-def _call_price(call: AiUsageCall) -> EffectiveUsagePrice | None:
+def _call_price(call: AiUsageCall, *, started_at: datetime | None = None) -> EffectiveUsagePrice | None:
     if call.currency is None:
         return None
     schedule = call.pending_price_schedule
@@ -532,21 +556,33 @@ def _call_price(call: AiUsageCall) -> EffectiveUsagePrice | None:
     else:
         off_peak = OffPeakPrice.from_payload(schedule["off_peak"])
         snapshot = UsagePriceSnapshot(**(schedule | {"off_peak": off_peak}))
-    price = price_at(snapshot, call.started_at)
+    price = price_at(snapshot, started_at or call.started_at)
     return replace(price, period=call.price_period) if call.price_period is not None else price
 
 
 async def finish_call(
     db: AsyncSession, call_id: str, *, status: TerminalStatus, sent: bool | None,
     measurement: UsageMeasurement, finished_at: datetime,
+    dispatched_at: datetime | None = None,
 ) -> bool:
+    # 无论调用方传入 sent=False 与否，pending 行在持锁前都可能被并发 mark_call_sent 置为 sent=True；
+    # 只要有币种与付款方就先按账号 → 作品预锁预算范围，杜绝持 ai_usage_calls 锁后再补锁 User/Project。
+    if not await _lock_pending_settlement_scopes(db, call_id):
+        return False
+    # 本事务只更新非键、非外键列：PostgreSQL 使用 FOR NO KEY UPDATE，避免触发父表
+    # （users/projects/chapters/tasks）的外键 FOR KEY SHARE 锁而与任务写门禁死锁。
     call = await db.scalar(select(AiUsageCall).where(
         AiUsageCall.id == call_id, AiUsageCall.status == "pending",
-    ).with_for_update().execution_options(populate_existing=True))
+    ).with_for_update(key_share=True).execution_options(populate_existing=True))
     if call is None:
         return False
+    started_fields: dict[str, datetime] = {}
+    effective_started_at = call.started_at
     if call.sent is True:
         sent = True
+    elif sent is True and dispatched_at is not None:
+        effective_started_at = as_utc(dispatched_at)
+        started_fields["started_at"] = effective_started_at
     if sent is False:
         status = "not_sent"
         measurement = UsageMeasurement()
@@ -558,7 +594,7 @@ async def finish_call(
     elif sent is None:
         pricing_status = "unconfirmed"
     else:
-        selected = _call_price(call)
+        selected = _call_price(call, started_at=effective_started_at)
         if selected is not None:
             price_fields = {
                 "price_period": selected.period, "price_input_nano": selected.input_price_nano,
@@ -578,10 +614,10 @@ async def finish_call(
     ).values(
         status=status, sent=sent, finished_at=as_utc(finished_at),
         amount_nano=amount, pricing_status=pricing_status, pending_price_schedule=None,
-        **price_fields, **asdict(measurement),
+        **started_fields, **price_fields, **asdict(measurement),
     ).returning(AiUsageCall.id))
     if updated is not None and amount:
-        await ai_budget_notifications.record_settlement(db, call, amount)
+        await ai_budget_notifications.record_settlement(db, call, amount, started_at=effective_started_at)
     return updated is not None
 
 

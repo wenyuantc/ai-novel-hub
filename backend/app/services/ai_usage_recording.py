@@ -75,18 +75,22 @@ class UsageRecorder:
         self._results.append(snapshot)
 
     async def _persist_result(self, result: ModelUsage) -> None:
-        async with self._binding.sessionmaker() as db:
-            if result.attempt_id not in self._reserved:
-                # 若预留事务没能写入，以同一 ID 补写。缺少发送时价格证明时保留缺价。
+        if result.attempt_id not in self._reserved:
+            # 若预留事务没能写入，以同一 ID 补写。缺少发送时价格证明时保留缺价。
+            # 预留 INSERT 会在 PostgreSQL 上对父表（含 tasks）取 FK FOR KEY SHARE 锁；
+            # 独立提交后再进入收尾结算事务，避免同事务内再锁 User/Project 造成死锁。
+            async with self._binding.sessionmaker() as db:
                 await storage.reserve_call(
                     db, self._binding.identity, call_id=result.attempt_id, started_at=result.started_at,
                     price=self._prices.get(result.attempt_id), verify_identity=True,
                 )
-            if result.sent:
-                await storage.mark_call_sent(db, result.attempt_id, started_at=result.dispatched_at)
+                await db.commit()
+            self._reserved.add(result.attempt_id)
+        async with self._binding.sessionmaker() as db:
             await storage.finish_call(
                 db, result.attempt_id, status="succeeded" if result.status == "completed" else result.status,
                 sent=result.sent,
+                dispatched_at=result.dispatched_at if result.sent else None,
                 measurement=storage.UsageMeasurement(
                     input_tokens=result.input_tokens, output_tokens=result.output_tokens,
                     image_count=result.image_count, cached_input_tokens=result.cached_input_tokens,

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError
 from app.models.ai_usage import MAX_IMAGES, MAX_VIDEO_SECONDS, NANOS_PER_UNIT
+from app.services import ai_budget_notifications
 from app.services import ai_usage_storage as storage
 from app.services.ai_usage_query import budget_progress
 
@@ -91,9 +92,20 @@ async def settle_video(
     started_at: datetime, finished_at: datetime, price: dict | None,
 ) -> str:
     """台账 UUID 同时是调用 UUID，重复收尾时保留原记录，调用者提交。"""
+    effective_price = storage.EffectiveUsagePrice(**price) if price is not None else None
+    if effective_price is not None and identity.payer_id is not None:
+        # reserve_call 的 INSERT 会对父表（含 tasks/chapters）取 FK FOR KEY SHARE 锁；
+        # 先按账号 → 作品预锁结算范围，保持与全站 User → Project → Task/Chapter 锁序一致。
+        # reserve_call 会按 Project.user_id == payer 核定 author_paid，有 project_id 时一并预锁。
+        await ai_budget_notifications.lock_settlement_scopes(
+            db,
+            payer_id=identity.payer_id,
+            project_id=identity.project_id,
+            author_paid=identity.author_paid or identity.project_id is not None,
+        )
     await storage.reserve_call(
         db, identity, call_id=job_id, started_at=started_at,
-        price=storage.EffectiveUsagePrice(**price) if price is not None else None, verify_identity=True,
+        price=effective_price, verify_identity=True,
     )
     await storage.finish_call(
         db, job_id, status="succeeded", sent=True, measurement=storage.UsageMeasurement(video_seconds=seconds),

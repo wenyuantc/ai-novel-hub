@@ -471,3 +471,66 @@ async def test_video_charge_is_frozen_once_and_budgets_follow_payer(storage_sess
         )
         free = await db.get(AiUsageCall, free_id)
         assert (free.video_seconds, free.amount_nano, free.pricing_status) == (4, None, "missing_price")
+
+
+async def test_finish_call_dispatched_at_updates_off_peak_and_budget_period_without_overwriting_marked(
+    storage_sessionmaker,
+):
+    from app.models import Notification
+    from app.models.ai_usage import AiBudgetPeriod
+    from app.services import authorization_service
+
+    await authorization_service.initialize(storage_sessionmaker)
+    # 2026-11-30 15:59:59 UTC = 2026-11-30 23:59:59 Asia/Shanghai (off_peak 22:00-07:00, month 2026-11)
+    # 2026-12-01 01:00:00 UTC = 2026-12-01 09:00:00 Asia/Shanghai (peak, month 2026-12)
+    peak_next_month = datetime(2026, 12, 1, 1, 0, 0, tzinfo=UTC)
+    direct_id, marked_id, unsent_id = str(uuid4()), str(uuid4()), str(uuid4())
+    measure = UsageMeasurement(
+        input_tokens=1_000_000, output_tokens=0, input_source="provider", output_source="provider",
+    )
+    async with storage_sessionmaker() as db:
+        identity, cfg = await _seed(db)
+        await usage.set_price(
+            db, cfg, currency="CNY", input_price_nano=100, output_price_nano=0,
+            off_peak=usage.OffPeakPrice(start="22:00", end="07:00", input_price_nano=40, output_price_nano=0),
+        )
+        budget = await usage.set_budget(
+            db, user_id=identity.payer_id, currency="CNY", limit_nano=100, threshold_percent=80,
+        )
+        for call_id in (direct_id, marked_id, unsent_id):
+            await usage.reserve_call(db, identity, call_id=call_id, started_at=NOW)
+        # 1) 未提前 mark_call_sent：finish_call 接管 dispatched_at，同时按该时刻选档并入账到 2026-12 周期。
+        assert await usage.finish_call(
+            db, direct_id, status="succeeded", sent=True, measurement=measure,
+            finished_at=peak_next_month, dispatched_at=peak_next_month,
+        )
+        # 2) 已提前 mark_call_sent：dispatched_at 不得覆盖既有 started_at，仍按 NOW 走 2026-11 空闲档。
+        assert await usage.mark_call_sent(db, marked_id, started_at=NOW)
+        assert await usage.finish_call(
+            db, marked_id, status="succeeded", sent=True, measurement=measure,
+            finished_at=peak_next_month, dispatched_at=peak_next_month,
+        )
+        # 3) 未发送（sent=False）：dispatched_at 不改 started_at。
+        assert await usage.finish_call(
+            db, unsent_id, status="failed", sent=False, measurement=measure,
+            finished_at=peak_next_month, dispatched_at=peak_next_month,
+        )
+        await db.commit()
+
+    async with storage_sessionmaker() as db:
+        direct = await db.get(AiUsageCall, direct_id)
+        marked = await db.get(AiUsageCall, marked_id)
+        unsent = await db.get(AiUsageCall, unsent_id)
+        assert direct.started_at.replace(tzinfo=UTC) == peak_next_month
+        assert (direct.price_period, direct.amount_nano) == ("peak", 100)
+        assert marked.started_at.replace(tzinfo=UTC) == NOW
+        assert (marked.price_period, marked.amount_nano) == ("off_peak", 40)
+        assert unsent.started_at.replace(tzinfo=UTC) == NOW
+        assert (unsent.status, unsent.amount_nano) == ("not_sent", None)
+        periods = {
+            row.period: row.spent_nano
+            for row in (await db.scalars(select(AiBudgetPeriod).where(AiBudgetPeriod.budget_id == budget.id))).all()
+        }
+        assert periods == {"2026-11": 40, "2026-12": 100}
+        notifs = list(await db.scalars(select(Notification).where(Notification.kind == "budget")))
+        assert len(notifs) == 1 and "2026-12" in notifs[0].event_key and notifs[0].variant == "exceeded"
