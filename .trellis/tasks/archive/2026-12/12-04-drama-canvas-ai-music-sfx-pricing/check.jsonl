@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端代码质量、SSRF、迁移安全与测试门禁"}
+{"file": ".trellis/spec/backend/ai-usage.md", "reason": "用量计量、定价快照与预算核对"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧画布跨层契约、时间线与备份核对"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端静态门禁、懒加载分包与无硬编码色校验"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "前后端跨层字段、模式与契约一致性核查"}

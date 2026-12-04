@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/ai-media-models.md", "reason": "音频/媒体模型适配、SSRF、预算与计费约定"}
+{"file": ".trellis/spec/backend/ai-usage.md", "reason": "AI 用量计量、定价快照、分时定价与双预算契约"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧无限画布节点、时间线、导出、模型偏好与备份规范"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "单书备份版本升级与旧版拒收迁移契约"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端测试隔离、迁移冻结、SSRF 与文档同步要求"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "前端 AntD 组件、配色守卫、AI 配置页与画布规范"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端 lint/build/test、懒加载隔离与主题色约束"}
+{"file": ".trellis/tasks/12-04-drama-canvas-ai-music-sfx-pricing/research/codebase-and-vendors.md", "reason": "代码库现状与 MiniMax / ElevenLabs / OpenAI 兼容协议调研"}
