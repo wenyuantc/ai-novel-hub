@@ -21,6 +21,10 @@ from app.plugins.drama.canvas_models import (
     DramaCanvasResult,
 )
 from app.plugins.drama.canvas_schemas import (
+    AUDIO_BGM_MAX_SECONDS,
+    AUDIO_BGM_MIN_SECONDS,
+    AUDIO_SFX_MAX_SECONDS,
+    AUDIO_SFX_MIN_SECONDS,
     CanvasCreate,
     CanvasDetailOut,
     CanvasEdgeOut,
@@ -55,16 +59,44 @@ ACTIVE_RESULT_STATUSES = frozenset({"pending", "generating"})
 
 
 def validate_duration_settings(
-    settings: dict[str, Any], limits: DramaSettings, *, previous: dict[str, Any] | None = None,
+    node_type: str,
+    settings: dict[str, Any],
+    limits: DramaSettings,
+    *,
+    previous: dict[str, Any] | None = None,
 ) -> None:
-    """时长未变时保留历史配置，新增或修改时遵循当前业务范围。"""
+    """按节点类型隔离时长业务范围校验：视频套分镜范围，音频套模式范围，时长未变保留历史配置。"""
     duration = settings.get("duration_seconds")
-    if duration is None or (previous is not None and duration == previous.get("duration_seconds")):
+    if duration is None:
         return
-    if not limits.shot_duration_min_seconds <= duration <= limits.shot_duration_max_seconds:
-        raise BadRequestError(
-            f"分镜时长必须在 {limits.shot_duration_min_seconds} 到 {limits.shot_duration_max_seconds} 秒之间"
-        )
+    if node_type == "video":
+        if previous is not None and duration == previous.get("duration_seconds"):
+            return
+        if type(duration) is not int or not (
+            limits.shot_duration_min_seconds <= duration <= limits.shot_duration_max_seconds
+        ):
+            raise BadRequestError(
+                f"分镜时长必须在 {limits.shot_duration_min_seconds} 到 {limits.shot_duration_max_seconds} 秒之间"
+            )
+        return
+    if node_type == "audio":
+        mode = settings.get("audio_mode") or "tts"
+        if previous is not None and duration == previous.get("duration_seconds") and mode == (
+            previous.get("audio_mode") or "tts"
+        ):
+            return
+        if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+            raise BadRequestError("音频时长必须为有效数字")
+        if mode == "tts":
+            raise BadRequestError("配音（TTS）模式不支持设置目标时长")
+        if mode == "bgm" and not (AUDIO_BGM_MIN_SECONDS <= float(duration) <= AUDIO_BGM_MAX_SECONDS):
+            raise BadRequestError(
+                f"背景配乐时长必须在 {AUDIO_BGM_MIN_SECONDS:g} 到 {AUDIO_BGM_MAX_SECONDS:g} 秒之间"
+            )
+        if mode == "sfx" and not (AUDIO_SFX_MIN_SECONDS <= float(duration) <= AUDIO_SFX_MAX_SECONDS):
+            raise BadRequestError(
+                f"环境音效时长必须在 {AUDIO_SFX_MIN_SECONDS:g} 到 {AUDIO_SFX_MAX_SECONDS:g} 秒之间"
+            )
 
 
 class _NodeLike(Protocol):
@@ -753,7 +785,7 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                 del groups_by_id[group.id]
 
             elif isinstance(op, OpAddNode):
-                validate_duration_settings(op.settings, limits)
+                validate_duration_settings(op.type, op.settings, limits)
                 if op.id in nodes_by_id or await db.get(DramaCanvasNode, op.id) is not None:
                     raise ConflictError("节点标识已存在", extra={"code": "canvas_node_exists"})
                 if op.group_id is not None and op.group_id not in groups_by_id:
@@ -804,7 +836,7 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
                 if "settings" in fields and op.settings is not None:
                     try:
                         cleaned_settings = validate_node_settings(node.type, op.settings)
-                        validate_duration_settings(cleaned_settings, limits, previous=node.settings)
+                        validate_duration_settings(node.type, cleaned_settings, limits, previous=node.settings)
                         if node.type == "stage3d":
                             await _require_stage3d_characters(db, series.id, cleaned_settings)
                         node.settings = cleaned_settings

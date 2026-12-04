@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.plugins.drama.episode_schemas import ConfigId, PositiveId, Revision, Title
 from app.plugins.drama.services.canvas_stage3d import (
@@ -41,8 +41,44 @@ LightingGelColor = Literal["none", "warm_amber", "cool_blue", "cyan", "magenta",
 SubtitlePosition = Literal["bottom", "middle", "top"]
 VideoEraseMode = Literal["ffmpeg_delogo", "external_api"]
 VideoNodeMode = Literal["generate", "lip_sync"]
+AudioNodeMode = Literal["tts", "bgm", "sfx"]
 LipSyncSyncMode = Literal["cut_off", "loop", "bounce", "silence"]
 VALID_GRID_SHAPES: frozenset[tuple[int, int]] = frozenset({(3, 1), (2, 2), (2, 3), (3, 2), (3, 3)})
+AUDIO_BGM_MIN_SECONDS = 3.0
+AUDIO_BGM_MAX_SECONDS = 300.0
+AUDIO_SFX_MIN_SECONDS = 0.5
+AUDIO_SFX_MAX_SECONDS = 30.0
+_VALID_AUDIO_MODES: frozenset[str] = frozenset({"tts", "bgm", "sfx"})
+
+
+def resolve_audio_result_mode(result_or_params: Any) -> AudioNodeMode:
+    """读取音频结果冻结的模式（tts/bgm/sfx）；历史旧结果缺省返回 tts。"""
+    params = (
+        result_or_params
+        if isinstance(result_or_params, dict)
+        else getattr(result_or_params, "params", None)
+    )
+    if isinstance(params, dict):
+        raw = params.get("audio_mode")
+        if raw in _VALID_AUDIO_MODES:
+            return raw  # type: ignore[return-value]
+    return "tts"
+
+
+def resolve_audio_result_loop(result_or_params: Any) -> bool:
+    """读取音频结果冻结的 SFX loop 参数（不回退读取节点当前可变设置）。"""
+    params = (
+        result_or_params
+        if isinstance(result_or_params, dict)
+        else getattr(result_or_params, "params", None)
+    )
+    if isinstance(params, dict):
+        opts = params.get("audio_options")
+        if isinstance(opts, dict) and isinstance(opts.get("loop"), bool):
+            return opts["loop"]
+        if isinstance(params.get("loop"), bool):
+            return params["loop"]
+    return False
 
 CANVAS_TEXT_MAX = 20_000
 MAX_OPS_PER_BATCH = 500
@@ -231,14 +267,27 @@ class CanvasLipSyncSettings(StrictModel):
         return self
 
 
+def _strict_finite_number(value: Any) -> int | float | None:
+    """在 Pydantic 类型转换前显式拒绝 bool、字符串与非有限浮点，防止隐式强转。"""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("数值参数必须为有效数字，不能为布尔值或字符串")
+    if not math.isfinite(value):
+        raise ValueError("数值参数必须为有限数字")
+    return value
+
+
+StrictFiniteDuration = Annotated[int | float, BeforeValidator(_strict_finite_number)]
+StrictBool = Annotated[bool, Field(strict=True)]
+StyleTag = Annotated[str, AfterValidator(_clean_short_label)]
+
+
 class CanvasNodeSettings(StrictModel):
     """节点生成参数；全部可选，未填时按节点类型与剧设置取默认。"""
 
     aspect_ratio: ImageAspectRatio | None = None
-    duration_seconds: Annotated[int, Field(
-        strict=True, ge=DRAMA_HARD_LIMITS.shot_duration_min_seconds,
-        le=DRAMA_HARD_LIMITS.shot_duration_max_seconds,
-    )] | None = None
+    duration_seconds: StrictFiniteDuration | None = None
     resolution: VideoResolution | None = None
     ai_config_id: PositiveId | None = None
     candidate_count: CandidateCount | None = None
@@ -247,9 +296,14 @@ class CanvasNodeSettings(StrictModel):
     grid_rows: Literal[1, 2, 3] | None = None
     sheet_mode: CharacterSheetMode | None = None
     lighting: CanvasLightingSettings | None = None
+    audio_mode: AudioNodeMode | None = None
     voice: Annotated[str, Field(max_length=64)] | None = None
-    speed: Annotated[float, Field(ge=0.5, le=2.0)] | None = None
+    speed: Annotated[float, BeforeValidator(_strict_finite_number), Field(ge=0.5, le=2.0)] | None = None
     emotion: Annotated[str, Field(max_length=32)] | None = None
+    instrumental: StrictBool | None = None
+    style_tags: list[StyleTag] | None = Field(default=None, max_length=10)
+    prompt_influence: Annotated[float, BeforeValidator(_strict_finite_number), Field(ge=0.0, le=1.0)] | None = None
+    loop: StrictBool | None = None
     generate_audio: bool | None = None
     video_mode: VideoNodeMode | None = None
     lip_sync: CanvasLipSyncSettings | None = None
@@ -272,6 +326,8 @@ class CanvasNodeSettings(StrictModel):
         if self.grid_cols is not None and self.grid_rows is not None:
             if (self.grid_cols, self.grid_rows) not in VALID_GRID_SHAPES:
                 raise ValueError("宫格/设定表行列仅支持 3×1、2×2、2×3、3×2 或 3×3")
+        if self.style_tags is not None:
+            self.style_tags = list(dict.fromkeys(self.style_tags))
         return self
 
 
@@ -323,10 +379,50 @@ def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any
             raise ValueError("视频节点仅支持设置画幅、时长、分辨率、音轨开关、模式、对口型参数与模型配置")
         if "aspect_ratio" in cleaned and cleaned["aspect_ratio"] not in {"16:9", "9:16", "1:1"}:
             raise ValueError("视频节点画幅仅支持 16:9、9:16 或 1:1")
+        if "duration_seconds" in cleaned:
+            dur = cleaned["duration_seconds"]
+            if type(dur) is not int or not (
+                DRAMA_HARD_LIMITS.shot_duration_min_seconds <= dur <= DRAMA_HARD_LIMITS.shot_duration_max_seconds
+            ):
+                raise ValueError(
+                    f"视频节点时长必须为 {DRAMA_HARD_LIMITS.shot_duration_min_seconds} 到 "
+                    f"{DRAMA_HARD_LIMITS.shot_duration_max_seconds} 秒之间的整数"
+                )
     elif node_type == "audio":
-        forbidden = set(cleaned) - {"ai_config_id", "voice", "speed", "emotion"}
-        if forbidden:
-            raise ValueError("音频节点仅支持设置音色、语速、情绪与模型配置")
+        mode = cleaned.get("audio_mode") or "tts"
+        if mode == "tts":
+            forbidden = set(cleaned) - {"ai_config_id", "audio_mode", "voice", "speed", "emotion"}
+            if forbidden:
+                raise ValueError("配音（TTS）模式仅支持设置音色、语速、情绪与模型配置")
+        elif mode == "bgm":
+            forbidden = set(cleaned) - {"ai_config_id", "audio_mode", "duration_seconds", "instrumental", "style_tags"}
+            if forbidden:
+                raise ValueError("背景配乐（BGM）模式仅支持设置时长、纯音乐开关、风格标签与模型配置")
+            if "duration_seconds" in cleaned:
+                dur = float(cleaned["duration_seconds"])
+                if not AUDIO_BGM_MIN_SECONDS <= dur <= AUDIO_BGM_MAX_SECONDS:
+                    raise ValueError(
+                        f"背景配乐时长必须在 {AUDIO_BGM_MIN_SECONDS:g} 到 {AUDIO_BGM_MAX_SECONDS:g} 秒之间"
+                    )
+        elif mode == "sfx":
+            forbidden = set(cleaned) - {
+                "ai_config_id",
+                "audio_mode",
+                "duration_seconds",
+                "style_tags",
+                "prompt_influence",
+                "loop",
+            }
+            if forbidden:
+                raise ValueError("环境音效（SFX）模式仅支持设置时长、风格标签、提示词贴合度、无缝循环与模型配置")
+            if "duration_seconds" in cleaned:
+                dur = float(cleaned["duration_seconds"])
+                if not AUDIO_SFX_MIN_SECONDS <= dur <= AUDIO_SFX_MAX_SECONDS:
+                    raise ValueError(
+                        f"环境音效时长必须在 {AUDIO_SFX_MIN_SECONDS:g} 到 {AUDIO_SFX_MAX_SECONDS:g} 秒之间"
+                    )
+        else:
+            raise ValueError("不支持的音频节点模式")
     elif node_type == "note":
         cleaned.setdefault("color", "amber")
     elif node_type == "stage3d":
@@ -1283,7 +1379,7 @@ class CanvasVideoLipSyncCapabilitiesOut(StrictModel):
     has_public_media_url: bool = False
 
 
-CanvasModelKind = Literal["text", "image", "video", "audio", "lip_sync"]
+CanvasModelKind = Literal["text", "image", "video", "audio", "audio_bgm", "audio_sfx", "lip_sync"]
 
 
 class CanvasModels(StrictModel):
@@ -1291,6 +1387,8 @@ class CanvasModels(StrictModel):
     image: ConfigId | None = None
     video: ConfigId | None = None
     audio: ConfigId | None = None
+    audio_bgm: ConfigId | None = None
+    audio_sfx: ConfigId | None = None
     lip_sync: ConfigId | None = None
 
 

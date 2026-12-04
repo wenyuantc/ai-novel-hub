@@ -246,7 +246,7 @@ async def update_script_shots(
     previous = await load_script_shots(db, node)
     for index, shot in enumerate(shots):
         canvas_svc.validate_duration_settings(
-            shot, limits, previous=previous[index] if index < len(previous) else None,
+            "video", shot, limits, previous=previous[index] if index < len(previous) else None,
         )
     summary_text = format_shots_summary(shots)
     row = (

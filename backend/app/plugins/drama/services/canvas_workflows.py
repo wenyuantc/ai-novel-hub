@@ -93,7 +93,7 @@ async def create_workflow(
     _validate_workflow_graph(body.graph)
     limits = await get_drama_settings(db)
     for node in body.graph.nodes:
-        validate_duration_settings(node.settings, limits)
+        validate_duration_settings(node.type, node.settings, limits)
     count = await db.scalar(
         select(func.count()).select_from(DramaCanvasWorkflow).where(DramaCanvasWorkflow.owner_id == owner_id)
     )

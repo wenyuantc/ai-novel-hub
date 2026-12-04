@@ -27,12 +27,20 @@ from tests.test_project_transfer import _backup, _import
 from tests.test_serialization_concurrency import settings_overrides as settings_overrides
 from tests.test_task_worker_migration import migration_db as migration_db
 
-EMPTY = {"text": None, "image": None, "video": None, "audio": None, "lip_sync": None}
+EMPTY = {
+    "text": None,
+    "image": None,
+    "video": None,
+    "audio": None,
+    "audio_bgm": None,
+    "audio_sfx": None,
+    "lip_sync": None,
+}
 
 
 def _model_values(response):
     result = response.json()
-    assert set(result) == {"text", "image", "video", "audio", "lip_sync", "instances"}
+    assert set(result) == {*EMPTY, "instances"}
     assert set(result["instances"]) == set(EMPTY)
     for kind in EMPTY:
         assert (result["instances"][kind] is None) == (result[kind] is None)
@@ -73,7 +81,7 @@ async def test_canvas_models_private_per_user_and_canvas(app, client, make_clien
         editor_text_id, _ = await _add_config(db, uid, "text")
         editor_audio_id, _ = await _add_config(db, uid, "audio")
 
-    saved = {"text": text_id, "image": image_id, "video": video_id, "audio": audio_id, "lip_sync": lip_sync_id}
+    saved = {**EMPTY, "text": text_id, "image": image_id, "video": video_id, "audio": audio_id, "lip_sync": lip_sync_id}
     patched = await client.patch(path, json=saved)
     assert patched.is_success and _model_values(patched) == saved
     assert "no-store" in patched.headers["cache-control"]
@@ -160,11 +168,16 @@ async def test_canvas_models_migration_0093_and_snapshot_restore(migration_db, t
         def _check_shape(conn):
             view = inspect(conn)
             assert view.get_pk_constraint(table.name)["constrained_columns"] == ["canvas_id", "user_id"]
-            # 0093 冻结 4 类模型偏好外键（lip_sync_config_id 由 0095 新增）
+            # 0093 冻结 4 类模型偏好外键（lip_sync 由 0095 新增，audio_bgm/audio_sfx 由 0096 新增）
+            later_fks = {
+                "fk_drama_canvas_model_preferences_lip_sync_config_id_ai_configs",
+                "fk_drama_canvas_model_preferences_audio_bgm_config_id_ai_configs",
+                "fk_drama_canvas_model_preferences_audio_sfx_config_id_ai_configs",
+            }
             expected_0093_fks = {
                 k.name: k.ondelete
                 for k in table.foreign_key_constraints
-                if k.name != "fk_drama_canvas_model_preferences_lip_sync_config_id_ai_configs"
+                if k.name not in later_fks
             }
             actual_0093_fks = {k["name"]: k["options"].get("ondelete") for k in view.get_foreign_keys(table.name)}
             assert actual_0093_fks == expected_0093_fks

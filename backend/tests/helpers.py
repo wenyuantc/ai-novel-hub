@@ -60,6 +60,9 @@ class FakeLLM:
     image_after_gates: list[Gate | None] = field(default_factory=list)
     audios: list[GeneratedAudio | Exception] = field(default_factory=list)
     audio_calls: list[dict] = field(default_factory=list)
+    music_calls: list[dict] = field(default_factory=list)
+    sfx_calls: list[dict] = field(default_factory=list)
+    audio_after_gates: list[Gate | None] = field(default_factory=list)
     _providers: set[LLMProvider] = field(default_factory=set, repr=False)
     _provider_names: dict[LLMProvider, str] = field(default_factory=dict, repr=False)
 
@@ -109,12 +112,52 @@ class FakeLLM:
 
             async def synthesize_speech(self, text, model, *, options=None):
                 await self._preflight()
-                call = {"provider": provider, "model": model, "text": text}
+                call = {"mode": "tts", "provider": provider, "model": model, "text": text}
                 if options is not None:
                     call["options"] = options
                 fake.audio_calls.append(call)
-                if provider not in ("openai_compat", "minimax"):
+                gate = fake.audio_after_gates.pop(0) if fake.audio_after_gates else None
+                if gate is not None:
+                    gate.reached.set()
+                    await gate.released.wait()
+                if provider not in ("openai_compat", "minimax", "elevenlabs"):
                     return await super().synthesize_speech(text, model, options=options)
+                item = fake.audios.pop(0) if fake.audios else AIProviderError("未设置测试音频")
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            async def generate_music(self, prompt, model, *, options=None):
+                await self._preflight()
+                call = {"mode": "bgm", "provider": provider, "model": model, "prompt": prompt}
+                if options is not None:
+                    call["options"] = options
+                fake.audio_calls.append(call)
+                fake.music_calls.append(call)
+                gate = fake.audio_after_gates.pop(0) if fake.audio_after_gates else None
+                if gate is not None:
+                    gate.reached.set()
+                    await gate.released.wait()
+                if provider not in ("openai_compat", "minimax", "elevenlabs"):
+                    return await super().generate_music(prompt, model, options=options)
+                item = fake.audios.pop(0) if fake.audios else AIProviderError("未设置测试音频")
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            async def generate_sfx(self, prompt, model, *, options=None):
+                await self._preflight()
+                call = {"mode": "sfx", "provider": provider, "model": model, "prompt": prompt}
+                if options is not None:
+                    call["options"] = options
+                fake.audio_calls.append(call)
+                fake.sfx_calls.append(call)
+                gate = fake.audio_after_gates.pop(0) if fake.audio_after_gates else None
+                if gate is not None:
+                    gate.reached.set()
+                    await gate.released.wait()
+                if provider not in ("openai_compat", "elevenlabs"):
+                    return await super().generate_sfx(prompt, model, options=options)
                 item = fake.audios.pop(0) if fake.audios else AIProviderError("未设置测试音频")
                 if isinstance(item, Exception):
                     raise item

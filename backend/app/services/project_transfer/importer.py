@@ -761,9 +761,34 @@ def _migrate_v25_to_v26(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+_AUDIO_V27_KEYS = (
+    "audio_mode",
+    "duration_seconds",
+    "instrumental",
+    "style_tags",
+    "prompt_influence",
+    "loop",
+)
+
+
+def _migrate_v26_to_v27(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        nodes = tables.get("drama_canvas_nodes")
+        if isinstance(nodes, list):
+            for row in nodes:
+                if not isinstance(row, dict) or row.get("type") != "audio":
+                    continue
+                settings = row.get("settings")
+                if isinstance(settings, dict) and any(key in settings for key in _AUDIO_V27_KEYS):
+                    raise BadRequestError("旧版备份不支持短剧画布 AI 配乐/音效配置，请使用原始版本文件")
+    return data
+
+
 def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
     """按版本逐级升级到当前版本。"""
     # 必须先检查原始文件，不能让较早的迁移把未来资料静默丢弃。
+    if version < 27:
+        _migrate_v26_to_v27(data)
     if version < 26:
         _migrate_v25_to_v26(data)
     if version < 25:
@@ -812,6 +837,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         23: _migrate_v23_to_v24,
         24: _migrate_v24_to_v25,
         25: _migrate_v25_to_v26,
+        26: _migrate_v26_to_v27,
     }
     while version < VERSION:
         data = steps[version](data)

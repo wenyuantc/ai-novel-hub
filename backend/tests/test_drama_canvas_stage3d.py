@@ -673,7 +673,7 @@ async def test_stage3d_workflow_agent_and_v25_backup_remap_overlap(
     assert r_bind.status_code == 200
 
     exported = await _backup(client, pid)
-    assert (exported["version"], exported["app_schema"]) == (26, "0095")
+    assert (exported["version"], exported["app_schema"]) == (27, "0096")
 
     pid_pad = (await create_project(client, title="占位作品"))["id"]
     sid_pad = (await client.post(f"{BASE}/projects/{pid_pad}/series", json={"title": "占位剧"})).json()["id"]

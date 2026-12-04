@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from app.ai.providers.base import GeneratedAudio
+from app.ai.providers.base import GeneratedAudio, ModelListUnsupportedError
 from app.models.ai_usage import AiUsageCall
 from tests.helpers import create_ai_config, create_project, register, wait_task
 from tests.test_drama_canvas_generation import _enable_drama
@@ -62,7 +62,15 @@ async def test_audio_model_config_matrix_and_connectivity(client, fake_llm):
         )
     ).status_code == 422
 
-    # 连通性测试走 synthesize_speech 并返回成功摘要
+    # 连通性测试：openai_compat 优先零扣费 /models；404/405/501 不支持列表时安全回退极短 TTS
+    fake_llm.models = [{"id": "tts-1"}]
+    tested_list = await client.post(f"/api/v1/ai-configs/{oa['id']}/test")
+    assert tested_list.status_code == 200, tested_list.text
+    assert tested_list.json()["ok"] is True
+    assert "tts-1" in tested_list.json()["message"]
+    assert not fake_llm.audio_calls
+
+    fake_llm.models = ModelListUnsupportedError("not implemented")
     fake_llm.audios.append(GeneratedAudio(data=_make_wav_bytes(0.4), mime_type="audio/wav"))
     tested = await client.post(f"/api/v1/ai-configs/{oa['id']}/test")
     assert tested.status_code == 200, tested.text

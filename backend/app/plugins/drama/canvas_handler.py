@@ -14,7 +14,16 @@ from sqlalchemy import func, select
 
 from app.ai import external_jobs
 from app.ai.images import MAX_COVER_BYTES
-from app.ai.providers.base import AIProviderError, AudioOptions, ImageCapabilityError, ImageInput, ImageOptions
+from app.ai.providers.audio import build_audio_call_context
+from app.ai.providers.base import (
+    AIProviderError,
+    AudioOptions,
+    ImageCapabilityError,
+    ImageInput,
+    ImageOptions,
+    MusicOptions,
+    SfxOptions,
+)
 from app.ai.providers.video import build_video_provider
 from app.ai.video_job_inputs import VideoInputs
 from app.core.errors import AppError, BadRequestError, ConflictError, NotFoundError
@@ -88,7 +97,10 @@ class CanvasJob:
     mask: ImageInput | None = None
     edit_mode: str = "generate"
     edit_source_bytes: bytes | None = None
+    audio_mode: Literal["tts", "bgm", "sfx"] = "tts"
     audio_options: AudioOptions | None = None
+    music_options: MusicOptions | None = None
+    sfx_options: SfxOptions | None = None
     external_job_id: str | None = None
     final_payload: dict | None = None
 
@@ -653,12 +665,79 @@ class CanvasHandler:
             payload["shot_count"] = shot_count
 
         if node.type == "audio":
-            audio_opts = {
-                "voice": settings.get("voice"),
-                "speed": settings.get("speed"),
-                "emotion": settings.get("emotion"),
-            }
+            audio_mode_raw = settings.get("audio_mode")
+            audio_mode: Literal["tts", "bgm", "sfx"] = (
+                audio_mode_raw if audio_mode_raw in ("tts", "bgm", "sfx") else "tts"
+            )
+            if audio_mode == "bgm":
+                raw_tags = settings.get("style_tags") or []
+                style_tags = tuple(tag for tag in raw_tags if isinstance(tag, str) and tag.strip())
+                instrumental = bool(settings.get("instrumental", True))
+                dur_val = settings.get("duration_seconds")
+                audio_opts = {
+                    "duration_seconds": dur_val,
+                    "instrumental": instrumental,
+                    "style_tags": list(style_tags),
+                }
+                provider_opts: AudioOptions | MusicOptions | SfxOptions = MusicOptions(
+                    duration_seconds=float(dur_val) if dur_val is not None else None,
+                    instrumental=instrumental,
+                    style_tags=style_tags,
+                )
+            elif audio_mode == "sfx":
+                raw_tags = settings.get("style_tags") or []
+                style_tags = tuple(tag for tag in raw_tags if isinstance(tag, str) and tag.strip())
+                dur_val = settings.get("duration_seconds")
+                pi_val = settings.get("prompt_influence")
+                loop_val = bool(settings.get("loop", False))
+                audio_opts = {
+                    "duration_seconds": dur_val,
+                    "style_tags": list(style_tags),
+                    "prompt_influence": pi_val,
+                    "loop": loop_val,
+                }
+                provider_opts = SfxOptions(
+                    duration_seconds=float(dur_val) if dur_val is not None else None,
+                    prompt_influence=float(pi_val) if pi_val is not None else None,
+                    loop=loop_val,
+                    style_tags=style_tags,
+                )
+            else:
+                audio_opts = {
+                    "voice": settings.get("voice"),
+                    "speed": settings.get("speed"),
+                    "emotion": settings.get("emotion"),
+                }
+                provider_opts = AudioOptions(
+                    voice=audio_opts.get("voice"),
+                    speed=audio_opts.get("speed"),
+                    emotion=audio_opts.get("emotion"),
+                )
+            try:
+                audio_ctx = build_audio_call_context(audio_mode, assembled.prompt, options=provider_opts)
+            except AIProviderError as exc:
+                raise BadRequestError(str(exc)) from exc
+            identity = UsageCallIdentity(
+                actor_id=user_id,
+                payer_id=cfg.user_id,
+                project_id=project.id,
+                config_instance_key=cfg.instance_key,
+                provider=cfg.provider,
+                model=cfg.model,
+                model_type="audio",
+                kind=KIND,
+                author_paid=project.user_id == cfg.user_id,
+            )
+            await ai_media_billing.check_audio_budget(
+                db,
+                identity,
+                chars=audio_ctx.chars,
+                duration_seconds=audio_ctx.duration_seconds,
+                now=now,
+            )
+            snapshot["audio_mode"] = audio_mode
             snapshot["audio_options"] = {k: v for k, v in audio_opts.items() if v is not None}
+            payload["audio_mode"] = audio_mode
             payload["audio_options"] = audio_opts
             oid = str(uuid4())
             payload["object_id"] = oid
@@ -778,7 +857,11 @@ class CanvasHandler:
             payload["external_job_ids"] = [job_id]
             await db.flush()
 
-        type_label = {"text": "文本", "image": "图片", "video": "视频", "audio": "音频", "script": "脚本"}[node.type]
+        if node.type == "audio":
+            audio_label = {"tts": "配音", "bgm": "背景配乐", "sfx": "环境音效"}[payload.get("audio_mode", "tts")]
+            type_label = audio_label
+        else:
+            type_label = {"text": "文本", "image": "图片", "video": "视频", "script": "脚本"}[node.type]
         return TaskSpec(
             project.id,
             None,
@@ -959,12 +1042,38 @@ class CanvasHandler:
             bound = await guard.prepare_provider(
                 ctx.sessionmaker, ctx.factory, request_timeout=ctx.settings.ai_request_timeout
             )
+            raw_mode = original.get("audio_mode")
+            audio_mode = raw_mode if raw_mode in ("tts", "bgm", "sfx") else "tts"
             raw_opts = original.get("audio_options") or {}
-            audio_options = AudioOptions(
-                voice=raw_opts.get("voice"),
-                speed=raw_opts.get("speed"),
-                emotion=raw_opts.get("emotion"),
-            )
+            audio_options: AudioOptions | None = None
+            music_options: MusicOptions | None = None
+            sfx_options: SfxOptions | None = None
+            if audio_mode == "bgm":
+                raw_tags = raw_opts.get("style_tags") or []
+                style_tags = tuple(tag for tag in raw_tags if isinstance(tag, str) and tag.strip())
+                dur_val = raw_opts.get("duration_seconds")
+                music_options = MusicOptions(
+                    duration_seconds=float(dur_val) if dur_val is not None else None,
+                    instrumental=bool(raw_opts.get("instrumental", True)),
+                    style_tags=style_tags,
+                )
+            elif audio_mode == "sfx":
+                raw_tags = raw_opts.get("style_tags") or []
+                style_tags = tuple(tag for tag in raw_tags if isinstance(tag, str) and tag.strip())
+                dur_val = raw_opts.get("duration_seconds")
+                pi_val = raw_opts.get("prompt_influence")
+                sfx_options = SfxOptions(
+                    duration_seconds=float(dur_val) if dur_val is not None else None,
+                    prompt_influence=float(pi_val) if pi_val is not None else None,
+                    loop=bool(raw_opts.get("loop", False)),
+                    style_tags=style_tags,
+                )
+            else:
+                audio_options = AudioOptions(
+                    voice=raw_opts.get("voice"),
+                    speed=raw_opts.get("speed"),
+                    emotion=raw_opts.get("emotion"),
+                )
             oid = original["object_id"]
             return CanvasJob(
                 execution=execution,
@@ -978,7 +1087,10 @@ class CanvasHandler:
                 prompt=params_snapshot.get("prompt", ""),
                 object_id=oid,
                 object_ids=(oid,),
+                audio_mode=audio_mode,
                 audio_options=audio_options,
+                music_options=music_options,
+                sfx_options=sfx_options,
             )
 
         if request.node_type == "image":
@@ -1069,12 +1181,26 @@ class CanvasHandler:
             return
 
         if job.node_type == "audio":
-            yield "stage", {"stage": "正在合成配音音频", "progress": 20}
+            stage_text = {
+                "tts": "正在合成配音音频",
+                "bgm": "正在生成背景配乐",
+                "sfx": "正在生成环境音效",
+            }[job.audio_mode]
+            yield "stage", {"stage": stage_text, "progress": 20}
             try:
                 async with asyncio.timeout(ctx.settings.ai_request_timeout):
-                    audio = await job.provider.provider.synthesize_speech(
-                        job.prompt, job.provider.model, options=job.audio_options
-                    )
+                    if job.audio_mode == "bgm":
+                        audio = await job.provider.provider.generate_music(
+                            job.prompt, job.provider.model, options=job.music_options
+                        )
+                    elif job.audio_mode == "sfx":
+                        audio = await job.provider.provider.generate_sfx(
+                            job.prompt, job.provider.model, options=job.sfx_options
+                        )
+                    else:
+                        audio = await job.provider.provider.synthesize_speech(
+                            job.prompt, job.provider.model, options=job.audio_options
+                        )
             except VisibilityPolicyError:
                 raise
             except AppError as exc:
@@ -1088,7 +1214,7 @@ class CanvasHandler:
             yield "stage", {"stage": "正在分析波形并保存音频", "progress": 75}
             with TemporaryDirectory(prefix="ainovel-drama-canvas-audio-") as directory:
                 ext = ".wav" if audio.mime_type == "audio/wav" else ".mp3"
-                audio_path = Path(directory) / f"tts{ext}"
+                audio_path = Path(directory) / f"audio{ext}"
                 await asyncio.to_thread(audio_path.write_bytes, audio.data)
                 try:
                     duration_ms = await ffmpeg.probe_audio_duration(audio_path, settings=ctx.settings)
@@ -1096,8 +1222,20 @@ class CanvasHandler:
                     if audio.mime_type == "audio/wav":
                         with audio_path.open("rb") as handle:
                             duration_ms = await asyncio.to_thread(service._wav_duration, handle)  # noqa: SLF001
+                    elif audio.duration_ms and audio.duration_ms > 0:
+                        duration_ms = int(audio.duration_ms)
                     else:
-                        duration_ms = max(1000, len(job.prompt) * 180)
+                        if job.audio_mode == "bgm" and job.music_options:
+                            target_sec = job.music_options.duration_seconds
+                        elif job.audio_mode == "sfx" and job.sfx_options:
+                            target_sec = job.sfx_options.duration_seconds
+                        else:
+                            target_sec = None
+                        duration_ms = (
+                            max(500, round(target_sec * 1000))
+                            if target_sec is not None
+                            else max(1000, len(job.prompt) * 180)
+                        )
                 try:
                     waveform = await ffmpeg.extract_audio_waveform(audio_path, bars=32, settings=ctx.settings)
                 except AppError:

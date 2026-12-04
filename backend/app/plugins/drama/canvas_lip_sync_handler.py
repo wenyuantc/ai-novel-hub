@@ -29,7 +29,7 @@ from app.models import AIConfig
 from app.models.ai_external_jobs import AiExternalJob
 from app.models.media import MediaObject
 from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasEdge, DramaCanvasNode, DramaCanvasResult
-from app.plugins.drama.canvas_schemas import validate_node_settings
+from app.plugins.drama.canvas_schemas import resolve_audio_result_mode, validate_node_settings
 from app.plugins.drama.models import DramaSeries, DramaShot
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_lip_sync, videos
@@ -221,6 +221,11 @@ async def _resolve_ready_audio_result(
         or not row.media_object_id
     ):
         raise BadRequestError("目标音频版本不存在或尚未就绪")
+    if resolve_audio_result_mode(row) != "tts":
+        raise BadRequestError(
+            "背景配乐与环境音效不能用于对口型，请选用配音（TTS）音频",
+            extra={"code": "lip_sync_audio_mode_invalid"},
+        )
     obj = await videos.require_object(db, project_id, row.media_object_id, "audio")
     return row, obj
 

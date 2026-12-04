@@ -197,6 +197,17 @@ async def upload_node_media(
                 )
                 await guard(db)
                 cur_node = await db.get(DramaCanvasNode, node_id, populate_existing=True)
+                upload_settings = cur_node.settings or {}
+                upload_mode = upload_settings.get("audio_mode")
+                if upload_mode not in ("tts", "bgm", "sfx"):
+                    upload_mode = "tts"
+                upload_params = {
+                    "filename": (file.filename or "")[:200],
+                    "waveform": waveform,
+                    "audio_mode": upload_mode,
+                }
+                if upload_mode == "sfx":
+                    upload_params["audio_options"] = {"loop": bool(upload_settings.get("loop"))}
                 row = DramaCanvasResult(
                     node_id=cur_node.id,
                     kind="audio",
@@ -204,7 +215,7 @@ async def upload_node_media(
                     duration_ms=duration_ms,
                     status="ready",
                     source="uploaded",
-                    params={"filename": (file.filename or "")[:200], "waveform": waveform},
+                    params=upload_params,
                 )
                 db.add(row)
                 await db.flush()
@@ -617,7 +628,7 @@ async def duplicate_node(
             f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"}
         )
     if src.ref_type is None:
-        canvas_svc.validate_duration_settings(src.settings or {}, limits)
+        canvas_svc.validate_duration_settings(src.type, src.settings or {}, limits)
     new_id = body.id or str(uuid4())
     if await db.get(DramaCanvasNode, new_id) is not None:
         raise ConflictError("节点标识已存在")
@@ -671,7 +682,7 @@ async def duplicate_node(
                 f"单块画布最多包含 {limits.max_nodes_per_canvas} 个节点", extra={"code": "canvas_node_limit"}
             )
         if src.ref_type is None:
-            canvas_svc.validate_duration_settings(src.settings or {}, limits)
+            canvas_svc.validate_duration_settings(src.type, src.settings or {}, limits)
         clone = DramaCanvasNode(
             id=new_id,
             canvas_id=canvas.id,
@@ -757,7 +768,7 @@ async def extract_video_frame(
     if src.type != "video":
         raise BadRequestError("仅视频节点支持抽帧续拍")
     if body.spawn_next_video:
-        canvas_svc.validate_duration_settings(src.settings or {}, limits)
+        canvas_svc.validate_duration_settings("video", src.settings or {}, limits)
     needed = 2 if body.spawn_next_video else 1
     node_count = await db.scalar(
         select(func.count()).select_from(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id)
@@ -880,7 +891,7 @@ async def extract_video_frame(
                     for k, v in (src.settings or {}).items()
                     if k in ("aspect_ratio", "duration_seconds", "resolution", "ai_config_id", "generate_audio")
                 }
-                canvas_svc.validate_duration_settings(inherited, limits)
+                canvas_svc.validate_duration_settings("video", inherited, limits)
                 vid_node = DramaCanvasNode(
                     id=video_node_id,
                     canvas_id=canvas.id,

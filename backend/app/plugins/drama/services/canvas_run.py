@@ -587,8 +587,16 @@ async def prepare_node_inputs(
     if node.type in ("text", "script") and not assembled.upstream_texts and not assembled.instruction:
         label = "脚本" if node.type == "script" else "文本"
         raise BadRequestError(f"请先填写{label}指令或连入上游文本节点")
-    if node.type == "audio" and not assembled.prompt:
-        raise BadRequestError("音频配音缺少台词文案，请连入文本节点或填写配音台词")
+    if node.type == "audio":
+        audio_settings = node.settings or {}
+        audio_mode = audio_settings.get("audio_mode") or "tts"
+        style_tags = audio_settings.get("style_tags") or []
+        if audio_mode == "tts" and not assembled.prompt:
+            raise BadRequestError("音频配音缺少台词文案，请连入文本节点或填写配音台词")
+        if audio_mode == "bgm" and not assembled.prompt and not style_tags:
+            raise BadRequestError("背景配乐缺少描述或风格标签，请连入文本节点、填写乐曲描述或选择风格标签")
+        if audio_mode == "sfx" and not assembled.prompt and not style_tags:
+            raise BadRequestError("环境音效缺少描述或风格标签，请连入文本节点、填写音效描述或选择风格标签")
     if node.type in ("image", "video") and not assembled.prompt:
         label = "图片" if node.type == "image" else "视频"
         raise BadRequestError(f"{label}生成缺少提示词，请连入文本节点或填写补充说明")
@@ -733,7 +741,11 @@ async def start_run(
         ai_config_id = node_settings.get("ai_config_id")
         if ai_config_id is None:
             ai_config_id = await canvas_models.resolve_canvas_model_id(
-                db, canvas.id, actor_id, model_type_for_node(node.type)
+                db,
+                canvas.id,
+                actor_id,
+                model_type_for_node(node.type),
+                audio_mode=node_settings.get("audio_mode") if node.type == "audio" else None,
             )
     node_type = node.type
     params = {

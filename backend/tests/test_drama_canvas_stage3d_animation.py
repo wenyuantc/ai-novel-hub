@@ -702,7 +702,7 @@ async def test_agent_design_stage3d_page_context_workflow_and_v25_backup(
 
     # 4. 单书备份 v25（零版本升级）导出并导入 -> 无损保留 animation 轨道且正确重映射 character_id
     exported = await _backup(client, pid)
-    assert (exported["version"], exported["app_schema"]) == (26, "0095")
+    assert (exported["version"], exported["app_schema"]) == (27, "0096")
 
     imported_pid = (await _import(client, exported, title="导入3D动画作品"))["project"]["id"]
     imp_series = (await client.get(f"{BASE}/projects/{imported_pid}/series")).json()[0]

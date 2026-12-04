@@ -35,6 +35,7 @@ from app.plugins.drama.canvas_models import (
 )
 from app.plugins.drama.canvas_schemas import (
     CANVAS_TEXT_MAX,
+    AudioNodeMode,
     CanvasExportTaskRequest,
     CanvasLightingSettings,
     CanvasLipSyncSettings,
@@ -80,7 +81,7 @@ from app.plugins.drama.services import (
     media_lifecycle,
     videos,
 )
-from app.plugins.drama.settings import DRAMA_HARD_LIMITS, get_drama_settings
+from app.plugins.drama.settings import get_drama_settings
 from app.plugins.drama.video_models import DramaShotVideo
 from app.services import project_access, task_service
 from app.services.agent.external_activity import drain
@@ -808,9 +809,9 @@ class AgentNodeSettings(EmptyArgs):
     """Gemini / OpenAI 兼容的画布节点参数模型（避免整数 Literal 触发 Gemini enum 仅支持字符串限制）。"""
 
     aspect_ratio: ImageAspectRatio | None = Field(default=None, description="画幅：1:1 | 16:9 | 9:16 | 4:3 | 3:4")
-    duration_seconds: int | None = Field(
-        default=None, ge=DRAMA_HARD_LIMITS.shot_duration_min_seconds,
-        le=DRAMA_HARD_LIMITS.shot_duration_max_seconds, description="视频时长（秒）",
+    duration_seconds: float | None = Field(
+        default=None, ge=0.5, le=300.0,
+        description="时长（秒）：视频须为整数秒；音频 bgm 为 3~300 秒，sfx 为 0.5~30 秒，tts 不填",
     )
     resolution: VideoResolution | None = Field(default=None, description="视频分辨率：480p | 720p | 1080p")
     ai_config_id: int | None = Field(default=None, gt=0, description="可选：指定模型配置 ID")
@@ -824,9 +825,20 @@ class AgentNodeSettings(EmptyArgs):
     lighting: CanvasLightingSettings | None = Field(
         default=None, description="仅图片节点：电影三点布光结构化参数"
     )
-    voice: str | None = Field(default=None, max_length=64, description="音频音色标识")
-    speed: float | None = Field(default=None, ge=0.5, le=2.0, description="音频语速：0.5 到 2.0")
-    emotion: str | None = Field(default=None, max_length=32, description="音频情绪标签")
+    audio_mode: AudioNodeMode | None = Field(
+        default=None, description="仅音频节点：tts（配音）| bgm（背景配乐）| sfx（环境音效）"
+    )
+    voice: str | None = Field(default=None, max_length=64, description="音频 TTS 音色标识")
+    speed: float | None = Field(default=None, ge=0.5, le=2.0, description="音频 TTS 语速：0.5 到 2.0")
+    emotion: str | None = Field(default=None, max_length=32, description="音频 TTS 情绪标签")
+    instrumental: bool | None = Field(default=None, description="仅音频 BGM：是否纯音乐（默认 true）")
+    style_tags: list[str] | None = Field(
+        default=None, max_length=10, description="仅音频 BGM/SFX：风格标签列表（最多 10 项）"
+    )
+    prompt_influence: float | None = Field(
+        default=None, ge=0.0, le=1.0, description="仅音频 SFX：提示词贴合度 0.0 到 1.0"
+    )
+    loop: bool | None = Field(default=None, description="仅音频 SFX：是否生成可无缝循环音效")
     generate_audio: bool | None = Field(default=None, description="视频节点是否开启原生音轨")
     video_mode: VideoNodeMode | None = Field(
         default=None, description="仅视频节点：generate（普通生成）| lip_sync（后配音对口型）"
@@ -917,7 +929,21 @@ def _expand_agent_node_settings(
         return validate_node_settings("stage3d", {"stage3d": stage3d_cfg})
     if set(raw) & {"stage3d_preset", "stage3d_scene_spec", "stage3d_patch_spec", "stage3d_choreography"}:
         raise ValueError("仅 3D 导演台节点支持设置 stage3d 预设、定制舞台或编舞参数")
-    merged = {**(existing or {}), **raw} if existing is not None else raw
+    if node_type == "video" and isinstance(raw.get("duration_seconds"), float):
+        if raw["duration_seconds"].is_integer():
+            raw["duration_seconds"] = int(raw["duration_seconds"])
+    if existing is not None:
+        if (
+            node_type == "audio"
+            and "audio_mode" in raw
+            and raw["audio_mode"] != (existing.get("audio_mode") or "tts")
+        ):
+            base_existing = {k: v for k, v in existing.items() if k == "ai_config_id"}
+            merged = {**base_existing, **raw}
+        else:
+            merged = {**existing, **raw}
+    else:
+        merged = raw
     return validate_node_settings(node_type, merged)
 
 
@@ -1074,7 +1100,7 @@ async def _build_graph_ops_from_resolved(
             f"单块画布最多包含 {limits.max_groups_per_canvas} 个分组", extra={"code": "canvas_group_limit"},
         )
     for node in graph.nodes:
-        canvas_svc.validate_duration_settings(node.settings, limits)
+        canvas_svc.validate_duration_settings(node.type, node.settings, limits)
     seen_group_keys: set[str] = set()
     group_id_by_key: dict[str, str] = {}
     for idx, g in enumerate(graph.groups):

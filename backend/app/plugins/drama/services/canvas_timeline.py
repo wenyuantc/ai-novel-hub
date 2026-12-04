@@ -15,6 +15,8 @@ from app.plugins.drama.canvas_schemas import (
     TimelineAudioTrackIn,
     TimelineClipIn,
     TimelineSubtitleIn,
+    resolve_audio_result_loop,
+    resolve_audio_result_mode,
 )
 
 MAX_CLIPS = 200
@@ -332,16 +334,27 @@ def collect_connected_audio_tracks(
             if len(tracks) >= MAX_AUDIO_TRACKS:
                 truncated = True
                 continue
+            mode = resolve_audio_result_mode(anode.current_result)
+            if mode == "bgm":
+                track_type: Literal["voiceover", "bgm", "sfx"] = "bgm"
+                volume, fade_in, fade_out, loop = 0.35, 500, 800, True
+            elif mode == "sfx":
+                track_type = "sfx"
+                volume, fade_in, fade_out = 1.0, 0, 0
+                loop = resolve_audio_result_loop(anode.current_result)
+            else:
+                track_type = "voiceover"
+                volume, fade_in, fade_out, loop = 1.0, 0, 0, False
             tracks.append(
                 TimelineAudioTrackIn(
                     id=f"aud-{len(tracks) + 1}-{anode.id[:8]}",
                     node_id=anode.id,
-                    track_type="voiceover",
+                    track_type=track_type,
                     offset_ms=min(MAX_TIME_MS, max(0, item.start_ms)),
-                    volume=1.0,
-                    fade_in_ms=0,
-                    fade_out_ms=0,
-                    loop=False,
+                    volume=volume,
+                    fade_in_ms=fade_in,
+                    fade_out_ms=fade_out,
+                    loop=loop,
                 )
             )
 
@@ -353,16 +366,27 @@ def collect_connected_audio_tracks(
         if len(tracks) >= MAX_AUDIO_TRACKS:
             truncated = True
             break
+        mode = resolve_audio_result_mode(anode.current_result)
+        if mode == "sfx":
+            track_type = "sfx"
+            volume, fade_in, fade_out = 1.0, 0, 0
+            loop = resolve_audio_result_loop(anode.current_result)
+        elif mode == "bgm":
+            track_type = "bgm"
+            volume, fade_in, fade_out, loop = 0.35, 500, 800, True
+        else:
+            track_type = "bgm"
+            volume, fade_in, fade_out, loop = 0.5, 0, 0, False
         tracks.append(
             TimelineAudioTrackIn(
                 id=f"aud-{len(tracks) + 1}-{anode.id[:8]}",
                 node_id=anode.id,
-                track_type="bgm",
+                track_type=track_type,
                 offset_ms=0,
-                volume=0.5,
-                fade_in_ms=0,
-                fade_out_ms=0,
-                loop=False,
+                volume=volume,
+                fade_in_ms=fade_in,
+                fade_out_ms=fade_out,
+                loop=loop,
             )
         )
 
@@ -500,6 +524,12 @@ def _extract_upstream_dialogue_for_clip(
     )
     upstream = _upstream_nodes(video.id, nodes_by_id, detail.edges)
     for audio in direct_audios:
+        if audio.current_result is not None:
+            audio_mode = resolve_audio_result_mode(audio.current_result)
+        else:
+            audio_mode = (audio.settings or {}).get("audio_mode") or "tts"
+        if audio_mode != "tts":
+            continue
         prompt = (audio.current_result.params or {}).get("prompt") if audio.current_result else None
         own = _parse_dialogue(audio.text) or (_parse_dialogue(prompt) if isinstance(prompt, str) else None)
         if own is not None:
