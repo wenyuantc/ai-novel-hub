@@ -1,0 +1,6 @@
+# 覆盖 docker-compose.yml 将默认网络绑定到指定的外部 Docker 网络
+# 用法：docker compose -f docker-compose.yml -f docker-compose.network.yml up -d --build
+networks:
+  default:
+    name: ${DOCKER_NETWORK:?请设置 DOCKER_NETWORK}
+    external: true

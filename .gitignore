@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+deploy/*.conf
+!deploy/*.conf.example
 
 # Python
 __pycache__/

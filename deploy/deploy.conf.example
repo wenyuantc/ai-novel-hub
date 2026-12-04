@@ -1,0 +1,75 @@
+# ==============================================================================
+# aiNovel 服务器 Docker 部署配置文件模板
+# 使用方式：
+#   cp deploy/deploy.conf.example deploy/deploy.conf
+#   按实际情况修改以下配置后执行：./deploy/deploy.sh
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. 部署目标与服务器连接配置
+# ------------------------------------------------------------------------------
+# 部署模式：
+#   remote - 通过 SSH/rsync 部署到远程服务器（默认）
+#   local  - 直接在本机执行 Docker Compose 部署（无需填写下方 SERVER_* 与 DEPLOY_DIR）
+DEPLOY_MODE="remote"
+
+# 以下仅在 DEPLOY_MODE="remote" 时生效：
+SERVER_IP="1.2.3.4"                     # 目标服务器 IP 或域名（remote 模式必填）
+SERVER_PORT="22"                        # SSH 端口
+SERVER_USER="root"                      # SSH 登录用户名（如 ubuntu、root）
+SSH_KEY_PATH=""                         # 可选：SSH 私钥路径，如 ~/.ssh/id_ed25519（留空使用默认密钥/ssh-agent）
+DEPLOY_DIR="/opt/aiNovel"               # 服务器上的部署目录（非 root 用户建议设为 /home/ubuntu/aiNovel，或先 chown 授权）
+USE_SUDO="auto"                         # 权限模式：auto（无权限时自动尝试免密 sudo）、true（强制 sudo 执行 docker）、false（不使用）
+
+# ------------------------------------------------------------------------------
+# 2. 数据库连接配置
+# ------------------------------------------------------------------------------
+# 数据库模式：
+#   bundled  - 使用 docker-compose.yml 内置的 PostgreSQL 16 容器（推荐默认）
+#   external - 连接外部已有的 PostgreSQL 数据库（仅启动 app 容器，不启动内置 db）
+DB_MODE="bundled"
+
+# 当 DB_MODE="bundled" 时生效：
+POSTGRES_USER="ainovel"
+POSTGRES_PASSWORD="change-me-strong-password"
+POSTGRES_DB="ainovel"
+
+# 当 DB_MODE="external" 时生效（必填，格式需为 postgresql+asyncpg://...）：
+# 示例：postgresql+asyncpg://ainovel:secret@10.0.0.5:5432/ainovel
+EXTERNAL_DATABASE_URL=""
+
+# ------------------------------------------------------------------------------
+# 3. Docker 网络配置
+# ------------------------------------------------------------------------------
+# 可选：指定容器加入的 Docker 网络名称
+# - 留空：使用 docker-compose 默认独立网络
+# - 填写名称（如 ainovel-net 或已有反代网络 proxy-net）：
+#   部署脚本会在服务器上自动检测该网络，不存在时自动创建，存在时直接复用
+DOCKER_NETWORK=""
+
+# ------------------------------------------------------------------------------
+# 4. 应用运行与安全配置（将自动写入服务器 ${DEPLOY_DIR}/.env）
+# ------------------------------------------------------------------------------
+APP_PORT="8000"                         # 宿主机对外映射端口
+PUBLIC_BASE_URL=""                      # 可选：站点公网地址，例如 https://novel.example.com
+COOKIE_SECURE="false"                   # 通过 HTTPS 反向代理访问时请设为 true
+REGISTRATION_ENABLED="true"             # 是否开放用户注册
+ALLOW_PRIVATE_AI_ENDPOINTS="false"      # 是否允许 AI Base URL 指向内网/本机地址
+
+# 安全密钥（留空时，若服务器 .env 中尚无密钥则自动随机生成；若服务器已存在则保留原值）
+JWT_SECRET=""
+ENCRYPTION_KEY=""
+
+# 首个管理员账号（可选，需同时填写才在首次启动时创建）
+ADMIN_USERNAME=""
+ADMIN_PASSWORD=""
+
+# 宿主机持久化目录（相对路径将基于 DEPLOY_DIR）
+MEDIA_DIR="./media"
+BACKUP_DIR="./backups"
+
+# ------------------------------------------------------------------------------
+# 5. 额外自定义环境变量（可选，多行 KEY=VALUE 会原样追加/更新到远程 .env）
+# ------------------------------------------------------------------------------
+# 例如：UVICORN_WORKERS=2
+EXTRA_ENV=""
