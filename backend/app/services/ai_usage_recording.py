@@ -13,6 +13,7 @@ from typing import Protocol
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai.providers.audio import AudioCallContext, build_audio_call_context, probe_audio_bytes_duration_ms
 from app.ai.providers.base import (
     AudioOptions,
     ChatMessage,
@@ -21,6 +22,8 @@ from app.ai.providers.base import (
     ImageOptions,
     LLMProvider,
     ModelInfo,
+    MusicOptions,
+    SfxOptions,
     ThinkingLevel,
 )
 from app.ai.providers.dispatch_hooks import current_dispatch_hooks
@@ -94,6 +97,9 @@ class UsageRecorder:
                 measurement=storage.UsageMeasurement(
                     input_tokens=result.input_tokens, output_tokens=result.output_tokens,
                     image_count=result.image_count, cached_input_tokens=result.cached_input_tokens,
+                    audio_chars=result.audio_chars,
+                    audio_duration_ms=result.audio_duration_ms,
+                    audio_calls=result.audio_calls,
                     input_source="provider" if result.input_tokens is not None else "unknown",
                     output_source="provider" if result.output_tokens is not None else "unknown",
                     image_source="provider" if result.image_count is not None else "unknown",
@@ -164,7 +170,12 @@ async def usage_maintenance(sessionmaker: async_sessionmaker[AsyncSession]) -> A
 
 
 @asynccontextmanager
-async def record_operation(binding: UsageBinding | None, model: str | None) -> AsyncIterator[UsageRecorder | None]:
+async def record_operation(
+    binding: UsageBinding | None,
+    model: str | None,
+    *,
+    audio_context: AudioCallContext | None = None,
+) -> AsyncIterator[UsageRecorder | None]:
     if binding is None or model != binding.identity.model:
         yield None
         return
@@ -173,6 +184,19 @@ async def record_operation(binding: UsageBinding | None, model: str | None) -> A
 
         async with binding.sessionmaker() as db:
             await check_image_budget(db, binding.identity, now=datetime.now(UTC))
+    elif binding.identity.model_type == "audio" and binding.identity.kind != "model.test":
+        if audio_context is None:
+            raise RuntimeError("音频调用缺少计量上下文")
+        from app.services.ai_media_billing import check_audio_budget
+
+        async with binding.sessionmaker() as db:
+            await check_audio_budget(
+                db,
+                binding.identity,
+                chars=audio_context.chars,
+                duration_seconds=audio_context.duration_seconds,
+                now=datetime.now(UTC),
+            )
     recorder = UsageRecorder(binding)
     try:
         yield recorder
@@ -213,7 +237,11 @@ async def _fallback_stream[T](start: Callable[[], AsyncIterator[T]]) -> AsyncIte
 
 
 async def observed_call[T](
-    provider: LLMProvider, start: Callable[[], Awaitable[T]], recorder: UsageRecorder | None,
+    provider: LLMProvider,
+    start: Callable[[], Awaitable[T]],
+    recorder: UsageRecorder | None,
+    *,
+    audio_context: AudioCallContext | None = None,
 ) -> T:
     if recorder is None:
         return await start()
@@ -221,10 +249,17 @@ async def observed_call[T](
         if provider.reports_model_usage:
             return await start()
         async with model_attempt() as attempt:
+            if audio_context is not None:
+                attempt.set_usage(audio_chars=audio_context.chars)
             result = await attempt.invoke(start())
             attempt.mark_response()
             if isinstance(result, GeneratedImage):
                 attempt.set_usage(image_count=1)
+            elif isinstance(result, GeneratedAudio):
+                duration_ms = result.duration_ms
+                if duration_ms is None and result.data:
+                    duration_ms = await probe_audio_bytes_duration_ms(result.data, result.mime_type)
+                attempt.set_usage(audio_duration_ms=duration_ms, audio_calls=1)
             return result
 
 
@@ -245,9 +280,15 @@ class _MeteredProvider(LLMProvider):
                 async for item in observed:
                     yield item
 
-    async def _call[T](self, model: str, start: Callable[[], Awaitable[T]]) -> T:
-        async with record_operation(self._usage_binding, model) as recorder:
-            return await observed_call(self._provider, start, recorder)
+    async def _call[T](
+        self,
+        model: str,
+        start: Callable[[], Awaitable[T]],
+        *,
+        audio_context: AudioCallContext | None = None,
+    ) -> T:
+        async with record_operation(self._usage_binding, model, audio_context=audio_context) as recorder:
+            return await observed_call(self._provider, start, recorder, audio_context=audio_context)
 
     def generate_stream(
         self, messages: list[ChatMessage], model: str, *, temperature: float | None = None,
@@ -277,8 +318,35 @@ class _MeteredProvider(LLMProvider):
     async def synthesize_speech(
         self, text: str, model: str, *, options: AudioOptions | None = None
     ) -> GeneratedAudio:
+        audio_context = build_audio_call_context("tts", text, options=options)
         kwargs = {"options": options} if options is not None else {}
-        return await self._call(model, lambda: self._provider.synthesize_speech(text, model, **kwargs))
+        return await self._call(
+            model,
+            lambda: self._provider.synthesize_speech(text, model, **kwargs),
+            audio_context=audio_context,
+        )
+
+    async def generate_music(
+        self, prompt: str, model: str, *, options: MusicOptions | None = None
+    ) -> GeneratedAudio:
+        audio_context = build_audio_call_context("bgm", prompt, options=options)
+        kwargs = {"options": options} if options is not None else {}
+        return await self._call(
+            model,
+            lambda: self._provider.generate_music(prompt, model, **kwargs),
+            audio_context=audio_context,
+        )
+
+    async def generate_sfx(
+        self, prompt: str, model: str, *, options: SfxOptions | None = None
+    ) -> GeneratedAudio:
+        audio_context = build_audio_call_context("sfx", prompt, options=options)
+        kwargs = {"options": options} if options is not None else {}
+        return await self._call(
+            model,
+            lambda: self._provider.generate_sfx(prompt, model, **kwargs),
+            audio_context=audio_context,
+        )
 
     async def list_models(self) -> list[ModelInfo]:
         return await self._provider.list_models()

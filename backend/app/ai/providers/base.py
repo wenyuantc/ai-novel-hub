@@ -34,6 +34,10 @@ class RequestPolicyError(AIProviderError):
     """受控请求被本地策略拒绝，不应归类为网络故障或模型不支持。"""
 
 
+class ModelListUnsupportedError(AIProviderError):
+    """兼容网关明确未实现 /models 目录接口（仅 404/405/501）。"""
+
+
 @dataclass(frozen=True)
 class ImageInput:
     data: bytes
@@ -72,9 +76,28 @@ class AudioOptions:
 
 
 @dataclass(frozen=True)
+class MusicOptions:
+    duration_seconds: float | None = None
+    instrumental: bool = True
+    style_tags: tuple[str, ...] = ()
+    lyrics: str | None = None
+    response_format: Literal["mp3", "wav"] = "mp3"
+
+
+@dataclass(frozen=True)
+class SfxOptions:
+    duration_seconds: float | None = None
+    prompt_influence: float | None = None
+    loop: bool = False
+    style_tags: tuple[str, ...] = ()
+    response_format: Literal["mp3", "wav"] = "mp3"
+
+
+@dataclass(frozen=True)
 class GeneratedAudio:
     data: bytes
     mime_type: str
+    duration_ms: int | None = None
 
 
 class LLMProvider(ABC):
@@ -134,7 +157,23 @@ class LLMProvider(ABC):
         self, text: str, model: str, *, options: AudioOptions | None = None
     ) -> GeneratedAudio:
         """将文本合成为配音音频。失败时抛 AIProviderError。"""
-        raise AIProviderError("该提供方不支持语音合成，请在「模型配置」中换用 OpenAI 兼容或 MiniMax 音频模型")
+        raise AIProviderError(
+            "该提供方不支持语音合成，请在「模型配置」中换用 OpenAI 兼容、MiniMax 或 ElevenLabs 音频模型"
+        )
+
+    async def generate_music(
+        self, prompt: str, model: str, *, options: MusicOptions | None = None
+    ) -> GeneratedAudio:
+        """根据文本与风格标签生成背景音乐。失败时抛 AIProviderError。"""
+        raise AIProviderError(
+            "该提供方不支持背景配乐生成，请在「模型配置」中换用 MiniMax、ElevenLabs 或 OpenAI 兼容音频模型"
+        )
+
+    async def generate_sfx(
+        self, prompt: str, model: str, *, options: SfxOptions | None = None
+    ) -> GeneratedAudio:
+        """根据文本描述生成环境或动作音效。失败时抛 AIProviderError。"""
+        raise AIProviderError("该提供方不支持环境音效生成，请在「模型配置」中换用 ElevenLabs 或 OpenAI 兼容音频模型")
 
 
 def split_system(messages: list[ChatMessage]) -> tuple[str, list[ChatMessage]]:

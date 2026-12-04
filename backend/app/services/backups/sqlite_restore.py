@@ -48,6 +48,29 @@ def _check_allows_literal(ddl: str | None, constraint_name: str, column: str, li
     return re.search(rf"'{re.escape(literal)}'", in_match.group(1)) is not None
 
 
+def _check_has_audio_rate_shape(ddl: str | None) -> bool:
+    body = _extract_named_check(ddl, "ck_ai_model_prices_rate_shape")
+    if body is None:
+        return False
+    return (
+        re.search(r"\bmodel_type\s*=\s*'audio'", body, flags=re.IGNORECASE) is not None
+        and all(
+            re.search(rf"\b{col}\b", body, flags=re.IGNORECASE) is not None
+            for col in ("audio_char_price_nano", "audio_second_price_nano", "audio_call_price_nano")
+        )
+    )
+
+
+def _check_has_audio_call_constraint(ddl: str | None, column: str) -> bool:
+    body = _extract_named_check(ddl, f"ck_ai_usage_calls_{column}")
+    if body is None:
+        return False
+    return (
+        re.search(r"\bmodel_type\s*=\s*'audio'", body, flags=re.IGNORECASE) is not None
+        and re.search(rf"\b{re.escape(column)}\b", body, flags=re.IGNORECASE) is not None
+    )
+
+
 def _snapshot_revision(path: Path) -> str:
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
@@ -115,6 +138,28 @@ def _snapshot_revision(path: Path) -> str:
                     break
             if not has_lip_sync_idx:
                 raise ValueError("快照的短剧画布对口型模型偏好索引缺失")
+        audio_pref_cols = {"audio_bgm_config_id", "audio_sfx_config_id"}
+        if canvas_preferences in tables:
+            present_audio_pref = audio_pref_cols & pref_actual_columns
+            if present_audio_pref != (audio_pref_cols if int(revision) >= 96 else set()):
+                raise ValueError("快照的短剧画布配乐/音效模型偏好列与迁移版本不一致")
+        if canvas_preferences in tables and int(revision) >= 96:
+            pref_fks = db.execute("PRAGMA foreign_key_list(drama_canvas_model_preferences)").fetchall()
+            pref_indexes = db.execute("PRAGMA index_list(drama_canvas_model_preferences)").fetchall()
+            indexed_single_cols = {
+                tuple(col_row[2] for col_row in db.execute(f'PRAGMA index_info("{idx_row[1]}")').fetchall())
+                for idx_row in pref_indexes
+            }
+            for col in ("audio_bgm_config_id", "audio_sfx_config_id"):
+                has_fk = any(
+                    row[2] == "ai_configs" and row[3] == col and row[4] == "id"
+                    and (row[6] or "").upper() == "SET NULL"
+                    for row in pref_fks
+                )
+                if not has_fk:
+                    raise ValueError("快照的短剧画布配乐/音效模型偏好外键约束不完整")
+                if (col,) not in indexed_single_cols:
+                    raise ValueError("快照的短剧画布配乐/音效模型偏好索引缺失")
         if int(revision) >= 82 and {"ai_external_jobs", "ai_model_prices", "ai_usage_calls"} <= tables:
             ext_ddl = db.execute(
                 "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ai_external_jobs'"
@@ -143,6 +188,31 @@ def _snapshot_revision(path: Path) -> str:
             expect_lip_sync = int(revision) >= 95
             if any(actual != expect_lip_sync for actual in lip_sync_checks):
                 raise ValueError("快照的对口型模型与计费约束和迁移版本不一致")
+        if int(revision) >= 61 and {"ai_model_prices", "ai_usage_calls"} <= tables:
+            price_cols = {row[1] for row in db.execute("PRAGMA table_info(ai_model_prices)")}
+            call_cols = {row[1] for row in db.execute("PRAGMA table_info(ai_usage_calls)")}
+            audio_price_cols = {"audio_char_price_nano", "audio_second_price_nano", "audio_call_price_nano"}
+            audio_call_cols = {
+                "audio_chars", "audio_duration_ms", "audio_calls",
+                "price_audio_char_nano", "price_audio_second_nano", "price_audio_call_nano",
+            }
+            expect_audio_pricing = int(revision) >= 96
+            if (price_cols & audio_price_cols) != (audio_price_cols if expect_audio_pricing else set()):
+                raise ValueError("快照的音频模型单价字段与迁移版本不一致")
+            if (call_cols & audio_call_cols) != (audio_call_cols if expect_audio_pricing else set()):
+                raise ValueError("快照的音频用量与单价字段与迁移版本不一致")
+            price_ddl = db.execute(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ai_model_prices'"
+            ).fetchone()
+            call_ddl = db.execute(
+                "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ai_usage_calls'"
+            ).fetchone()
+            audio_checks = (
+                _check_has_audio_rate_shape(price_ddl[0] if price_ddl else None),
+                *(_check_has_audio_call_constraint(call_ddl[0] if call_ddl else None, col) for col in audio_call_cols),
+            )
+            if any(actual != expect_audio_pricing for actual in audio_checks):
+                raise ValueError("快照的音频计价与用量约束和迁移版本不一致")
         community_plugins = {
             "community_plugin_sources": {
                 "id", "name", "repo", "branch", "index_path", "token_encrypted", "enabled", "cached_index",

@@ -85,6 +85,9 @@ class UsageRow(BaseModel):
     output_tokens: int | None
     image_count: int | None
     video_seconds: int | None
+    audio_chars: int | None = None
+    audio_duration_ms: int | None = None
+    audio_calls: int | None = None
     input_source: UsageSource
     output_source: UsageSource
     image_source: UsageSource
@@ -95,6 +98,9 @@ class UsageRow(BaseModel):
     output_per_million: str | None
     per_image: str | None
     per_video_second: str | None
+    per_1k_chars: str | None = None
+    per_audio_second: str | None = None
+    per_audio_call: str | None = None
     price_period: PricePeriod | None = None
     pricing_status: PricingStatus
     billing_source: Literal["own", "author", "other", "unknown"]
@@ -113,6 +119,9 @@ class UsageSummary(BaseModel):
     output_tokens: int
     image_count: int
     video_seconds: int
+    audio_chars: int = 0
+    audio_duration_ms: int = 0
+    audio_calls: int = 0
     unknown_usage_calls: int
     unpriced_calls: int
     costs: list[UsageCurrencyTotal]
@@ -145,14 +154,18 @@ class ModelOffPeakPrice(BaseModel):
     output_per_million: MoneyInput | None = None
     per_image: MoneyInput | None = None
     per_video_second: MoneyInput | None = None
+    per_1k_chars: MoneyInput | None = None
+    per_audio_second: MoneyInput | None = None
+    per_audio_call: MoneyInput | None = None
     # 每个空闲区间最短一分钟，第一条单独存于 start、end。
     additional_windows: list[ModelOffPeakWindow] = Field(default_factory=list, max_length=1439)
 
     @model_serializer(mode="wrap")
     def _serialize(self, serialize: SerializerFunctionWrapHandler):
         data = serialize(self)
-        if self.per_video_second is None:
-            data.pop("per_video_second", None)
+        for field in ("per_video_second", "per_1k_chars", "per_audio_second", "per_audio_call"):
+            if getattr(self, field) is None:
+                data.pop(field, None)
         if "additional_windows" not in self.model_fields_set:
             data.pop("additional_windows", None)
         return data
@@ -167,13 +180,17 @@ class ModelPrice(BaseModel):
     output_per_million: MoneyInput | None = None
     per_image: MoneyInput | None = None
     per_video_second: MoneyInput | None = None
+    per_1k_chars: MoneyInput | None = None
+    per_audio_second: MoneyInput | None = None
+    per_audio_call: MoneyInput | None = None
     off_peak: ModelOffPeakPrice | None = None
 
     @model_serializer(mode="wrap")
     def _serialize(self, serialize: SerializerFunctionWrapHandler):
         data = serialize(self)
-        if self.per_video_second is None:
-            data.pop("per_video_second", None)
+        for field in ("per_video_second", "per_1k_chars", "per_audio_second", "per_audio_call"):
+            if getattr(self, field) is None:
+                data.pop(field, None)
         return data
 
 

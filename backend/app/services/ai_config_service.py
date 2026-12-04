@@ -7,7 +7,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.endpoint_guard import ensure_endpoint_allowed
-from app.ai.providers import AIProviderError, LLMProvider, ProviderFactory
+from app.ai.providers import AIProviderError, LLMProvider, ModelListUnsupportedError, ProviderFactory
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.core.security import SecretCipher, mask_secret
 from app.models import AIConfig, User
@@ -153,7 +153,7 @@ async def _resolve_create_api_key(
     """解析新建配置密钥：填写新值优先采用，否则按需复用本人源配置已保存密钥。"""
     provided_key = data.api_key.strip()
     if data.source_config_id is None:
-        if not provided_key and data.provider in {"kling", "sync"}:
+        if not provided_key and data.provider in {"kling", "sync", "elevenlabs"}:
             raise BadRequestError("请输入 API Key")
         return provided_key
     source = await get_config(db, user_id, data.source_config_id)
@@ -374,7 +374,7 @@ async def test_config(
     if cfg.model_type == "embedding":
         return await _test_embedding_config(provider, cfg.model, started)
     if cfg.model_type == "audio":
-        return await _test_audio_config(provider, cfg.model, started)
+        return await _test_audio_config(provider, cfg, started)
     messages = [{"role": "user", "content": "这是一次连通性测试，请只回复：ok"}]
     received = ""
     try:
@@ -435,8 +435,79 @@ async def _test_embedding_config(provider: LLMProvider, model: str, started: flo
     return AIConfigTestResult(ok=True, message=f"连接成功，向量维度 {len(vectors[0])}", latency_ms=_elapsed(started))
 
 
-async def _test_audio_config(provider: LLMProvider, model: str, started: float) -> AIConfigTestResult:
-    """音频模型：合成一句极短测试语，校验鉴权与音频返回。"""
+async def _test_audio_config(provider: LLMProvider, cfg: AIConfig, started: float) -> AIConfigTestResult:
+    """音频模型安全连通性探测：优先零扣费列表/配置校验，绝不自动触发高费音乐/音效生成。"""
+    model = cfg.model
+    if cfg.provider == "minimax":
+        if "music" in model.lower():
+            if not (provider.api_key or "").strip():
+                return AIConfigTestResult(ok=False, message="API Key 不能为空", latency_ms=_elapsed(started))
+            return AIConfigTestResult(
+                ok=True,
+                message=f"音频配置校验通过（minimax / {model}；音乐模型不触发高费试听生成）",
+                latency_ms=_elapsed(started),
+            )
+        return await _test_audio_tts_fallback(provider, model, started)
+
+    if cfg.provider == "elevenlabs":
+        try:
+            async with asyncio.timeout(TEST_TIMEOUT_SECONDS):
+                items = await provider.list_models()
+        except TimeoutError:
+            return AIConfigTestResult(
+                ok=False, message=f"连接超时（{TEST_TIMEOUT_SECONDS} 秒）", latency_ms=_elapsed(started)
+            )
+        except AIProviderError as exc:
+            return AIConfigTestResult(ok=False, message=str(exc), latency_ms=_elapsed(started))
+        if any(m["id"] == model for m in items):
+            message = f"连接成功，接口提供模型 {model}"
+        else:
+            message = f"连接成功，但模型列表中未找到 {model}，请确认模型名"
+        return AIConfigTestResult(ok=True, message=message, latency_ms=_elapsed(started))
+
+    if cfg.provider == "openai_compat":
+        try:
+            async with asyncio.timeout(TEST_TIMEOUT_SECONDS):
+                try:
+                    items = await provider.list_models()
+                except ModelListUnsupportedError:
+                    lowered = model.lower()
+                    if any(token in lowered for token in ("music", "sfx", "sound")):
+                        return AIConfigTestResult(
+                            ok=False,
+                            message=(
+                                "该兼容网关未开放 /models 接口，音乐/音效模型不自动发起计费生成测试，"
+                                "请在画布中直接验证"
+                            ),
+                            latency_ms=_elapsed(started),
+                        )
+                    audio = await provider.synthesize_speech("连通性测试", model)
+                    if not audio.data:
+                        return AIConfigTestResult(
+                            ok=False, message="音频模型未返回有效音频数据", latency_ms=_elapsed(started)
+                        )
+                    size_kb = max(1, round(len(audio.data) / 1024))
+                    return AIConfigTestResult(
+                        ok=True,
+                        message=f"连接成功，已合成测试音频（约 {size_kb} KB）",
+                        latency_ms=_elapsed(started),
+                    )
+        except TimeoutError:
+            return AIConfigTestResult(
+                ok=False, message=f"连接超时（{TEST_TIMEOUT_SECONDS} 秒）", latency_ms=_elapsed(started)
+            )
+        except AIProviderError as exc:
+            return AIConfigTestResult(ok=False, message=str(exc), latency_ms=_elapsed(started))
+        if any(m["id"] == model for m in items):
+            message = f"连接成功，接口提供模型 {model}"
+        else:
+            message = f"连接成功，但模型列表中未找到 {model}，请确认模型名"
+        return AIConfigTestResult(ok=True, message=message, latency_ms=_elapsed(started))
+
+    return await _test_audio_tts_fallback(provider, model, started)
+
+
+async def _test_audio_tts_fallback(provider: LLMProvider, model: str, started: float) -> AIConfigTestResult:
     try:
         async with asyncio.timeout(TEST_TIMEOUT_SECONDS):
             audio = await provider.synthesize_speech("连通性测试", model)

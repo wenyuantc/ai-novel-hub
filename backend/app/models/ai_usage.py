@@ -27,6 +27,9 @@ MAX_BUDGET_NANO = 1_000_000_000 * NANOS_PER_UNIT
 MAX_TOKENS = 1_000_000_000
 MAX_IMAGES = 1_000
 MAX_VIDEO_SECONDS = 1_000
+MAX_AUDIO_CHARS = 1_000_000
+MAX_AUDIO_DURATION_MS = 1_800_000
+MAX_AUDIO_CALLS = 1_000
 MAX_CALL_AMOUNT_NANO = 2 * MAX_BUDGET_NANO
 PENDING_CALL_WHERE = "status = 'pending'"
 
@@ -47,19 +50,33 @@ class AiModelPrice(Base):
     __table_args__ = (
         CheckConstraint("currency IN ('CNY', 'USD')", name="currency"),
         CheckConstraint(
-            "((model_type = 'text' AND image_price_nano IS NULL "
+            "((((model_type = 'text' AND image_price_nano IS NULL "
             "AND (input_price_nano IS NOT NULL OR output_price_nano IS NOT NULL)) OR "
             "(model_type = 'embedding' AND input_price_nano IS NOT NULL "
             "AND output_price_nano IS NULL AND image_price_nano IS NULL) OR "
             "(model_type = 'image' AND image_price_nano IS NOT NULL "
-            "AND input_price_nano IS NULL AND output_price_nano IS NULL)) AND video_price_nano IS NULL OR "
+            "AND input_price_nano IS NULL AND output_price_nano IS NULL)) AND video_price_nano IS NULL) OR "
             "(model_type IN ('video', 'lip_sync') AND video_price_nano IS NOT NULL AND image_price_nano IS NULL "
-            "AND input_price_nano IS NULL AND output_price_nano IS NULL)",
+            "AND input_price_nano IS NULL AND output_price_nano IS NULL)) "
+            "AND audio_char_price_nano IS NULL AND audio_second_price_nano IS NULL AND audio_call_price_nano IS NULL "
+            "OR (model_type = 'audio' AND input_price_nano IS NULL AND output_price_nano IS NULL "
+            "AND image_price_nano IS NULL AND video_price_nano IS NULL "
+            "AND ((CASE WHEN audio_char_price_nano IS NOT NULL THEN 1 ELSE 0 END) "
+            "+ (CASE WHEN audio_second_price_nano IS NOT NULL THEN 1 ELSE 0 END) "
+            "+ (CASE WHEN audio_call_price_nano IS NOT NULL THEN 1 ELSE 0 END) = 1))",
             name="rate_shape",
         ),
         *(
             CheckConstraint(f"{column} BETWEEN 0 AND {MAX_RATE_NANO}", name=column)
-            for column in ("input_price_nano", "output_price_nano", "image_price_nano", "video_price_nano")
+            for column in (
+                "input_price_nano",
+                "output_price_nano",
+                "image_price_nano",
+                "video_price_nano",
+                "audio_char_price_nano",
+                "audio_second_price_nano",
+                "audio_call_price_nano",
+            )
         ),
     )
 
@@ -79,6 +96,9 @@ class AiModelPrice(Base):
     output_price_nano: Mapped[int | None] = mapped_column(BigInteger)
     image_price_nano: Mapped[int | None] = mapped_column(BigInteger)
     video_price_nano: Mapped[int | None] = mapped_column(BigInteger)
+    audio_char_price_nano: Mapped[int | None] = mapped_column(BigInteger)
+    audio_second_price_nano: Mapped[int | None] = mapped_column(BigInteger)
+    audio_call_price_nano: Mapped[int | None] = mapped_column(BigInteger)
     off_peak: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -159,6 +179,26 @@ class AiUsageCall(Base):
             f"(model_type IN ('video', 'lip_sync') AND price_video_nano BETWEEN 0 AND {MAX_RATE_NANO})",
             name="price_video_nano",
         ),
+        CheckConstraint(
+            f"audio_chars IS NULL OR (model_type = 'audio' AND audio_chars BETWEEN 0 AND {MAX_AUDIO_CHARS})",
+            name="audio_chars",
+        ),
+        CheckConstraint(
+            "audio_duration_ms IS NULL OR "
+            f"(model_type = 'audio' AND audio_duration_ms BETWEEN 0 AND {MAX_AUDIO_DURATION_MS})",
+            name="audio_duration_ms",
+        ),
+        CheckConstraint(
+            f"audio_calls IS NULL OR (model_type = 'audio' AND audio_calls BETWEEN 0 AND {MAX_AUDIO_CALLS})",
+            name="audio_calls",
+        ),
+        *(
+            CheckConstraint(
+                f"{column} IS NULL OR (model_type = 'audio' AND {column} BETWEEN 0 AND {MAX_RATE_NANO})",
+                name=column,
+            )
+            for column in ("price_audio_char_nano", "price_audio_second_nano", "price_audio_call_nano")
+        ),
         Index("ix_ai_usage_calls_started_id", "started_at", "id"),
         Index("ix_ai_usage_calls_actor_started_id", "actor_id", "started_at", "id"),
         Index("ix_ai_usage_calls_payer_started_id", "payer_id", "started_at", "id"),
@@ -197,6 +237,9 @@ class AiUsageCall(Base):
     ))
     output_tokens: Mapped[int | None] = mapped_column(BigInteger)
     video_seconds: Mapped[int | None] = mapped_column(BigInteger)
+    audio_chars: Mapped[int | None] = mapped_column(BigInteger)
+    audio_duration_ms: Mapped[int | None] = mapped_column(BigInteger)
+    audio_calls: Mapped[int | None] = mapped_column(BigInteger)
     image_count: Mapped[int | None] = mapped_column(BigInteger)
     input_source: Mapped[str] = mapped_column(String(16), nullable=False, server_default="unknown")
     output_source: Mapped[str] = mapped_column(String(16), nullable=False, server_default="unknown")
@@ -210,6 +253,9 @@ class AiUsageCall(Base):
     ))
     price_output_nano: Mapped[int | None] = mapped_column(BigInteger)
     price_video_nano: Mapped[int | None] = mapped_column(BigInteger)
+    price_audio_char_nano: Mapped[int | None] = mapped_column(BigInteger)
+    price_audio_second_nano: Mapped[int | None] = mapped_column(BigInteger)
+    price_audio_call_nano: Mapped[int | None] = mapped_column(BigInteger)
     price_image_nano: Mapped[int | None] = mapped_column(BigInteger)
     price_period: Mapped[str | None] = mapped_column(
         String(16), CheckConstraint("price_period IN ('fixed', 'peak', 'off_peak')", name="price_period"),

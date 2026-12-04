@@ -1,13 +1,26 @@
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from httpx import AsyncClient
-from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+from openai import APIStatusError, AsyncOpenAI, DefaultAsyncHttpxClient
 
 from app.ai import references
 from app.ai.endpoint_guard import ensure_endpoint_allowed
 from app.ai.images import MAX_COVER_BYTES, TOO_LARGE, decode_image, validate_image
+from app.ai.providers.audio import (
+    MAX_AUDIO_BYTES,
+    MAX_B64_JSON_BYTES,
+    MAX_HEX_JSON_BYTES,
+    build_audio_payload_text,
+    decode_base64_audio,
+    decode_hex_audio,
+    normalize_duration_ms,
+    probe_audio_bytes_duration_ms,
+    read_stream_limited,
+    validate_audio_bytes,
+)
 from app.ai.providers.base import (
     AIProviderError,
     AudioOptions,
@@ -18,6 +31,9 @@ from app.ai.providers.base import (
     ImageOptions,
     LLMProvider,
     ModelInfo,
+    ModelListUnsupportedError,
+    MusicOptions,
+    SfxOptions,
     ThinkingLevel,
     describe_error,
     describe_tools_error,
@@ -163,6 +179,10 @@ class OpenAICompatProvider(LLMProvider):
         client = self._client()
         try:
             return [ModelInfo(id=m.id, name=None) async for m in client.models.list() if m.id]
+        except APIStatusError as exc:
+            if exc.status_code in (404, 405, 501):
+                raise ModelListUnsupportedError(describe_error(exc)) from exc
+            raise AIProviderError(describe_error(exc)) from exc
         except Exception as exc:  # noqa: BLE001
             raise AIProviderError(describe_error(exc)) from exc
         finally:
@@ -345,37 +365,190 @@ class OpenAICompatProvider(LLMProvider):
             await client.close()
         return vectors
 
+    def _audio_url(self, suffix: str) -> str:
+        base = (self.base_url or "https://api.openai.com/v1").rstrip("/")
+        return base if base.endswith(suffix) else f"{base}{suffix}"
+
+    async def _post_audio_endpoint(
+        self,
+        *,
+        suffix: str,
+        payload: dict,
+        billing_chars: int,
+        expected_format: str,
+        error_prefix: str,
+        allow_json_audio: bool,
+    ) -> GeneratedAudio:
+        url = self._audio_url(suffix)
+        headers = {
+            "Authorization": f"Bearer {self.api_key or 'EMPTY'}",
+            "Content-Type": "application/json",
+        }
+        try:
+            async with AsyncExitStack() as stack:
+                client = await stack.enter_async_context(
+                    AsyncClient(
+                        timeout=self.timeout,
+                        follow_redirects=self.follow_redirects,
+                        event_hooks=model_client_event_hooks(),
+                    )
+                )
+                async with model_attempt() as attempt:
+                    attempt.set_usage(audio_chars=billing_chars)
+                    async with AsyncExitStack() as stream_stack:
+                        resp = await attempt.invoke(
+                            stream_stack.enter_async_context(
+                                client.stream("POST", url, json=payload, headers=headers)
+                            )
+                        )
+                        attempt.mark_response()
+                        if resp.is_redirect:
+                            raise AIProviderError(f"{error_prefix}接口发生重定向，请检查接口地址后重试")
+                        if resp.status_code >= 400:
+                            raise AIProviderError(f"{error_prefix}失败（HTTP {resp.status_code}）")
+                        content_type = (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                        is_json = allow_json_audio and (
+                            content_type == "application/json" or content_type.endswith("+json")
+                        )
+                        limit = MAX_HEX_JSON_BYTES if is_json else MAX_AUDIO_BYTES
+                        raw_body = await read_stream_limited(resp, max_bytes=limit, label=f"{error_prefix}响应")
+                    reported_ms: int | None = None
+                    if is_json:
+                        try:
+                            body = json.loads(raw_body)
+                        except ValueError as exc:
+                            raise AIProviderError(f"{error_prefix}返回非 JSON 响应") from exc
+                        if not isinstance(body, dict):
+                            raise AIProviderError(f"{error_prefix}响应格式无效")
+                        data_node = body.get("data")
+                        if isinstance(data_node, list) and data_node and isinstance(data_node[0], dict):
+                            data_node = data_node[0]
+                        hex_audio = data_node.get("audio") if isinstance(data_node, dict) else None
+                        b64_audio = (
+                            body.get("audio_base64")
+                            or body.get("b64_json")
+                            or (data_node.get("audio_base64") if isinstance(data_node, dict) else None)
+                            or (data_node.get("b64_json") if isinstance(data_node, dict) else None)
+                        )
+                        if isinstance(hex_audio, str) and hex_audio.strip():
+                            raw = decode_hex_audio(hex_audio)
+                        elif isinstance(b64_audio, str) and b64_audio.strip():
+                            if len(raw_body) > MAX_B64_JSON_BYTES:
+                                raise AIProviderError(f"{error_prefix}响应超出大小上限")
+                            raw = decode_base64_audio(b64_audio)
+                        else:
+                            raise AIProviderError(f"{error_prefix}未返回音频数据")
+                        extra_info = body.get("extra_info")
+                        raw_duration = (
+                            body.get("duration_ms")
+                            or (data_node.get("duration_ms") if isinstance(data_node, dict) else None)
+                            or (extra_info.get("music_duration") if isinstance(extra_info, dict) else None)
+                            or (extra_info.get("audio_length") if isinstance(extra_info, dict) else None)
+                        )
+                        reported_ms = normalize_duration_ms(raw_duration)
+                    else:
+                        if not raw_body:
+                            raise AIProviderError(f"{error_prefix}未返回音频数据")
+                        raw = raw_body
+                    fmt = "wav" if expected_format == "wav" else "mp3"
+                    mime = validate_audio_bytes(raw, expected_format=fmt, content_type=content_type)
+                    duration_ms = reported_ms or await probe_audio_bytes_duration_ms(raw, mime)
+                    attempt.set_usage(audio_duration_ms=duration_ms, audio_calls=1)
+                    return GeneratedAudio(data=raw, mime_type=mime, duration_ms=duration_ms)
+        except AIProviderError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise AIProviderError(describe_error(exc)) from exc
+
     async def synthesize_speech(
         self, text: str, model: str, *, options: AudioOptions | None = None
     ) -> GeneratedAudio:
         """POST {base}/audio/speech 生成配音音频。"""
-        cleaned = text.strip()
-        if not cleaned:
-            raise AIProviderError("配音文本不能为空")
+        cleaned, _, chars = build_audio_payload_text("tts", text)
         opts = options or AudioOptions()
         fmt = "wav" if opts.response_format == "wav" else "mp3"
-        mime = "audio/wav" if fmt == "wav" else "audio/mpeg"
         voice = (opts.voice or "").strip() or "alloy"
-        kwargs: dict = {
+        payload: dict = {
             "model": model,
             "voice": voice,
             "input": cleaned,
             "response_format": fmt,
         }
         if opts.speed is not None:
-            kwargs["speed"] = max(0.25, min(4.0, float(opts.speed)))
-        client = self._client()
-        try:
-            async with model_attempt() as attempt:
-                resp = await attempt.invoke(client.audio.speech.create(**kwargs))
-                attempt.mark_response()
-                raw = await resp.aread() if hasattr(resp, "aread") else resp.read()
-                if not raw:
-                    raise AIProviderError("语音合成接口未返回音频数据")
-                return GeneratedAudio(data=raw, mime_type=mime)
-        except AIProviderError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise AIProviderError(describe_error(exc)) from exc
-        finally:
-            await client.close()
+            payload["speed"] = max(0.25, min(4.0, float(opts.speed)))
+        return await self._post_audio_endpoint(
+            suffix="/audio/speech",
+            payload=payload,
+            billing_chars=chars,
+            expected_format=fmt,
+            error_prefix="语音合成",
+            allow_json_audio=False,
+        )
+
+    async def generate_music(
+        self, prompt: str, model: str, *, options: MusicOptions | None = None
+    ) -> GeneratedAudio:
+        """POST {base}/audio/music 生成背景配乐。"""
+        opts = options or MusicOptions()
+        effective_prompt, effective_lyrics, chars = build_audio_payload_text(
+            "bgm",
+            prompt,
+            style_tags=opts.style_tags,
+            lyrics=opts.lyrics,
+            duration_seconds=opts.duration_seconds,
+            instrumental=opts.instrumental,
+        )
+        fmt = "wav" if opts.response_format == "wav" else "mp3"
+        payload: dict = {
+            "model": model,
+            "prompt": effective_prompt,
+            "instrumental": bool(opts.instrumental),
+            "response_format": fmt,
+        }
+        if opts.duration_seconds is not None:
+            payload["duration_seconds"] = float(opts.duration_seconds)
+        if opts.style_tags:
+            payload["style_tags"] = list(opts.style_tags)
+        if effective_lyrics:
+            payload["lyrics"] = effective_lyrics
+        return await self._post_audio_endpoint(
+            suffix="/audio/music",
+            payload=payload,
+            billing_chars=chars,
+            expected_format=fmt,
+            error_prefix="背景配乐生成",
+            allow_json_audio=True,
+        )
+
+    async def generate_sfx(
+        self, prompt: str, model: str, *, options: SfxOptions | None = None
+    ) -> GeneratedAudio:
+        """POST {base}/audio/sound-effects 生成环境音效。"""
+        opts = options or SfxOptions()
+        effective_prompt, _, chars = build_audio_payload_text(
+            "sfx",
+            prompt,
+            style_tags=opts.style_tags,
+            duration_seconds=opts.duration_seconds,
+        )
+        fmt = "wav" if opts.response_format == "wav" else "mp3"
+        payload: dict = {
+            "model": model,
+            "text": effective_prompt,
+            "prompt": effective_prompt,
+            "response_format": fmt,
+        }
+        if opts.duration_seconds is not None:
+            payload["duration_seconds"] = float(opts.duration_seconds)
+        if opts.prompt_influence is not None:
+            payload["prompt_influence"] = max(0.0, min(1.0, float(opts.prompt_influence)))
+        if opts.loop:
+            payload["loop"] = True
+        return await self._post_audio_endpoint(
+            suffix="/audio/sound-effects",
+            payload=payload,
+            billing_chars=chars,
+            expected_format=fmt,
+            error_prefix="环境音效生成",
+            allow_json_audio=True,
+        )

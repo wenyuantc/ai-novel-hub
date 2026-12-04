@@ -1,7 +1,7 @@
 from collections.abc import Callable
 
 from app.ai.providers.anthropic import AnthropicProvider
-from app.ai.providers.audio_tts import MiniMaxAudioProvider
+from app.ai.providers.audio import ElevenLabsAudioProvider, MiniMaxAudioProvider
 from app.ai.providers.base import (
     AIProviderError,
     AudioOptions,
@@ -9,6 +9,9 @@ from app.ai.providers.base import (
     GeneratedAudio,
     LLMProvider,
     ModelInfo,
+    ModelListUnsupportedError,
+    MusicOptions,
+    SfxOptions,
     ThinkingLevel,
 )
 from app.ai.providers.gemini import GeminiProvider
@@ -19,6 +22,7 @@ _PROVIDERS: dict[str, type[LLMProvider]] = {
     "anthropic": AnthropicProvider,
     "gemini": GeminiProvider,
     "minimax": MiniMaxAudioProvider,
+    "elevenlabs": ElevenLabsAudioProvider,
 }
 
 # 工厂签名：(provider, api_key, base_url, timeout) -> LLMProvider；测试中可替换为 mock 工厂
@@ -37,13 +41,17 @@ __all__ = [
     "AnthropicProvider",
     "AudioOptions",
     "ChatMessage",
+    "ElevenLabsAudioProvider",
     "GeminiProvider",
     "GeneratedAudio",
     "LLMProvider",
     "MiniMaxAudioProvider",
     "ModelInfo",
+    "ModelListUnsupportedError",
+    "MusicOptions",
     "OpenAICompatProvider",
     "ProviderFactory",
+    "SfxOptions",
     "ThinkingLevel",
     "create_provider",
 ]

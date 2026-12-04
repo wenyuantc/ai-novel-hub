@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.providers import (
     AnthropicProvider,
+    ElevenLabsAudioProvider,
     GeminiProvider,
     MiniMaxAudioProvider,
     OpenAICompatProvider,
@@ -32,6 +33,8 @@ from app.ai.providers.base import (
     GeneratedImage,
     ImageOptions,
     LLMProvider,
+    MusicOptions,
+    SfxOptions,
     ThinkingLevel,
 )
 from app.ai.tools import AgentEvent, AgentMessage, ToolChoice, ToolSpec
@@ -68,6 +71,7 @@ _PROVIDER_TYPES = {
     "anthropic": AnthropicProvider,
     "gemini": GeminiProvider,
     "minimax": MiniMaxAudioProvider,
+    "elevenlabs": ElevenLabsAudioProvider,
 }
 
 
@@ -233,6 +237,32 @@ class _BoundModelProvider(LLMProvider):
         self._check(model, "audio")
         try:
             return await self._provider.synthesize_speech(text, model, **kwargs)
+        except Exception as exc:
+            failure = _database_failure_type(exc)
+            if failure is None:
+                raise
+        raise failure()
+
+    async def generate_music(
+        self, prompt: str, model: str, *, options: MusicOptions | None = None
+    ) -> GeneratedAudio:
+        kwargs = {"options": options} if options is not None else {}
+        self._check(model, "audio")
+        try:
+            return await self._provider.generate_music(prompt, model, **kwargs)
+        except Exception as exc:
+            failure = _database_failure_type(exc)
+            if failure is None:
+                raise
+        raise failure()
+
+    async def generate_sfx(
+        self, prompt: str, model: str, *, options: SfxOptions | None = None
+    ) -> GeneratedAudio:
+        kwargs = {"options": options} if options is not None else {}
+        self._check(model, "audio")
+        try:
+            return await self._provider.generate_sfx(prompt, model, **kwargs)
         except Exception as exc:
             failure = _database_failure_type(exc)
             if failure is None:

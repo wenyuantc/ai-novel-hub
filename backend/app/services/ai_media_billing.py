@@ -1,4 +1,4 @@
-"""图片、视频发起前的预算预检，以及外部视频成功时的单事务计量。"""
+"""图片、视频、音频发起前的预算预检，以及外部视频成功时的单事务计量。"""
 
 from dataclasses import asdict
 from datetime import datetime
@@ -7,7 +7,13 @@ from decimal import Decimal
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError
-from app.models.ai_usage import MAX_IMAGES, MAX_VIDEO_SECONDS, NANOS_PER_UNIT
+from app.models.ai_usage import (
+    MAX_AUDIO_CHARS,
+    MAX_AUDIO_DURATION_MS,
+    MAX_IMAGES,
+    MAX_VIDEO_SECONDS,
+    NANOS_PER_UNIT,
+)
 from app.services import ai_budget_notifications
 from app.services import ai_usage_storage as storage
 from app.services.ai_usage_query import budget_progress
@@ -27,8 +33,13 @@ async def _check_budget(
     if price is None or identity.payer_id is None:
         return
     estimated = storage.estimate_amount_nano(
-        identity.model_type, measurement, image_price_nano=price.image_price_nano,
+        identity.model_type,
+        measurement,
+        image_price_nano=price.image_price_nano,
         video_price_nano=price.video_price_nano,
+        audio_char_price_nano=price.audio_char_price_nano,
+        audio_second_price_nano=price.audio_second_price_nano,
+        audio_call_price_nano=price.audio_call_price_nano,
     )
     if estimated is None:
         return
@@ -39,6 +50,43 @@ async def _check_budget(
     for budget in budgets:
         if budget.currency == price.currency and Decimal(budget.spent) + estimate > Decimal(budget.limit):
             raise BadRequestError("预计生成费用超过可用预算")
+
+
+async def check_audio_budget(
+    db: AsyncSession,
+    identity: storage.UsageCallIdentity,
+    *,
+    chars: int,
+    duration_seconds: float | None,
+    now: datetime,
+) -> None:
+    """音频发起前预算预检：字符/次/显式秒数精确预估；按秒价且未指定时长时仅拦截已达或超额预算。"""
+    if type(chars) is not int or not 0 <= chars <= MAX_AUDIO_CHARS:
+        raise BadRequestError("音频输入字符数无效")
+    price = await _current_price(db, identity, now)
+    if price is None or identity.payer_id is None:
+        return
+    if price.audio_char_price_nano is not None:
+        await _check_budget(db, identity, storage.UsageMeasurement(audio_chars=chars), now, price)
+        return
+    if price.audio_call_price_nano is not None:
+        await _check_budget(db, identity, storage.UsageMeasurement(audio_calls=1), now, price)
+        return
+    if price.audio_second_price_nano is not None:
+        if duration_seconds is not None:
+            duration_ms = round(float(duration_seconds) * 1000)
+            if not 1 <= duration_ms <= MAX_AUDIO_DURATION_MS:
+                raise BadRequestError("音频目标时长超出允许范围")
+            await _check_budget(
+                db, identity, storage.UsageMeasurement(audio_duration_ms=duration_ms), now, price
+            )
+            return
+        budgets = await budget_progress(db, identity.payer_id, now=now)
+        if identity.author_paid and identity.project_id is not None:
+            budgets += await budget_progress(db, identity.payer_id, project_id=identity.project_id, now=now)
+        for budget in budgets:
+            if budget.currency == price.currency and Decimal(budget.spent) >= Decimal(budget.limit):
+                raise BadRequestError("当前可用预算已用尽，无法发起音频生成")
 
 
 async def check_image_budget(

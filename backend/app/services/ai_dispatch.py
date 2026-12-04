@@ -13,6 +13,7 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, async_sessionmaker
 
+from app.ai.providers.audio import AudioCallContext, build_audio_call_context
 from app.ai.providers.base import (
     AudioOptions,
     ChatMessage,
@@ -21,7 +22,9 @@ from app.ai.providers.base import (
     ImageOptions,
     LLMProvider,
     ModelInfo,
+    MusicOptions,
     RequestPolicyError,
+    SfxOptions,
     ThinkingLevel,
 )
 from app.ai.providers.dispatch_hooks import DispatchHooks, use_dispatch_hooks
@@ -117,6 +120,7 @@ def _chapter_factory_allowed(factory) -> bool:
 def _chapter_provider_allowed(factory, provider_name: str, provider: LLMProvider) -> bool:
     from app.ai.providers import (
         AnthropicProvider,
+        ElevenLabsAudioProvider,
         GeminiProvider,
         MiniMaxAudioProvider,
         OpenAICompatProvider,
@@ -128,6 +132,7 @@ def _chapter_provider_allowed(factory, provider_name: str, provider: LLMProvider
         "anthropic": AnthropicProvider,
         "gemini": GeminiProvider,
         "minimax": MiniMaxAudioProvider,
+        "elevenlabs": ElevenLabsAudioProvider,
     }
     return (factory is create_provider and type(provider) is classes.get(provider_name)
             and provider.uses_dispatch_hooks is True)
@@ -682,11 +687,22 @@ class _GuardedProvider(LLMProvider):
                             return
                     yield item
 
-    async def _call[T](self, operation: Callable[[LLMProvider], Awaitable[T]], *, model: str | None = None) -> T:
-        async with record_operation(self._usage_binding, model) as usage, self._hooks() as hooks:
+    async def _call[T](
+        self,
+        operation: Callable[[LLMProvider], Awaitable[T]],
+        *,
+        model: str | None = None,
+        audio_context: AudioCallContext | None = None,
+    ) -> T:
+        async with (
+            record_operation(self._usage_binding, model, audio_context=audio_context) as usage,
+            self._hooks() as hooks,
+        ):
             provider = self._operation_provider()
             with use_dispatch_hooks(hooks):
-                return await observed_call(provider, lambda: operation(provider), usage)
+                return await observed_call(
+                    provider, lambda: operation(provider), usage, audio_context=audio_context
+                )
 
     def generate_stream(
         self,
@@ -733,8 +749,35 @@ class _GuardedProvider(LLMProvider):
     async def synthesize_speech(
         self, text: str, model: str, *, options: AudioOptions | None = None
     ) -> GeneratedAudio:
+        audio_context = build_audio_call_context("tts", text, options=options)
         kwargs = {"options": options} if options is not None else {}
-        return await self._call(lambda provider: provider.synthesize_speech(text, model, **kwargs), model=model)
+        return await self._call(
+            lambda provider: provider.synthesize_speech(text, model, **kwargs),
+            model=model,
+            audio_context=audio_context,
+        )
+
+    async def generate_music(
+        self, prompt: str, model: str, *, options: MusicOptions | None = None
+    ) -> GeneratedAudio:
+        audio_context = build_audio_call_context("bgm", prompt, options=options)
+        kwargs = {"options": options} if options is not None else {}
+        return await self._call(
+            lambda provider: provider.generate_music(prompt, model, **kwargs),
+            model=model,
+            audio_context=audio_context,
+        )
+
+    async def generate_sfx(
+        self, prompt: str, model: str, *, options: SfxOptions | None = None
+    ) -> GeneratedAudio:
+        audio_context = build_audio_call_context("sfx", prompt, options=options)
+        kwargs = {"options": options} if options is not None else {}
+        return await self._call(
+            lambda provider: provider.generate_sfx(prompt, model, **kwargs),
+            model=model,
+            audio_context=audio_context,
+        )
 
     async def list_models(self) -> list[ModelInfo]:
         return await self._call(lambda provider: provider.list_models())

@@ -21,9 +21,17 @@ CACHED_COLUMNS = {
 
 def _schema_before_budget_notifications(reference, table):
     schema = _schema_contract(inspect(reference), table)
-    # 0082 才允许视频秒数、单价与价格快照；冻结 0061–0063 的类型与费率约束。
+    # 0082 才允许视频秒数、单价与价格快照；0096 才允许音频单价与计量；冻结 0061–0063 的类型与费率约束。
     if table in {"ai_model_prices", "ai_usage_calls"}:
-        added = ("video_price_nano",) if table == "ai_model_prices" else ("video_seconds", "price_video_nano")
+        added = (
+            ("video_price_nano", "audio_char_price_nano", "audio_second_price_nano", "audio_call_price_nano")
+            if table == "ai_model_prices"
+            else (
+                "video_seconds", "price_video_nano",
+                "audio_chars", "audio_duration_ms", "audio_calls",
+                "price_audio_char_nano", "price_audio_second_nano", "price_audio_call_nano",
+            )
+        )
         for column in added:
             del schema["columns"][column]
             del schema["check_constraints"][f"ck_{table}_{column}"]

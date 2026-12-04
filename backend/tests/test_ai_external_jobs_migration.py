@@ -19,17 +19,38 @@ from tests.test_annotation_native_backup import _postgres_pair, _restore
 from tests.test_setting_fields_migration import _config
 from tests.test_task_worker_migration import migration_db as migration_db
 
+# 0096 新增的音频单价与计量列/约束不在 0082 冻结结构中。
+_AUDIO_0096_COLUMNS = {
+    "ai_model_prices": frozenset({"audio_char_price_nano", "audio_second_price_nano", "audio_call_price_nano"}),
+    "ai_usage_calls": frozenset({
+        "audio_chars", "audio_duration_ms", "audio_calls",
+        "price_audio_char_nano", "price_audio_second_nano", "price_audio_call_nano",
+    }),
+}
+
 
 def _schema(connection):
     inspector = inspect(connection)
     for name in ("ai_external_jobs", "ai_model_prices", "ai_usage_calls"):
         table = Base.metadata.tables[name]
+        excluded = _AUDIO_0096_COLUMNS.get(name, frozenset())
+        excluded_checks = {f"ck_{name}_{col}" for col in excluded}
         assert {
             c["name"]: (c["type"].compile(connection.dialect), c["nullable"]) for c in inspector.get_columns(name)
-        } == {c.name: (c.type.compile(connection.dialect), c.nullable) for c in table.columns}
-        expected_checks = {c.name for c in table.constraints if isinstance(c, CheckConstraint)}
+        } == {
+            c.name: (c.type.compile(connection.dialect), c.nullable)
+            for c in table.columns
+            if c.name not in excluded
+        }
+        expected_checks = {
+            c.name for c in table.constraints if isinstance(c, CheckConstraint) and c.name not in excluded_checks
+        }
         expected_checks.update(
-            c.name for col in table.columns for c in col.constraints if isinstance(c, CheckConstraint)
+            c.name
+            for col in table.columns
+            if col.name not in excluded
+            for c in col.constraints
+            if isinstance(c, CheckConstraint)
         )
         assert {c["name"] for c in inspector.get_check_constraints(name)} == expected_checks
         assert {c["name"] for c in inspector.get_unique_constraints(name)} == {

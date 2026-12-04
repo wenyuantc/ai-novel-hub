@@ -105,6 +105,9 @@ def _visible_calls(actor_id: int | None):
         call.output_tokens,
         call.image_count,
         call.video_seconds,
+        call.audio_chars,
+        call.audio_duration_ms,
+        call.audio_calls,
         call.input_source,
         call.output_source,
         call.image_source,
@@ -115,6 +118,9 @@ def _visible_calls(actor_id: int | None):
         allowed(can_price, call.price_output_nano, "price_output_nano"),
         allowed(can_price, call.price_image_nano, "price_image_nano"),
         allowed(can_price, call.price_video_nano, "price_video_nano"),
+        allowed(can_price, call.price_audio_char_nano, "price_audio_char_nano"),
+        allowed(can_price, call.price_audio_second_nano, "price_audio_second_nano"),
+        allowed(can_price, call.price_audio_call_nano, "price_audio_call_nano"),
         allowed(can_price, call.price_period, "price_period"),
         case((can_price, call.pricing_status), else_="private").label("pricing_status"),
         case(
@@ -147,6 +153,12 @@ def _usage_summary(visible):
         and_(c.model_type == "embedding", c.input_tokens.is_(None)),
         and_(c.model_type == "image", c.image_count.is_(None)),
         and_(c.model_type.in_(("video", "lip_sync")), c.video_seconds.is_(None)),
+        and_(
+            c.model_type == "audio",
+            c.audio_chars.is_(None),
+            c.audio_duration_ms.is_(None),
+            c.audio_calls.is_(None),
+        ),
     )
     currency_columns = []
     for currency in CURRENCIES:
@@ -160,6 +172,9 @@ def _usage_summary(visible):
         func.coalesce(func.sum(c.output_tokens), 0).label("total_output_tokens"),
         func.coalesce(func.sum(c.image_count), 0).label("total_image_count"),
         func.coalesce(func.sum(c.video_seconds), 0).label("total_video_seconds"),
+        func.coalesce(func.sum(c.audio_chars), 0).label("total_audio_chars"),
+        func.coalesce(func.sum(c.audio_duration_ms), 0).label("total_audio_duration_ms"),
+        func.coalesce(func.sum(c.audio_calls), 0).label("total_audio_calls"),
         func.count(case((missing_usage, 1))).label("unknown_usage_calls"),
         func.count(case((and_(c.pricing_status != "private", c.amount_nano.is_(None)), 1))).label("unpriced_calls"),
         *currency_columns,
@@ -227,6 +242,9 @@ async def list_usage(
             "output_per_million": ai_usage_storage.nano_to_amount(row["price_output_nano"]),
             "per_image": ai_usage_storage.nano_to_amount(row["price_image_nano"]),
             "per_video_second": ai_usage_storage.nano_to_amount(row["price_video_nano"]),
+            "per_1k_chars": ai_usage_storage.nano_to_amount(row["price_audio_char_nano"]),
+            "per_audio_second": ai_usage_storage.nano_to_amount(row["price_audio_second_nano"]),
+            "per_audio_call": ai_usage_storage.nano_to_amount(row["price_audio_call_nano"]),
         }))
     since = first["tracking_since"]
     return UsagePage(
@@ -241,6 +259,9 @@ async def list_usage(
             output_tokens=first["total_output_tokens"],
             image_count=first["total_image_count"],
             video_seconds=first["total_video_seconds"],
+            audio_chars=first["total_audio_chars"],
+            audio_duration_ms=first["total_audio_duration_ms"],
+            audio_calls=first["total_audio_calls"],
             unknown_usage_calls=first["unknown_usage_calls"],
             unpriced_calls=first["unpriced_calls"],
             costs=[UsageCurrencyTotal(
@@ -268,6 +289,9 @@ def _price_view(config: AIConfig, row: AiModelPrice | None) -> ModelPriceOut:
             output_per_million=ai_usage_storage.nano_to_amount(row.output_price_nano),
             per_image=ai_usage_storage.nano_to_amount(row.image_price_nano),
             per_video_second=ai_usage_storage.nano_to_amount(row.video_price_nano),
+            per_1k_chars=ai_usage_storage.nano_to_amount(row.audio_char_price_nano),
+            per_audio_second=ai_usage_storage.nano_to_amount(row.audio_second_price_nano),
+            per_audio_call=ai_usage_storage.nano_to_amount(row.audio_call_price_nano),
             off_peak=None if off_peak is None else ModelOffPeakPrice(
                 timezone=off_peak.timezone,
                 start=off_peak.start,
@@ -277,17 +301,27 @@ def _price_view(config: AIConfig, row: AiModelPrice | None) -> ModelPriceOut:
                 output_per_million=ai_usage_storage.nano_to_amount(off_peak.output_price_nano),
                 per_image=ai_usage_storage.nano_to_amount(off_peak.image_price_nano),
                 per_video_second=ai_usage_storage.nano_to_amount(off_peak.video_price_nano),
+                per_1k_chars=ai_usage_storage.nano_to_amount(off_peak.audio_char_price_nano),
+                per_audio_second=ai_usage_storage.nano_to_amount(off_peak.audio_second_price_nano),
+                per_audio_call=ai_usage_storage.nano_to_amount(off_peak.audio_call_price_nano),
                 **({"additional_windows": windows} if windows else {}),
             ),
         )
         # 仅省略后来新增的未配置字段，保持旧固定价和分时价的版本指纹。
         version_price = price.model_dump()
+        for field in ("per_1k_chars", "per_audio_second", "per_audio_call"):
+            if version_price.get(field) is None:
+                version_price.pop(field, None)
         if snapshot.cached_input_price_nano is None:
             del version_price["cached_input_per_million"]
         if off_peak is None:
             del version_price["off_peak"]
-        elif off_peak.cached_input_price_nano is None:
-            del version_price["off_peak"]["cached_input_per_million"]
+        else:
+            for field in ("per_1k_chars", "per_audio_second", "per_audio_call"):
+                if version_price["off_peak"].get(field) is None:
+                    version_price["off_peak"].pop(field, None)
+            if off_peak.cached_input_price_nano is None:
+                del version_price["off_peak"]["cached_input_per_million"]
     identity = json.dumps([
         config.instance_key, config.provider, config.model, config.model_type, version_price,
     ], ensure_ascii=False)
@@ -316,6 +350,9 @@ def _rates_in_nanos(
             ("output_price_nano", price.output_per_million),
             ("image_price_nano", price.per_image),
             ("video_price_nano", price.per_video_second),
+            ("audio_char_price_nano", price.per_1k_chars),
+            ("audio_second_price_nano", price.per_audio_second),
+            ("audio_call_price_nano", price.per_audio_call),
         )
     }
     if existing_cached_rate is not None and "cached_input_per_million" not in price.model_fields_set:

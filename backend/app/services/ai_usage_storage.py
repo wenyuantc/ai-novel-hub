@@ -17,6 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import AIConfig, AiModelPrice, AiUsageBudget, AiUsageCall, Chapter, Project, Task, User
 from app.models.ai_usage import (
+    MAX_AUDIO_CALLS,
+    MAX_AUDIO_CHARS,
+    MAX_AUDIO_DURATION_MS,
     MAX_BUDGET_NANO,
     MAX_IMAGES,
     MAX_RATE_NANO,
@@ -31,6 +34,8 @@ from app.services.project_lifecycle import as_utc
 
 CURRENCIES = ("CNY", "USD")
 TOKENS_PER_PRICE_UNIT = 1_000_000
+AUDIO_CHARS_PER_PRICE_UNIT = 1_000
+AUDIO_MS_PER_SECOND = 1_000
 _AMOUNT = re.compile(r"[0-9]{1,10}(?:\.[0-9]{1,9})?\Z")
 _LOCAL_MINUTE = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
 UsageSource = Literal["provider", "estimated", "unknown"]
@@ -77,6 +82,9 @@ class UsageMeasurement:
     output_tokens: int | None = None
     image_count: int | None = None
     video_seconds: int | None = None
+    audio_chars: int | None = None
+    audio_duration_ms: int | None = None
+    audio_calls: int | None = None
     input_source: UsageSource = "unknown"
     output_source: UsageSource = "unknown"
     image_source: UsageSource = "unknown"
@@ -112,6 +120,9 @@ class OffPeakPrice:
     output_price_nano: int | None = None
     image_price_nano: int | None = None
     video_price_nano: int | None = None
+    audio_char_price_nano: int | None = None
+    audio_second_price_nano: int | None = None
+    audio_call_price_nano: int | None = None
     cached_input_price_nano: int | None = None
     additional_windows: tuple[OffPeakWindow, ...] = ()
 
@@ -147,6 +158,9 @@ class UsagePriceSnapshot:
     output_price_nano: int | None = None
     image_price_nano: int | None = None
     video_price_nano: int | None = None
+    audio_char_price_nano: int | None = None
+    audio_second_price_nano: int | None = None
+    audio_call_price_nano: int | None = None
     off_peak: OffPeakPrice | None = None
     cached_input_price_nano: int | None = None
 
@@ -160,6 +174,9 @@ class EffectiveUsagePrice:
     output_price_nano: int | None
     image_price_nano: int | None
     video_price_nano: int | None = None
+    audio_char_price_nano: int | None = None
+    audio_second_price_nano: int | None = None
+    audio_call_price_nano: int | None = None
     cached_input_price_nano: int | None = None
 
 
@@ -168,6 +185,9 @@ def model_price_snapshot(price: AiModelPrice) -> UsagePriceSnapshot:
         currency=price.currency, input_price_nano=price.input_price_nano,
         output_price_nano=price.output_price_nano, image_price_nano=price.image_price_nano,
         video_price_nano=price.video_price_nano,
+        audio_char_price_nano=price.audio_char_price_nano,
+        audio_second_price_nano=price.audio_second_price_nano,
+        audio_call_price_nano=price.audio_call_price_nano,
         off_peak=OffPeakPrice.from_payload(price.off_peak) if price.off_peak is not None else None,
         cached_input_price_nano=price.cached_input_price_nano,
     )
@@ -175,9 +195,16 @@ def model_price_snapshot(price: AiModelPrice) -> UsagePriceSnapshot:
 
 def _price_payload(price: OffPeakPrice | UsagePriceSnapshot) -> dict:
     # 省略尚未使用的新字段，旧单时段价表和待发送快照沿用原结构。
+    omittable = (
+        "cached_input_price_nano",
+        "video_price_nano",
+        "audio_char_price_nano",
+        "audio_second_price_nano",
+        "audio_call_price_nano",
+    )
     return asdict(price, dict_factory=lambda fields: {
         key: value for key, value in fields
-        if (key not in ("cached_input_price_nano", "video_price_nano") or value is not None)
+        if (key not in omittable or value is not None)
         and (key != "additional_windows" or value)
     })
 
@@ -197,6 +224,9 @@ def price_at(snapshot: UsagePriceSnapshot, timestamp: datetime) -> EffectiveUsag
         currency=snapshot.currency, period=period, timezone=rule.timezone if rule is not None else None,
         input_price_nano=rates.input_price_nano, output_price_nano=rates.output_price_nano,
         video_price_nano=rates.video_price_nano,
+        audio_char_price_nano=rates.audio_char_price_nano,
+        audio_second_price_nano=rates.audio_second_price_nano,
+        audio_call_price_nano=rates.audio_call_price_nano,
         image_price_nano=rates.image_price_nano, cached_input_price_nano=rates.cached_input_price_nano,
     )
 
@@ -230,6 +260,10 @@ def _reported_cached_input(cached: int | None, total: int | None) -> int | None:
     return None
 
 
+def _bounded_int(value: int | None, maximum: int) -> int | None:
+    return value if type(value) is int and 0 <= value <= maximum else None
+
+
 def _normalized(model_type: str, measurement: UsageMeasurement) -> UsageMeasurement:
     input_tokens, input_source = _reported(measurement.input_tokens, measurement.input_source, MAX_TOKENS)
     output_tokens, output_source = _reported(measurement.output_tokens, measurement.output_source, MAX_TOKENS)
@@ -237,11 +271,19 @@ def _normalized(model_type: str, measurement: UsageMeasurement) -> UsageMeasurem
     seconds = measurement.video_seconds
     if model_type not in ("video", "lip_sync") or type(seconds) is not int or not 0 <= seconds <= MAX_VIDEO_SECONDS:
         seconds = None
+    audio_chars = _bounded_int(measurement.audio_chars, MAX_AUDIO_CHARS) if model_type == "audio" else None
+    audio_duration_ms = (
+        _bounded_int(measurement.audio_duration_ms, MAX_AUDIO_DURATION_MS) if model_type == "audio" else None
+    )
+    audio_calls = _bounded_int(measurement.audio_calls, MAX_AUDIO_CALLS) if model_type == "audio" else None
     return UsageMeasurement(
         input_tokens=input_tokens, input_source=input_source,
         output_tokens=output_tokens, output_source=output_source,
         image_count=image_count, image_source=image_source,
         video_seconds=seconds,
+        audio_chars=audio_chars,
+        audio_duration_ms=audio_duration_ms,
+        audio_calls=audio_calls,
         cached_input_tokens=(
             _reported_cached_input(measurement.cached_input_tokens, input_tokens) if model_type == "text" else None
         ),
@@ -252,6 +294,8 @@ def _price_measurement(
     model_type: str, measurement: UsageMeasurement, *,
     input_price_nano: int | None, output_price_nano: int | None, image_price_nano: int | None,
     cached_input_price_nano: int | None, video_price_nano: int | None,
+    audio_char_price_nano: int | None = None, audio_second_price_nano: int | None = None,
+    audio_call_price_nano: int | None = None,
 ) -> tuple[int | None, str]:
     if model_type == "image":
         components = ((measurement.image_count, image_price_nano),)
@@ -271,7 +315,18 @@ def _price_measurement(
         components = (*input_components, (measurement.output_tokens, output_price_nano))
         denominator = TOKENS_PER_PRICE_UNIT
     elif model_type == "audio":
-        return None, "missing_price"
+        if audio_char_price_nano is not None:
+            components = ((_bounded_int(measurement.audio_chars, MAX_AUDIO_CHARS), audio_char_price_nano),)
+            denominator = AUDIO_CHARS_PER_PRICE_UNIT
+        elif audio_second_price_nano is not None:
+            dur_ms = _bounded_int(measurement.audio_duration_ms, MAX_AUDIO_DURATION_MS)
+            components = ((dur_ms, audio_second_price_nano),)
+            denominator = AUDIO_MS_PER_SECOND
+        elif audio_call_price_nano is not None:
+            components = ((_bounded_int(measurement.audio_calls, MAX_AUDIO_CALLS), audio_call_price_nano),)
+            denominator = 1
+        else:
+            return None, "missing_price"
     else:
         raise ValueError("模型类型无效")
     if all(rate is None for _, rate in components) or any(
@@ -289,11 +344,15 @@ def estimate_amount_nano(
     model_type: str, measurement: UsageMeasurement, *,
     input_price_nano: int | None = None, output_price_nano: int | None = None, image_price_nano: int | None = None,
     cached_input_price_nano: int | None = None, video_price_nano: int | None = None,
+    audio_char_price_nano: int | None = None, audio_second_price_nano: int | None = None,
+    audio_call_price_nano: int | None = None,
 ) -> int | None:
     amount, _ = _price_measurement(
         model_type, measurement, input_price_nano=input_price_nano,
         output_price_nano=output_price_nano, image_price_nano=image_price_nano,
         cached_input_price_nano=cached_input_price_nano, video_price_nano=video_price_nano,
+        audio_char_price_nano=audio_char_price_nano, audio_second_price_nano=audio_second_price_nano,
+        audio_call_price_nano=audio_call_price_nano,
     )
     return amount
 
@@ -312,8 +371,14 @@ async def get_price(db: AsyncSession, cfg: PriceConfig) -> AiModelPrice | None:
 def _validate_rates(
     model_type: str, input_price_nano: int | None, output_price_nano: int | None, image_price_nano: int | None,
     cached_input_price_nano: int | None, video_price_nano: int | None,
+    audio_char_price_nano: int | None = None, audio_second_price_nano: int | None = None,
+    audio_call_price_nano: int | None = None,
 ) -> None:
-    rates = input_price_nano, output_price_nano, image_price_nano, cached_input_price_nano, video_price_nano
+    audio_rates = (audio_char_price_nano, audio_second_price_nano, audio_call_price_nano)
+    rates = (
+        input_price_nano, output_price_nano, image_price_nano, cached_input_price_nano,
+        video_price_nano, *audio_rates,
+    )
     if any(rate is not None and (type(rate) is not int or not 0 <= rate <= MAX_RATE_NANO) for rate in rates):
         raise ValueError("单价币种或范围无效")
     match model_type:
@@ -327,10 +392,28 @@ def _validate_rates(
             valid = video_price_nano is not None and all(
                 rate is None for rate in (input_price_nano, output_price_nano, image_price_nano)
             )
+        case "audio":
+            valid = (
+                sum(rate is not None for rate in audio_rates) == 1
+                and all(
+                    rate is None
+                    for rate in (
+                        input_price_nano,
+                        output_price_nano,
+                        image_price_nano,
+                        cached_input_price_nano,
+                        video_price_nano,
+                    )
+                )
+            )
         case _:
             valid = False
-    if (not valid or (model_type != "text" and cached_input_price_nano is not None)
-            or (model_type not in ("video", "lip_sync") and video_price_nano is not None)):
+    if (
+        not valid
+        or (model_type != "text" and cached_input_price_nano is not None)
+        or (model_type not in ("video", "lip_sync") and video_price_nano is not None)
+        or (model_type != "audio" and any(rate is not None for rate in audio_rates))
+    ):
         raise ValueError("单价须与模型计量单位匹配")
 
 
@@ -339,21 +422,44 @@ async def set_price(
     input_price_nano: int | None = None, output_price_nano: int | None = None, image_price_nano: int | None = None,
     off_peak: OffPeakPrice | None = None,
     cached_input_price_nano: int | None = None, video_price_nano: int | None = None,
+    audio_char_price_nano: int | None = None, audio_second_price_nano: int | None = None,
+    audio_call_price_nano: int | None = None,
 ) -> AiModelPrice:
     if currency not in CURRENCIES:
         raise ValueError("单价币种或范围无效")
-    _validate_rates(cfg.model_type, input_price_nano, output_price_nano, image_price_nano,
-                    cached_input_price_nano, video_price_nano)
+    _validate_rates(
+        cfg.model_type, input_price_nano, output_price_nano, image_price_nano,
+        cached_input_price_nano, video_price_nano,
+        audio_char_price_nano, audio_second_price_nano, audio_call_price_nano,
+    )
     if off_peak is not None:
         _validate_rates(
             cfg.model_type, off_peak.input_price_nano, off_peak.output_price_nano, off_peak.image_price_nano,
             off_peak.cached_input_price_nano, off_peak.video_price_nano,
+            off_peak.audio_char_price_nano, off_peak.audio_second_price_nano, off_peak.audio_call_price_nano,
         )
+        if cfg.model_type == "audio":
+            peak_unit = (
+                audio_char_price_nano is not None,
+                audio_second_price_nano is not None,
+                audio_call_price_nano is not None,
+            )
+            off_peak_unit = (
+                off_peak.audio_char_price_nano is not None,
+                off_peak.audio_second_price_nano is not None,
+                off_peak.audio_call_price_nano is not None,
+            )
+            if peak_unit != off_peak_unit:
+                raise ValueError("音频分时定价的高峰与空闲须使用相同的计价单位")
     values = {
         "currency": currency, "provider": cfg.provider, "model": cfg.model, "model_type": cfg.model_type,
         "input_price_nano": input_price_nano, "output_price_nano": output_price_nano,
         "cached_input_price_nano": cached_input_price_nano,
-        "image_price_nano": image_price_nano, "video_price_nano": video_price_nano, "updated_at": func.now(),
+        "image_price_nano": image_price_nano, "video_price_nano": video_price_nano,
+        "audio_char_price_nano": audio_char_price_nano,
+        "audio_second_price_nano": audio_second_price_nano,
+        "audio_call_price_nano": audio_call_price_nano,
+        "updated_at": func.now(),
         "off_peak": _price_payload(off_peak) if off_peak is not None else None,
     }
     statement = (
@@ -503,6 +609,9 @@ async def reserve_call(
             price_output_nano=fixed.output_price_nano if fixed else None,
             price_image_nano=fixed.image_price_nano if fixed else None,
             price_video_nano=fixed.video_price_nano if fixed else None,
+            price_audio_char_nano=fixed.audio_char_price_nano if fixed else None,
+            price_audio_second_nano=fixed.audio_second_price_nano if fixed else None,
+            price_audio_call_nano=fixed.audio_call_price_nano if fixed else None,
             price_period=price.period if isinstance(price, EffectiveUsagePrice) else None,
             pending_price_schedule=schedule,
         ).on_conflict_do_nothing(index_elements=[AiUsageCall.id])
@@ -552,6 +661,9 @@ def _call_price(call: AiUsageCall, *, started_at: datetime | None = None) -> Eff
             currency=call.currency, input_price_nano=call.price_input_nano,
             output_price_nano=call.price_output_nano, image_price_nano=call.price_image_nano,
             cached_input_price_nano=call.price_cached_input_nano, video_price_nano=call.price_video_nano,
+            audio_char_price_nano=call.price_audio_char_nano,
+            audio_second_price_nano=call.price_audio_second_nano,
+            audio_call_price_nano=call.price_audio_call_nano,
         )
     else:
         off_peak = OffPeakPrice.from_payload(schedule["off_peak"])
@@ -601,6 +713,9 @@ async def finish_call(
                 "price_output_nano": selected.output_price_nano, "price_image_nano": selected.image_price_nano,
                 "price_cached_input_nano": selected.cached_input_price_nano,
                 "price_video_nano": selected.video_price_nano,
+                "price_audio_char_nano": selected.audio_char_price_nano,
+                "price_audio_second_nano": selected.audio_second_price_nano,
+                "price_audio_call_nano": selected.audio_call_price_nano,
             }
         amount, pricing_status = _price_measurement(
             call.model_type, measurement, input_price_nano=selected.input_price_nano if selected else None,
@@ -608,6 +723,9 @@ async def finish_call(
             image_price_nano=selected.image_price_nano if selected else None,
             video_price_nano=selected.video_price_nano if selected else None,
             cached_input_price_nano=selected.cached_input_price_nano if selected else None,
+            audio_char_price_nano=selected.audio_char_price_nano if selected else None,
+            audio_second_price_nano=selected.audio_second_price_nano if selected else None,
+            audio_call_price_nano=selected.audio_call_price_nano if selected else None,
         )
     updated = await db.scalar(update(AiUsageCall).where(
         AiUsageCall.id == call_id, AiUsageCall.status == "pending",

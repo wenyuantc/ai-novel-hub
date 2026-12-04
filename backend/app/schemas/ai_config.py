@@ -6,9 +6,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ProviderName = Literal[
     "openai_compat", "anthropic", "gemini", "volcengine", "minimax", "aliyun_wan",
-    "kling", "sync", "self_hosted_lipsync",
+    "kling", "sync", "self_hosted_lipsync", "elevenlabs",
 ]
-# embedding = 向量模型（知识库与剧情记忆的语义检索），Anthropic 不提供；audio = TTS 配音；lip_sync = 对口型
+# embedding = 向量模型（知识库与剧情记忆的语义检索），Anthropic 不提供；audio = 音频（TTS/BGM/SFX）；lip_sync = 对口型
 ModelType = Literal["text", "image", "embedding", "video", "audio", "lip_sync"]
 ThinkingLevel = Literal["off", "low", "medium", "high", "xhigh", "max"]
 
@@ -28,7 +28,8 @@ EMBEDDING_UNSUPPORTED = "该提供方不支持向量模型"
 
 VIDEO_ONLY_PROVIDERS = frozenset({"volcengine", "aliyun_wan"})
 VIDEO_PROVIDERS = frozenset({"volcengine", "minimax", "aliyun_wan", "openai_compat"})
-AUDIO_PROVIDERS = frozenset({"openai_compat", "minimax"})
+AUDIO_ONLY_PROVIDERS = frozenset({"elevenlabs"})
+AUDIO_PROVIDERS = frozenset({"openai_compat", "minimax", "elevenlabs"})
 LIP_SYNC_ONLY_PROVIDERS = frozenset({"kling", "sync", "self_hosted_lipsync"})
 LIP_SYNC_PROVIDERS = frozenset({"kling", "sync", "openai_compat", "self_hosted_lipsync"})
 MANUAL_MODEL_PROVIDERS = frozenset({"volcengine", "minimax", "aliyun_wan", "kling", "sync", "self_hosted_lipsync"})
@@ -38,6 +39,8 @@ EMPTY_KEY_ALLOWED_PROVIDERS = frozenset({"openai_compat", "self_hosted_lipsync"}
 def check_model_provider(provider: str | None, model_type: str | None) -> None:
     if provider in VIDEO_ONLY_PROVIDERS and model_type != "video":
         raise ValueError("该提供方仅支持视频模型")
+    if provider in AUDIO_ONLY_PROVIDERS and model_type != "audio":
+        raise ValueError("该提供方仅支持音频模型")
     if provider in LIP_SYNC_ONLY_PROVIDERS and model_type != "lip_sync":
         raise ValueError("该提供方仅支持对口型模型")
     if provider == "minimax" and model_type not in ("video", "audio"):

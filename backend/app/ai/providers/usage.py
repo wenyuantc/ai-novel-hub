@@ -27,6 +27,9 @@ class ModelUsage:
     image_count: int | None
     dispatched_at: datetime | None = None
     cached_input_tokens: int | None = None
+    audio_chars: int | None = None
+    audio_duration_ms: int | None = None
+    audio_calls: int | None = None
 
 
 class ModelUsageObserver(Protocol):
@@ -80,6 +83,9 @@ class ModelAttempt:
         self.output_tokens: int | None = None
         self.image_count: int | None = None
         self._cached_input_tokens: int | None = None
+        self.audio_chars: int | None = None
+        self.audio_duration_ms: int | None = None
+        self.audio_calls: int | None = None
 
     async def begin(self) -> None:
         if self._observer is None:
@@ -88,6 +94,7 @@ class ModelAttempt:
         self.sent, self.dispatched_at = None, None
         self.input_tokens, self.output_tokens, self.image_count = None, None, None
         self._cached_input_tokens = None
+        self.audio_chars, self.audio_duration_ms, self.audio_calls = None, None, None
         try:
             await self._observer.begin(self._attempt_id, self._started_at)
         except asyncio.CancelledError:
@@ -108,6 +115,9 @@ class ModelAttempt:
             self.input_tokens, self.output_tokens, self.image_count,
             self.dispatched_at or (self._started_at if self.sent else None),
             cached_input_tokens=cached,
+            audio_chars=self.audio_chars,
+            audio_duration_ms=self.audio_duration_ms,
+            audio_calls=self.audio_calls,
         )
         self._attempt_id = None
         try:
@@ -135,7 +145,8 @@ class ModelAttempt:
 
     def set_usage(
         self, *, input_tokens: object = None, output_tokens: object = None, image_count: object = None,
-        cached_input_tokens: object = None,
+        cached_input_tokens: object = None, audio_chars: object = None, audio_duration_ms: object = None,
+        audio_calls: object = None,
     ) -> None:
         if (count := valid_usage_count(input_tokens)) is not None:
             self.input_tokens = count
@@ -145,6 +156,12 @@ class ModelAttempt:
             self.image_count = count
         if (count := valid_usage_count(cached_input_tokens)) is not None:
             self._cached_input_tokens = count
+        if (count := valid_usage_count(audio_chars)) is not None:
+            self.audio_chars = count
+        if (count := valid_usage_count(audio_duration_ms)) is not None:
+            self.audio_duration_ms = count
+        if (count := valid_usage_count(audio_calls)) is not None:
+            self.audio_calls = count
 
     def mark_response(self) -> None:
         self.sent = True
