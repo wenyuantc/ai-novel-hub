@@ -469,12 +469,12 @@ Linux DO、GitHub 登录、验证器动态码、一次性恢复码和带审计�
 
 ### 41. AI 音乐与环境音效生成（Text-to-Music / Text-to-SFX）与音频计价（P2）
 
-当前状态：部分已有。M4 已支持全局 `AIConfig.model_type = "audio"`（OpenAI 兼容 TTS + MiniMax T2A v2）及本地音频上传，尚不支持 AI 生成背景音乐与环境音效，且音频模型尚无单价设置 UI。
+当前状态：已完成（单书备份 v27 / 数据库迁移 `0096`）。已支持单一 `AIConfig.model_type = "audio"` 下的 TTS / BGM / SFX 三模式音频生成、ElevenLabs / MiniMax Music / OpenAI 兼容网关三类适配器、三单位互斥音频计价与毫秒精度预算结算，以及画布音频模式切换、模型细分槽位与一键入轨时间线。
 
-- [ ] 扩展 `audio` 节点支持三种模式：`tts`（台词配音，已有）、`bgm`（背景配乐生成）、`sfx`（环境/动作音效生成），在 `CanvasNodeSettings` 中补充 `audio_mode`、`duration_seconds`、`instrumental`、`style_tags` 等校验规则。
-- [ ] 在 `backend/app/ai/providers/audio_tts.py`（或拆分为 `providers/audio/` 目录）扩展音乐与音效供应商适配器（如 MiniMax Music、ElevenLabs SFX、兼容网关），并统一走现有 `ai_dispatch`、`ai_usage_recording` 与协作者授权链路。
-- [ ] 完善 `audio` 模型在 `AIConfigPage` 与 `UsagePriceModal` 中的单价配置与费用估算（支持按千字符、按秒或按次计价），使音频合成调用不再仅记为 `missing_price`。
-- [ ] 在 `CanvasAudioNode.tsx` 中支持切换配音/配乐/音效模式、输入风格标签与目标时长，生成完成后可直接一键添加到 M5 时间线的 BGM 或 SFX 轨道。
+- [x] 扩展 `audio` 节点支持三种模式：`tts`（台词配音）、`bgm`（背景配乐生成，3–300s / `instrumental` / `style_tags`）、`sfx`（环境/动作音效生成，0.5–30s / `prompt_influence` / `loop` / `style_tags`），严格校验数值类型（拒收布尔/字符串/NaN/Inf）、隔离视频与音频时长约束，并在生成与本地上传结果中冻结 `params["audio_mode"]`（及 SFX `loop`），实现字幕提取与对口型严格按冻结模式隔离，同时完成单书备份 v27（拒绝 v1–v26 夹带新音频字段）与 `AgentNodeSettings` Gemini Schema 扩展。
+- [x] 拆分为 `backend/app/ai/providers/audio/` 包（保留 `audio_tts.py` 重导出兼容），实现 MiniMax（T2A v2 + Music Generation）、ElevenLabs（TTS / Music / Sound Effects / Models，含 `pcm_44100` → WAV 封装与 HTML/JSON 拒收）与 OpenAI 兼容网关（`/audio/speech`、`/audio/music`、`/audio/sound-effects` 二进制与 JSON hex/base64）三套适配器；统一流式限额防 OOM、SSRF 重定向拦截、零高成本 `test_config` 策略，并双处注册 `elevenlabs` 受信白名单接入 `ai_dispatch`、`ai_usage_recording` 与协作者授权撤销链路。
+- [x] 完成数据库迁移 `0096`（含 8 表降级守卫、JSON `null` 键剥离与 `sqlite_restore.py` 双向校验），在 `AIConfigPage`、`UsagePriceModal` 与 `UsageLedgerViews` 落地音频三单位互斥单价（`per_1k_chars` / `per_audio_second` / `per_audio_call`，分时定价高峰与空闲须同单位）、毫秒精度结算、`AudioCallContext` 统一计量、`check_audio_budget` 发起前预算预检、`record_operation` fail-closed 检查与隐私安全的 `unknown_usage_calls` 聚合。
+- [x] 在 `CanvasAudioNode.tsx`、`NodeDetails.tsx`、`CanvasModelBar.tsx`（保持 5 主槽位并在音频槽位旁提供「配乐/音效」细分模型 Popover）、`CanvasTimelineDock.tsx`、`CanvasVideoLipSyncModal.tsx` 与 `model.ts` 中落地三模式切换、冻结模式提示、32 柱波形试听、一键入轨时间线（同节点同类型去重高亮 + 50 音轨上限）及 `set_timeline` 409 并发重放保护（纯音频追加自动合并，并发改轨报冲突不静默覆盖）。验证边界：前端 `npm run lint`（0 warning）、`npm run build`（`@xyflow/react` 保持懒加载隔离）、`noHardcodedColors` 零豁免与全量 Vitest（336 文件 / 2,525 passed）全绿；后端 `ruff check .` 全绿，新增 3 套音频/计价/画布/迁移测试 32/32 全绿，全量 SQLite Pytest 回归 `8,697 passed, 175 skipped (PG-only), 19 xfailed`（仅 1 例既有历史失败 `tests/test_drama_plugin_settings_canvas.py::test_agent_build_preview_checks_dynamic_node_group_and_duration_limits`，系早期提交 `d296138` 重命名 `_build_graph_ops` 遗留，与本次改动无关）；PostgreSQL 隔离迁移复核（未配置 `AINOVEL_POSTGRES_TEST_URL`）及真实 ElevenLabs / MiniMax Music 云端账号试听效果待对应环境现场走查。
 
 验收示例：新建音频节点切至「背景配乐」模式，输入“古风悬疑弦乐，纯音乐，15 秒”，生成后可在节点内拖动 32 柱波形试听并一键入轨至时间线 BGM 轨参与混音导出。
 

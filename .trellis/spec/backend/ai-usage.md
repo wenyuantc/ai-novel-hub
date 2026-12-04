@@ -64,3 +64,11 @@
 ## 视频与对口型模型
 
 视频（`model_type="video"`）与对口型（`model_type="lip_sync"`）模型均按秒定价。价格接口复用 `per_video_second`（落库 `video_price_nano`），明细和汇总复用 `video_seconds`。图片、视频与对口型发送前按相应价格检查账号预算，作者承担的作品调用也检查作品预算。收尾在台账成功的事务中写入用量，重入使用相同的调用 UUID。详见[媒体模型契约](./ai-media-models.md)。
+
+## 音频模型三单位计价与毫秒精度结算（迁移 `0096`）
+
+- 迁移 `0096`（`0096_audio_music_sfx_pricing.py`）在 `ai_model_prices` 新增三列互斥音频单价（`audio_char_price_nano` / `audio_second_price_nano` / `audio_call_price_nano`，接口字段 `per_1k_chars` / `per_audio_second` / `per_audio_call`，`off_peak` 与 `pending_price_schedule` 同名键仅在非空时序列化，保持非音频历史价格 SHA-256 `version` 指纹不变），并在 `ai_usage_calls` 新增 `audio_chars`、`audio_duration_ms`、`audio_calls` 与对应三列价格快照。
+- 音频定价必须且只能启用 3 个计价单位之一；启用分时定价时高峰与空闲档位必须使用同一单位。毫秒精度结算：`per_audio_second` 按 `round(audio_duration_ms * rate / 1000)` 舍入，`per_1k_chars` 按 `round(audio_chars * rate / 1000)` 舍入，`per_audio_call` 按 `audio_calls * rate` 结算；越界用量（`MAX_AUDIO_CHARS=1_000_000`、`MAX_AUDIO_DURATION_MS=1_800_000`、`MAX_AUDIO_CALLS=1_000`）或布尔值在 `_price_measurement` / `_normalized` 中统一拒绝。
+- 预算预检（`ai_media_billing.check_audio_budget`）与 `ai_usage_recording.record_operation` 共享纯元数据 `AudioCallContext(mode, chars, duration_seconds)`：音频非测试调用缺失 `audio_context` 时 fail-closed 直接报错且零出站；按字符、按次及显式时长按秒均精确预估拦截超预算调用，按秒且未指定目标时长时仅拦截已耗尽预算（`spent >= limit`）。
+- 终态与缺口语义：发送前被拦截记 `not_sent`；未收到响应头失败记 `unconfirmed`；收到响应头后失败或取消保留 `audio_chars`（按字符单价可正常 `priced`，按秒/按次记 `missing_usage`）；时长探测失败时按字符/按次仍正常 `priced`，按秒记 `missing_usage`；`unknown_usage_calls` 按隐私安全口径聚合，确保作者与协作者视图一致。
+- 验证：`test_ai_usage_audio_pricing.py` 覆盖三单位互斥、分时同单位、历史指纹稳定、毫秒结算与最大合法乘积/越界边界、终态与隐私聚合、`check_audio_budget` 及 `record_operation` fail-closed；前端 `UsageLedgerViews.test.ts` 与 `AIConfigPage.test.ts` 覆盖音频三单位展示与定价入口。

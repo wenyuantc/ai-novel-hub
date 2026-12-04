@@ -251,3 +251,9 @@ target / before / after / field_key；快照自洽且可恢复）、可选项、
 ## 单书备份与库外媒体
 
 `media_objects` 有作品外键，必须登记在 `NOT_EXPORTED`。单书 JSON 的封面与设定缩略图继续使用原导出格式。保存在媒体目录或 S3 的图片、视频及其派生文件由部署者另行备份。[媒体文件存储](./media-storage.md)
+
+## 备份版本演进补充（v25–v27 / `0094`–`0096`）
+
+- v25 / `0094`：支持 `stage3d` 节点及 `settings.stage3d`（含 `animation` 轨道与同剧 `character_id` 重映射）；v1–v24 夹带 `stage3d` 节点或 `rendered` 结果拒绝导入。
+- v26 / `0095`：支持视频节点 `video_mode`/`lip_sync` 参数与普通 `video -> video (ref_type is None)` 对口型源视频连线；v1–v25 夹带上述结构拒绝导入。
+- v27 / `0096`（当前最新，`exporter.VERSION = 27`，`APP_SCHEMA = "0096"`）：支持画布音频节点三模式扩展参数（`audio_mode`/`instrumental`/`style_tags`/`prompt_influence`/`loop` 及 `bgm`/`sfx` 小数 `duration_seconds`），导出剥离 `ai_config_id`；`drama_canvas_model_preferences`（含 `audio_bgm_config_id`/`audio_sfx_config_id`）及音频计价/用量表仍排除单书备份。`_migrate_v26_to_v27` 显式拒绝 v1–v26 旧版备份在节点 `settings` 中夹带任何新音频模式键。

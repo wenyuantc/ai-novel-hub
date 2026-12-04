@@ -49,3 +49,11 @@
 - `app/ai/lip_sync_job_inputs.py` 负责从素材 UUID 解析并生成外链或受控暂存目录（`<media_dir>/.tmp/lip_sync_staging/`）；台账 `AiExternalJob.request` 严禁持久化 API Key 或带签名的临时 URL。硬杀残留暂存目录由 `media/cleanup.py` 的 `sweep()` 读取 `db.info["media_settings"].media_dir` 调用 `sweep_orphan_lip_sync_staging` 自动回收。
 - 对口型计费与视频一致：复用 `ai_usage_prices.video_price_nano`（接口字段 `per_video_second`）与 `ai_usage_calls.video_seconds` 按实际输出秒数结算，并在发起前走账号/作品预算预检与协作者 `allow_owner_ai` 围栏。
 - 验证：`test_lip_sync_adapters_contract.py` 覆盖 4 类适配器协议、能力拒绝与取消语义；`test_drama_canvas_lip_sync.py` 覆盖完整画布异步闭环、中断续等/取消与计费。
+
+## 音频生成模型（`model_type="audio"`：TTS / BGM / SFX）
+
+- 保持单一 `AIConfig.model_type = "audio"`，不拆分新模型类型、不在 `ai_configs` 新增能力列。供应商支持 `openai_compat`（`/audio/speech`、`/audio/music`、`/audio/sound-effects`，支持二进制或 JSON hex/base64）、`minimax`（`/v1/t2a_v2` 语音合成与 `/v1/music_generation` 背景配乐，显式拒绝 SFX）与 `elevenlabs`（`/v1/text-to-speech/{voice_id}`、`/v1/music`、`/v1/sound-generation`、`/v1/models`，`xi-api-key` 鉴权，WAV 输出经 `pcm_44100` 封装标准 RIFF/WAVE 头并拦截 HTML/JSON 伪装体）。
+- 音频适配包位于 `app/ai/providers/audio/`（`payload.py`、`stream_io.py`、`duration.py`、`minimax.py`、`elevenlabs.py`，`audio_tts.py` 保留重导出兼容）；`elevenlabs` 同步登记在 `collaboration_ai_guard._PROVIDER_TYPES` 与 `ai_dispatch._chapter_provider_allowed` 受信白名单。
+- 统一防 OOM 与安全边界：`read_stream_limited` 强制流式分块限额（音频二进制 50 MiB、hex JSON 104 MiB、base64 JSON 70 MiB），无视缺失或伪造的 `Content-Length`；遵守 `follow_redirects` 防 SSRF 跳转；不静默截断输入文本，使出站文本与 `AudioCallContext.chars` 完全一致；时长探测优先纯内存 WAV/MP3 头解析，缺失时以受控超时 `ffprobe` 兜底。
+- 零高成本连通性测试（`POST /api/v1/ai-configs/{id}/test`）：`elevenlabs` 仅调用 `GET /v1/models`；`minimax` 的 `music*` 模型仅本地校验配置、不触发计费生成；`openai_compat` 优先 `GET /models`，仅在 404/405/501（`ModelListUnsupportedError`）且非 `music`/`sfx`/`sound` 模型时回退单次极短 TTS，401/403/429/500 永不回退。
+- 验证：`test_audio_providers_contract.py` 使用真实 `httpx.MockTransport` / `httpx2.MockTransport` 覆盖三供应商协议、dispatch hooks、协作者撤权前零发送、流式超限防 OOM、PCM→WAV 封装与 `test_config` 请求计数策略。

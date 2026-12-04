@@ -496,3 +496,30 @@
 ### 7. 错误写法与正确方式
 
 错误：对口型任务回退读取 `node.settings.ai_config_id`（误把普通视频生成模型发给对口型）；处理器漏写 `abort_status_aware = True` 导致 `on_abort` 取消时收不到 `terminal_status` 跳过远端取消；`_migrate_v25_to_v26` 校验 `video -> video` 未排除 `ref_type == "shot"` 误杀旧版分镜引用边；`media/cleanup.py` 读取不存在的 `MediaStorageLocation.config` 导致 `sweep()` 抛 `AttributeError`。正确：对口型模型独立走 `lip_sync` 类型与 `lip_sync_config_id` 槽位；显式声明 `abort_status_aware = True` 并在 `task.input` 登记 `external_job_ids`；仅将 `ref_type is None` 的 `video -> video` 归为 v26 新边；本地暂存根目录统一取 `db.info.get("media_settings").media_dir`。
+
+## 场景：画布三模式音频（TTS / BGM / SFX）与音频模型细分槽位
+
+### 1. 范围与触发
+
+数据库迁移 `0096`（`0096_audio_music_sfx_pricing.py`）在 `drama_canvas_model_preferences` 新增可选 `audio_bgm_config_id` / `audio_sfx_config_id` 两列（外键 `ai_configs.id ON DELETE SET NULL` + 索引），同时落地音频三单位计价与用量列（见 [ai-usage.md](./ai-usage.md)）。复复用既有 `audio` 画布节点，不新增 `DramaCanvasNode.type` 与 `AIConfig.model_type`；降级回 `0095` 前对 8 张关联表（`ai_configs`、`ai_model_prices`、`ai_usage_calls`、`drama_canvas_model_preferences`、`drama_canvas_nodes`、`drama_canvas_results`、`drama_canvas_workflows`、`tasks`）执行有损守卫并清理 JSON 中的 `null` 音频键。单书备份升级至 v27（`APP_SCHEMA = "0096"`）。
+
+### 2. 接口与签名
+
+| 操作 | 契约 |
+| --- | --- |
+| 节点音频参数 | `CanvasNodeSettings` 新增 `audio_mode: "tts"\|"bgm"\|"sfx"`、`instrumental: bool`、`style_tags: list[str]`（≤10 项）、`prompt_influence: float`（0–1）、`loop: bool`，并放宽 `audio` 节点的 `duration_seconds`（严格有限数值，拒绝 `bool`/字符串/NaN/Inf：`bgm` 3–300s、`sfx` 0.5–30s、`tts` 禁止；`video` 仍为严格整数且受分镜时长上下限约束） |
+| 画布模型偏好 | `GET/PATCH /canvases/{cid}/models` 新增可选 `audio_bgm` / `audio_sfx` 槽位（仅接受 `model_type="audio"` 配置，`expected_instances` 同享防 ID 复用守卫）；前端顶栏维持 5 主槽位，在「音频 / 配音」旁通过 Popover 展开「配乐/音效」细分配置 |
+| 节点路由优先级 | `node.settings.ai_config_id` > 模式子槽位（`audio_bgm` / `audio_sfx`） > 画布主 `audio` 槽位 > 账号/作者默认 `audio` 配置；子槽位配置失配时前端 fail-closed 拦截，不静默回退主槽位 |
+| 智能体工具 | `AgentNodeSettings` 同步扩展 5 个音频字段并通过 Gemini SDK JSON Schema 校验 |
+
+### 3. 数据、语义隔离与并发契约
+
+- **严格按模式隔离与时长域解耦**：`validate_node_settings("audio", ...)` 互斥校验三模式参数（切换模式时前端通过 `buildAudioModeSwitchSettings` 清理不兼容字段、仅保留 `ai_config_id`）；服务层 `validate_duration_settings(node_type, settings, ...)` 按节点类型隔离校验，`duplicate_node` / 工作流模板 / 智能体不再把短剧分镜时长上限误套在 BGM/SFX 节点上。
+- **结果模式冻结（权威来源）**：生成（`canvas_handler.py`）与本地上传（`canvas_media.py`）均在 `DramaCanvasResult.params["audio_mode"]` 冻结产出时的模式（SFX 同时冻结 `params["audio_options"]["loop"]`）；切换节点 `audio_mode` 或参数自动触发 `is_stale=True`，但在重新生成前，已产出结果的下游语义（一键加入时间线、自动收集音轨、字幕提取、对口型校验）一律以当前选定结果的冻结模式为准。
+- **下游语义隔离**：字幕提取（前后端 `extractUpstreamDialogueForClip`）自动跳过冻结模式为 `bgm` 或 `sfx` 的音频节点，防止配乐提示词误入字幕；对口型接口（`canvas_lip_sync_handler.py` 与 `CanvasVideoLipSyncModal.tsx`）仅允许冻结模式为 `tts` 的音频节点，选中 `bgm`/`sfx` 返回 `400` 且 `code="lip_sync_audio_mode_invalid"`。
+- **一键加入时间线与 409 并发保护**：音频节点与右侧详情提供「加入时间线」入口，按冻结模式填充默认音轨参数（`bgm`: `volume=0.35`, `fade_in_ms=500`, `fade_out_ms=800`, `loop=true`；`sfx`: `volume=1`, `loop` 取冻结值；`tts`: `voiceover`, `volume=1`），同节点同类型去重高亮并严格守卫 50 条音轨上限；`model.ts` `replayOpsOnServer` 对 `set_timeline` 执行基线比对——服务端未变直接重放，服务端已被修改时仅对「纯音频轨追加（目标节点仍存在且合并后 ≤50 条）」安全自动合并，其余时间线并发改动明确报冲突，严禁静默覆盖他人编辑。
+
+### 4. 必需测试
+
+- 后端：`test_audio_providers_contract.py`、`test_ai_usage_audio_pricing.py`、`test_drama_canvas_audio_music_sfx.py`（严格模式校验、Gemini schema、三模式生成与 `audio_bgm`/`audio_sfx` 路由回退、冻结模式与 `is_stale`、字幕/对口型隔离、自动时间线、单书 v27 往返与 v26 夹带拒绝、迁移 `0095 <-> 0096` 8 表降级守卫与 `sqlite_restore` 双向校验）。
+- 前端：`AIConfigPage.test.ts`、`UsageLedgerViews.test.ts`、`canvasModels.test.ts`、`CanvasModelBar.test.ts`、`subtitles.test.ts`、`model.test.ts`（含冻结入轨、深拷贝 `style_tags`、工作流导出与 409 `set_timeline` 并发矩阵）与 `noHardcodedColors.test.ts`。
