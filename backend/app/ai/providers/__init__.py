@@ -7,14 +7,18 @@ from app.ai.providers.base import (
     AudioOptions,
     ChatMessage,
     GeneratedAudio,
+    ImageToolCapabilities,
     LLMProvider,
     ModelInfo,
     ModelListUnsupportedError,
     MusicOptions,
+    RemoveBgOptions,
     SfxOptions,
     ThinkingLevel,
+    UpscaleOptions,
 )
 from app.ai.providers.gemini import GeminiProvider
+from app.ai.providers.image_tool import SelfHostedImageToolProvider, StabilityImageToolProvider
 from app.ai.providers.openai_compat import OpenAICompatProvider
 
 _PROVIDERS: dict[str, type[LLMProvider]] = {
@@ -23,6 +27,8 @@ _PROVIDERS: dict[str, type[LLMProvider]] = {
     "gemini": GeminiProvider,
     "minimax": MiniMaxAudioProvider,
     "elevenlabs": ElevenLabsAudioProvider,
+    "self_hosted_image": SelfHostedImageToolProvider,
+    "stability": StabilityImageToolProvider,
 }
 
 # 工厂签名：(provider, api_key, base_url, timeout) -> LLMProvider；测试中可替换为 mock 工厂
@@ -44,6 +50,7 @@ __all__ = [
     "ElevenLabsAudioProvider",
     "GeminiProvider",
     "GeneratedAudio",
+    "ImageToolCapabilities",
     "LLMProvider",
     "MiniMaxAudioProvider",
     "ModelInfo",
@@ -51,7 +58,11 @@ __all__ = [
     "MusicOptions",
     "OpenAICompatProvider",
     "ProviderFactory",
+    "RemoveBgOptions",
+    "SelfHostedImageToolProvider",
     "SfxOptions",
+    "StabilityImageToolProvider",
     "ThinkingLevel",
+    "UpscaleOptions",
     "create_provider",
 ]

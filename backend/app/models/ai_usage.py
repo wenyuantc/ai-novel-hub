@@ -54,7 +54,7 @@ class AiModelPrice(Base):
             "AND (input_price_nano IS NOT NULL OR output_price_nano IS NOT NULL)) OR "
             "(model_type = 'embedding' AND input_price_nano IS NOT NULL "
             "AND output_price_nano IS NULL AND image_price_nano IS NULL) OR "
-            "(model_type = 'image' AND image_price_nano IS NOT NULL "
+            "((model_type = 'image' OR model_type = 'image_tool') AND image_price_nano IS NOT NULL "
             "AND input_price_nano IS NULL AND output_price_nano IS NULL)) AND video_price_nano IS NULL) OR "
             "(model_type IN ('video', 'lip_sync') AND video_price_nano IS NOT NULL AND image_price_nano IS NULL "
             "AND input_price_nano IS NULL AND output_price_nano IS NULL)) "
@@ -142,7 +142,7 @@ class AiUsageCall(Base):
         CheckConstraint("length(id) = 36", name="id_length"),
         CheckConstraint("project_id IS NULL OR had_project", name="project_origin"),
         CheckConstraint(
-            "model_type IN ('text', 'embedding', 'image', 'video', 'audio', 'lip_sync')",
+            "model_type IN ('text', 'embedding', 'image', 'video', 'audio', 'lip_sync', 'image_tool')",
             name="model_type",
         ),
         CheckConstraint("currency IN ('CNY', 'USD')", name="currency"),

@@ -19,13 +19,16 @@ from app.ai.providers.base import (
     ChatMessage,
     GeneratedAudio,
     GeneratedImage,
+    ImageInput,
     ImageOptions,
     LLMProvider,
     ModelInfo,
     MusicOptions,
+    RemoveBgOptions,
     RequestPolicyError,
     SfxOptions,
     ThinkingLevel,
+    UpscaleOptions,
 )
 from app.ai.providers.dispatch_hooks import DispatchHooks, use_dispatch_hooks
 from app.ai.tools import AgentEvent, AgentMessage, ToolChoice, ToolSpec
@@ -124,6 +127,8 @@ def _chapter_provider_allowed(factory, provider_name: str, provider: LLMProvider
         GeminiProvider,
         MiniMaxAudioProvider,
         OpenAICompatProvider,
+        SelfHostedImageToolProvider,
+        StabilityImageToolProvider,
         create_provider,
     )
 
@@ -133,6 +138,8 @@ def _chapter_provider_allowed(factory, provider_name: str, provider: LLMProvider
         "gemini": GeminiProvider,
         "minimax": MiniMaxAudioProvider,
         "elevenlabs": ElevenLabsAudioProvider,
+        "self_hosted_image": SelfHostedImageToolProvider,
+        "stability": StabilityImageToolProvider,
     }
     return (factory is create_provider and type(provider) is classes.get(provider_name)
             and provider.uses_dispatch_hooks is True)
@@ -778,6 +785,15 @@ class _GuardedProvider(LLMProvider):
             model=model,
             audio_context=audio_context,
         )
+
+    async def remove_background(
+        self, image: ImageInput, model: str, *, options: RemoveBgOptions | None = None
+    ) -> GeneratedImage:
+        kwargs = {"options": options} if options is not None else {}
+        return await self._call(lambda provider: provider.remove_background(image, model, **kwargs), model=model)
+
+    async def upscale_image(self, image: ImageInput, model: str, *, options: UpscaleOptions) -> GeneratedImage:
+        return await self._call(lambda provider: provider.upscale_image(image, model, options=options), model=model)
 
     async def list_models(self) -> list[ModelInfo]:
         return await self._call(lambda provider: provider.list_models())

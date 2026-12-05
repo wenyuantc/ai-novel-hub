@@ -63,6 +63,9 @@ class FakeLLM:
     music_calls: list[dict] = field(default_factory=list)
     sfx_calls: list[dict] = field(default_factory=list)
     audio_after_gates: list[Gate | None] = field(default_factory=list)
+    image_tool_results: list[GeneratedImage | Exception] = field(default_factory=list)
+    image_tool_calls: list[dict] = field(default_factory=list)
+    image_tool_after_gates: list[Gate | None] = field(default_factory=list)
     _providers: set[LLMProvider] = field(default_factory=set, repr=False)
     _provider_names: dict[LLMProvider, str] = field(default_factory=dict, repr=False)
 
@@ -106,6 +109,32 @@ class FakeLLM:
                 if provider == "anthropic":
                     return await super().generate_image(prompt, model)
                 item = fake.images.pop(0) if fake.images else AIProviderError("未设置测试图片")
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            async def remove_background(self, image, model, *, options=None):
+                return await self._image_tool("remove_bg", image, model, options)
+
+            async def upscale_image(self, image, model, *, options):
+                return await self._image_tool("upscale", image, model, options)
+
+            async def _image_tool(self, operation, image, model, options):
+                await self._preflight()
+                call = {"operation": operation, "provider": provider, "model": model, "image": image}
+                if options is not None:
+                    call["options"] = options
+                fake.image_tool_calls.append(call)
+                gate = fake.image_tool_after_gates.pop(0) if fake.image_tool_after_gates else None
+                if gate is not None:
+                    gate.reached.set()
+                    await gate.released.wait()
+                if provider not in ("openai_compat", "self_hosted_image", "stability"):
+                    if operation == "remove_bg":
+                        return await super().remove_background(image, model, options=options)
+                    return await super().upscale_image(image, model, options=options)
+                results = fake.image_tool_results
+                item = results.pop(0) if results else AIProviderError("未设置测试后处理图片")
                 if isinstance(item, Exception):
                     raise item
                 return item

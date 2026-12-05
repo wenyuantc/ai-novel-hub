@@ -151,7 +151,7 @@ def _usage_summary(visible):
     missing_usage = or_(
         and_(c.model_type == "text", or_(c.input_tokens.is_(None), c.output_tokens.is_(None))),
         and_(c.model_type == "embedding", c.input_tokens.is_(None)),
-        and_(c.model_type == "image", c.image_count.is_(None)),
+        and_(c.model_type.in_(("image", "image_tool")), c.image_count.is_(None)),
         and_(c.model_type.in_(("video", "lip_sync")), c.video_seconds.is_(None)),
         and_(
             c.model_type == "audio",
@@ -170,7 +170,13 @@ def _usage_summary(visible):
         func.coalesce(func.sum(c.input_tokens), 0).label("total_input_tokens"),
         func.coalesce(func.sum(c.cached_input_tokens), 0).label("total_cached_input_tokens"),
         func.coalesce(func.sum(c.output_tokens), 0).label("total_output_tokens"),
-        func.coalesce(func.sum(c.image_count), 0).label("total_image_count"),
+        # 图片张数与图像后处理次数分开汇总，避免把「次」并入「张」。
+        func.coalesce(func.sum(case((c.model_type == "image", c.image_count), else_=null())), 0).label(
+            "total_image_count",
+        ),
+        func.coalesce(func.sum(case((c.model_type == "image_tool", c.image_count), else_=null())), 0).label(
+            "total_image_tool_count",
+        ),
         func.coalesce(func.sum(c.video_seconds), 0).label("total_video_seconds"),
         func.coalesce(func.sum(c.audio_chars), 0).label("total_audio_chars"),
         func.coalesce(func.sum(c.audio_duration_ms), 0).label("total_audio_duration_ms"),
@@ -258,6 +264,7 @@ async def list_usage(
             cached_input_tokens=first["total_cached_input_tokens"],
             output_tokens=first["total_output_tokens"],
             image_count=first["total_image_count"],
+            image_tool_count=first["total_image_tool_count"],
             video_seconds=first["total_video_seconds"],
             audio_chars=first["total_audio_chars"],
             audio_duration_ms=first["total_audio_duration_ms"],

@@ -24,6 +24,8 @@ from app.ai.providers import (
     MiniMaxAudioProvider,
     OpenAICompatProvider,
     ProviderFactory,
+    SelfHostedImageToolProvider,
+    StabilityImageToolProvider,
     create_provider,
 )
 from app.ai.providers.base import (
@@ -31,11 +33,14 @@ from app.ai.providers.base import (
     ChatMessage,
     GeneratedAudio,
     GeneratedImage,
+    ImageInput,
     ImageOptions,
     LLMProvider,
     MusicOptions,
+    RemoveBgOptions,
     SfxOptions,
     ThinkingLevel,
+    UpscaleOptions,
 )
 from app.ai.tools import AgentEvent, AgentMessage, ToolChoice, ToolSpec
 from app.core.security import SecretCipher
@@ -72,6 +77,8 @@ _PROVIDER_TYPES = {
     "gemini": GeminiProvider,
     "minimax": MiniMaxAudioProvider,
     "elevenlabs": ElevenLabsAudioProvider,
+    "self_hosted_image": SelfHostedImageToolProvider,
+    "stability": StabilityImageToolProvider,
 }
 
 
@@ -269,6 +276,29 @@ class _BoundModelProvider(LLMProvider):
                 raise
         raise failure()
 
+    async def remove_background(
+        self, image: ImageInput, model: str, *, options: RemoveBgOptions | None = None
+    ) -> GeneratedImage:
+        kwargs = {"options": options} if options is not None else {}
+        self._check(model, "image_tool")
+        try:
+            return await self._provider.remove_background(image, model, **kwargs)
+        except Exception as exc:
+            failure = _database_failure_type(exc)
+            if failure is None:
+                raise
+        raise failure()
+
+    async def upscale_image(self, image: ImageInput, model: str, *, options: UpscaleOptions) -> GeneratedImage:
+        self._check(model, "image_tool")
+        try:
+            return await self._provider.upscale_image(image, model, options=options)
+        except Exception as exc:
+            failure = _database_failure_type(exc)
+            if failure is None:
+                raise
+        raise failure()
+
 
 @dataclass(frozen=True, slots=True, repr=False)
 class BoundProvider:
@@ -288,7 +318,7 @@ class BoundProvider:
 def _checked_binding(binding: ModelBinding) -> None:
     """校验内部 dataclass 结构；不会替代发送屏障内的数据库重验。"""
     if type(binding) is project_ai_config.ResolvedProjectModel:
-        if binding.model_type not in ("text", "image", "video", "audio", "lip_sync"):
+        if binding.model_type not in ("text", "image", "video", "audio", "lip_sync", "image_tool"):
             raise CollaborationSendBlocked()
         project_ai_config.serialize_project_model(binding)
     elif type(binding) is project_ai_config.ResolvedSharedEmbedding:

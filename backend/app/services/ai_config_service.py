@@ -153,7 +153,7 @@ async def _resolve_create_api_key(
     """解析新建配置密钥：填写新值优先采用，否则按需复用本人源配置已保存密钥。"""
     provided_key = data.api_key.strip()
     if data.source_config_id is None:
-        if not provided_key and data.provider in {"kling", "sync", "elevenlabs"}:
+        if not provided_key and data.provider in {"kling", "sync", "elevenlabs", "stability"}:
             raise BadRequestError("请输入 API Key")
         return provided_key
     source = await get_config(db, user_id, data.source_config_id)
@@ -211,7 +211,7 @@ async def update_config(
         cfg.base_url = _clean_base_url(data.base_url)
     if data.clear_api_key:
         if cfg.provider not in EMPTY_KEY_ALLOWED_PROVIDERS:
-            raise BadRequestError("仅 OpenAI 兼容接口或自托管对口型服务支持清空密钥")
+            raise BadRequestError("仅 OpenAI 兼容接口或自托管服务支持清空密钥")
         cfg.api_key_enc = cipher.encrypt("")
     elif data.api_key:
         cfg.api_key_enc = cipher.encrypt(data.api_key.strip())
@@ -295,6 +295,7 @@ MODEL_TYPE_LABELS = {
     "video": "视频",
     "audio": "音频 / 配音",
     "lip_sync": "对口型",
+    "image_tool": "图像后处理",
 }
 
 
@@ -363,6 +364,8 @@ async def test_config(
         raise BadRequestError("请使用视频模型的「测试生成」")
     if cfg.model_type == "lip_sync":
         return await _test_lip_sync_config(cfg, cipher, allow_private=allow_private)
+    if cfg.model_type == "image_tool":
+        return await _test_image_tool_config(cfg, cipher, allow_private=allow_private)
     started = time.perf_counter()
     try:
         provider = await build_provider(cfg, cipher, factory, TEST_TIMEOUT_SECONDS, allow_private=allow_private)
@@ -551,6 +554,66 @@ async def _test_lip_sync_config(cfg: AIConfig, cipher: SecretCipher, *, allow_pr
     return AIConfigTestResult(
         ok=True,
         message=f"对口型配置校验通过（{cfg.provider} / {cfg.model}，传输模式：{transport_label}；不触发计费任务）",
+        latency_ms=_elapsed(started),
+    )
+
+
+def _describe_image_tool_capabilities(provider: str, model: str, declared: dict | None) -> str:
+    from app.ai.providers.image_tool import image_tool_capabilities
+
+    if declared is not None:
+        parts = []
+        if isinstance(declared.get("remove_background"), dict):
+            parts.append("抠图")
+        upscale = declared.get("upscale")
+        if isinstance(upscale, dict):
+            # 能力声明来自外部服务：结构不符时按未声明处理，不能让连通测试 500。
+            raw_scales = upscale.get("scales")
+            scales = [str(item) for item in raw_scales if type(item) is int] if isinstance(raw_scales, list) else []
+            fidelity = "，可调保真度" if upscale.get("fidelity") is True else ""
+            parts.append(f"超分 {'/'.join(scales) or '?'}x{fidelity}")
+        return f"服务声明能力：{'、'.join(parts) or '未声明可用操作'}"
+    capabilities = image_tool_capabilities(provider, model)
+    parts = []
+    if "remove_bg" in capabilities.operations:
+        parts.append("抠图")
+    if "upscale" in capabilities.operations:
+        fidelity = "，可调保真度" if capabilities.supports_fidelity else "，不支持保真度"
+        parts.append(f"超分 {'/'.join(str(item) for item in capabilities.scales)}x{fidelity}")
+    source = "未提供能力声明，按默认能力处理" if provider != "stability" else "按模型静态能力处理"
+    return f"{source}：{'、'.join(parts)}"
+
+
+async def _test_image_tool_config(cfg: AIConfig, cipher: SecretCipher, *, allow_private: bool) -> AIConfigTestResult:
+    """图像后处理不发起计费处理：校验密钥解密、端点安全、适配器构造与能力声明；
+    通用协议仅读取零成本的 ``GET /v1/images/capabilities``（未实现时按默认能力）。"""
+    from app.ai.providers.image_tool import GenericImageToolClient, StabilityImageToolProvider, image_tool_capabilities
+
+    started = time.perf_counter()
+    try:
+        api_key = cipher.decrypt(cfg.api_key_enc)
+    except ValueError as exc:
+        return AIConfigTestResult(ok=False, message=str(exc), latency_ms=_elapsed(started))
+    declared = None
+    try:
+        if not allow_private:
+            await ensure_endpoint_allowed(cfg.base_url)
+        image_tool_capabilities(cfg.provider, cfg.model)
+        if cfg.provider == "stability":
+            provider = StabilityImageToolProvider(api_key, cfg.base_url, TEST_TIMEOUT_SECONDS)
+            provider.follow_redirects = allow_private
+            provider.ensure_configured()
+        else:
+            client = GenericImageToolClient(
+                api_key, cfg.base_url, TEST_TIMEOUT_SECONDS, allow_private=allow_private, provider=cfg.provider,
+            )
+            declared = await client.probe_capabilities()
+    except AIProviderError as exc:
+        return AIConfigTestResult(ok=False, message=str(exc), latency_ms=_elapsed(started))
+    summary = _describe_image_tool_capabilities(cfg.provider, cfg.model, declared)
+    return AIConfigTestResult(
+        ok=True,
+        message=f"图像后处理配置校验通过（{cfg.provider} / {cfg.model}；{summary}；不触发计费处理）",
         latency_ms=_elapsed(started),
     )
 

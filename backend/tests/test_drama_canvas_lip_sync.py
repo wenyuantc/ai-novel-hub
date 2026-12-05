@@ -664,7 +664,7 @@ async def test_downstream_dag_lip_sync_blocks_normal_run_and_dedupes_auto_timeli
 
     # 5. 单书备份 v26 往返 + 伪改 v25 拒收
     backup = await _backup(client, env["project"]["id"])
-    assert (backup["version"], backup["app_schema"]) == (27, "0096")
+    assert (backup["version"], backup["app_schema"]) == (27, "0097")
     imported = await _import(client, backup)
     sid2 = (await client.get(f"{BASE}/projects/{imported['project']['id']}/series")).json()[0]["id"]
     cid2 = (await client.get(f"{BASE}/series/{sid2}/canvases")).json()[0]["id"]

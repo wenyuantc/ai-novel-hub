@@ -362,7 +362,7 @@ async def test_single_book_backup_v27_roundtrip_and_v26_smuggling_rejected(clien
 
     backup = await _backup(client, pid)
     assert (backup["version"], backup["app_schema"]) == (exporter.VERSION, exporter.APP_SCHEMA)
-    assert (backup["version"], backup["app_schema"]) == (27, "0096")
+    assert (backup["version"], backup["app_schema"]) == (27, "0097")
 
     # 往返导入保留音频设置且剥离 ai_config_id
     imported = await _import(client, backup)

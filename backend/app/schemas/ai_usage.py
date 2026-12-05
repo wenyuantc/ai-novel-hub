@@ -117,7 +117,9 @@ class UsageSummary(BaseModel):
     input_tokens: int
     cached_input_tokens: int
     output_tokens: int
+    # image_count 仅统计图片生成张数；图像后处理（image_tool）的处理次数单独汇总。
     image_count: int
+    image_tool_count: int = 0
     video_seconds: int
     audio_chars: int = 0
     audio_duration_ms: int = 0

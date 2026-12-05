@@ -28,17 +28,22 @@ from app.ai.providers.base import (
     GeneratedAudio,
     GeneratedImage,
     ImageCapabilityError,
+    ImageInput,
     ImageOptions,
     LLMProvider,
     ModelInfo,
     ModelListUnsupportedError,
     MusicOptions,
+    ProcessedImage,
+    RemoveBgOptions,
     SfxOptions,
     ThinkingLevel,
+    UpscaleOptions,
     describe_error,
     describe_tools_error,
 )
 from app.ai.providers.dispatch_hooks import current_dispatch_hooks, model_client_event_hooks
+from app.ai.providers.image_tool.self_hosted import generic_client
 from app.ai.providers.usage import ModelAttempt, may_request_usage_options, model_attempt, valid_usage_count
 from app.ai.tools import AgentEvent, AgentMessage, ToolCall, ToolChoice, ToolSpec
 
@@ -250,6 +255,16 @@ class OpenAICompatProvider(LLMProvider):
             raise AIProviderError(describe_error(exc)) from exc
         finally:
             await client.close()
+
+    async def remove_background(
+        self, image: ImageInput, model: str, *, options: RemoveBgOptions | None = None,
+    ) -> ProcessedImage:
+        """图像后处理配置：按通用图像后处理协议 v1 调用兼容网关（Base URL 必填）。"""
+        return await generic_client(self, "openai_compat").remove_background(image, model, options=options)
+
+    async def upscale_image(self, image: ImageInput, model: str, *, options: UpscaleOptions) -> ProcessedImage:
+        """图像后处理配置：按通用图像后处理协议 v1 调用兼容网关（Base URL 必填）。"""
+        return await generic_client(self, "openai_compat").upscale_image(image, model, options=options)
 
     async def _request_image(self, client, model: str, prompt: str, **options):
         async with model_attempt() as attempt:

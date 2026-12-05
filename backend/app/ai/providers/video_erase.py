@@ -6,12 +6,10 @@ import asyncio
 import base64
 import binascii
 import json
-import logging
 import math
 import os
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
-from contextvars import ContextVar
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,35 +18,20 @@ from uuid import uuid4
 import httpx
 from PIL import Image, ImageDraw, UnidentifiedImageError
 
-from app.ai.endpoint_guard import ensure_endpoint_allowed
 from app.ai.providers.base import AIProviderError
 from app.ai.providers.dispatch_hooks import model_client_event_hooks
+from app.ai.providers.private_http import FAILURE_STATES as _FAILURE_STATES
+from app.ai.providers.private_http import PRIVATE_HTTP_LOGGING as _private_http_logging
+from app.ai.providers.private_http import RUNNING_STATES as _RUNNING_STATES
+from app.ai.providers.private_http import SUCCESS_STATES as _SUCCESS_STATES
+from app.ai.providers.private_http import guard_target, same_origin
 from app.ai.providers.video.base import http_url, task_id
 from app.media import ffmpeg
 from app.media import service as media_service
 
-_RUNNING_STATES = frozenset({"queued", "pending", "running", "in_progress", "processing"})
-_SUCCESS_STATES = frozenset({"succeeded", "completed", "success", "done"})
-_FAILURE_STATES = frozenset({"failed", "error", "expired", "cancelled", "canceled"})
 _VIDEO_MIMES = frozenset({"video/mp4", "video/webm"})
 _BLOCK_SIZE = 64 * 1024
 _MAX_MASK_DATA_URL = 4_000_000
-_private_http_logging: ContextVar[bool] = ContextVar("video_erase_private_http_logging", default=False)
-
-
-class _PrivateHttpLogFilter(logging.Filter):
-    def filter(self, record: logging.LogRecord) -> bool:
-        # HTTPX INFO 含完整签名 URL；httpcore DEBUG 可含鉴权头及远端响应头。
-        # 仅屏蔽当前擦除操作的库日志，保留其他并行任务的 HTTP 诊断。
-        return not _private_http_logging.get()
-
-
-_private_http_log_filter = _PrivateHttpLogFilter()
-# 父 logger 的 filter 不会作用于子 logger，逐一覆盖锁定依赖实际使用的名字。
-for _logger_name in (
-    "httpx", "httpcore.connection", "httpcore.http11", "httpcore.http2", "httpcore.proxy", "httpcore.socks",
-):
-    logging.getLogger(_logger_name).addFilter(_private_http_log_filter)
 
 
 def _pixel_regions(width: int, height: int, regions: Sequence) -> list[dict[str, int]]:
@@ -140,16 +123,13 @@ class HttpVideoEraseProvider(VideoEraseProvider):
         )
 
     def _same_origin(self, url: str) -> bool:
-        original, target = httpx.URL(self.base_url), httpx.URL(url)
-        return (original.scheme, original.host, original.port) == (target.scheme, target.host, target.port)
+        return same_origin(self.base_url, url)
 
     async def _guard(self, url: str, *, api_request: bool) -> None:
         # 外部下载地址始终校验；私网开关只放行已配置服务与其同源轮询。
-        if not (api_request and self._same_origin(url) and self.allow_private):
-            try:
-                await ensure_endpoint_allowed(url)
-            except AIProviderError:
-                raise AIProviderError("视频擦除服务地址未通过安全校验，禁止访问本地或内网地址") from None
+        await guard_target(
+            self.base_url, url, api_request=api_request, allow_private=self.allow_private, label="视频擦除服务",
+        )
 
     @staticmethod
     def _check_status(response: httpx.Response) -> None:

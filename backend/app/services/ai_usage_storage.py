@@ -297,7 +297,8 @@ def _price_measurement(
     audio_char_price_nano: int | None = None, audio_second_price_nano: int | None = None,
     audio_call_price_nano: int | None = None,
 ) -> tuple[int | None, str]:
-    if model_type == "image":
+    if model_type in ("image", "image_tool"):
+        # 图像后处理按「每次处理」计价，复用图片单价与张数计量（一次处理计 1）。
         components = ((measurement.image_count, image_price_nano),)
         denominator = 1
     elif model_type in ("video", "lip_sync"):
@@ -386,7 +387,7 @@ def _validate_rates(
             valid = image_price_nano is None and (input_price_nano is not None or output_price_nano is not None)
         case "embedding":
             valid = input_price_nano is not None and output_price_nano is None and image_price_nano is None
-        case "image":
+        case "image" | "image_tool":
             valid = image_price_nano is not None and input_price_nano is None and output_price_nano is None
         case "video" | "lip_sync":
             valid = video_price_nano is not None and all(

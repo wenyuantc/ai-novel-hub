@@ -291,3 +291,9 @@ class DramaCanvasModelPreference(Base):
         ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True
     )
     lip_sync_config_id: Mapped[int | None] = mapped_column(ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True)
+    image_remove_bg_config_id: Mapped[int | None] = mapped_column(
+        ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True
+    )
+    image_upscale_config_id: Mapped[int | None] = mapped_column(
+        ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True
+    )

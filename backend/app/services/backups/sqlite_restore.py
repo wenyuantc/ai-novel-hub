@@ -71,6 +71,31 @@ def _check_has_audio_call_constraint(ddl: str | None, column: str) -> bool:
     )
 
 
+def _check_has_image_tool_rate_shape(ddl: str | None) -> bool:
+    body = _extract_named_check(ddl, "ck_ai_model_prices_rate_shape")
+    if body is None:
+        return False
+    return re.search(r"\bmodel_type\s*=\s*'image_tool'", body, flags=re.IGNORECASE) is not None
+
+
+def _preference_columns_linked(db: sqlite3.Connection, columns: tuple[str, ...]) -> tuple[bool, bool]:
+    """返回（每列都有指向 ai_configs 的 SET NULL 外键，每列都有单列索引）。"""
+    pref_fks = db.execute("PRAGMA foreign_key_list(drama_canvas_model_preferences)").fetchall()
+    pref_indexes = db.execute("PRAGMA index_list(drama_canvas_model_preferences)").fetchall()
+    indexed_single_cols = {
+        tuple(col_row[2] for col_row in db.execute(f'PRAGMA index_info("{idx_row[1]}")').fetchall())
+        for idx_row in pref_indexes
+    }
+    has_fks = all(
+        any(
+            row[2] == "ai_configs" and row[3] == col and row[4] == "id" and (row[6] or "").upper() == "SET NULL"
+            for row in pref_fks
+        )
+        for col in columns
+    )
+    return has_fks, all((col,) in indexed_single_cols for col in columns)
+
+
 def _snapshot_revision(path: Path) -> str:
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
@@ -160,6 +185,17 @@ def _snapshot_revision(path: Path) -> str:
                     raise ValueError("快照的短剧画布配乐/音效模型偏好外键约束不完整")
                 if (col,) not in indexed_single_cols:
                     raise ValueError("快照的短剧画布配乐/音效模型偏好索引缺失")
+        image_tool_pref_cols = ("image_remove_bg_config_id", "image_upscale_config_id")
+        if canvas_preferences in tables:
+            present_image_tool_pref = set(image_tool_pref_cols) & pref_actual_columns
+            if present_image_tool_pref != (set(image_tool_pref_cols) if int(revision) >= 97 else set()):
+                raise ValueError("快照的短剧画布抠图/超分模型偏好列与迁移版本不一致")
+        if canvas_preferences in tables and int(revision) >= 97:
+            has_fks, has_indexes = _preference_columns_linked(db, image_tool_pref_cols)
+            if not has_fks:
+                raise ValueError("快照的短剧画布抠图/超分模型偏好外键约束不完整")
+            if not has_indexes:
+                raise ValueError("快照的短剧画布抠图/超分模型偏好索引缺失")
         if int(revision) >= 82 and {"ai_external_jobs", "ai_model_prices", "ai_usage_calls"} <= tables:
             ext_ddl = db.execute(
                 "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ai_external_jobs'"
@@ -213,6 +249,14 @@ def _snapshot_revision(path: Path) -> str:
             )
             if any(actual != expect_audio_pricing for actual in audio_checks):
                 raise ValueError("快照的音频计价与用量约束和迁移版本不一致")
+            image_tool_checks = (
+                _check_has_image_tool_rate_shape(price_ddl[0] if price_ddl else None),
+                _check_allows_literal(
+                    call_ddl[0] if call_ddl else None, "ck_ai_usage_calls_model_type", "model_type", "image_tool"
+                ),
+            )
+            if any(actual != (int(revision) >= 97) for actual in image_tool_checks):
+                raise ValueError("快照的图像后处理模型计费约束和迁移版本不一致")
         community_plugins = {
             "community_plugin_sources": {
                 "id", "name", "repo", "branch", "index_path", "token_encrypted", "enabled", "cached_index",

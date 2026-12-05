@@ -67,6 +67,65 @@ class GeneratedImage:
     mime_type: str
 
 
+ImageToolOperation = Literal["remove_bg", "upscale"]
+UpscaleScale = Literal[2, 4]
+
+
+@dataclass(frozen=True)
+class RemoveBgOptions:
+    """专有抠图选项：输出始终为与输入同尺寸、带 Alpha 通道的 PNG。"""
+
+    output_format: Literal["png"] = "png"
+
+
+@dataclass(frozen=True)
+class UpscaleOptions:
+    """专有超分选项：fidelity 为 None 表示使用服务默认（协议默认 1.0 最保真）。"""
+
+    scale: UpscaleScale = 2
+    fidelity: float | None = None
+    prompt: str = ""
+
+
+@dataclass(frozen=True)
+class ImageToolCapabilities:
+    """图像后处理适配器能力声明；不支持的选项须在受理阶段显式拒收，禁止静默丢弃。
+
+    - ``max_input_pixels`` / ``max_input_side``：超限时 ``oversize_input`` 决定先等比缩小（downscale）或拒收（reject）；
+    - ``native_scale``：服务固定原生倍率（如 Stability fast 固定 4 倍），None 表示精确按请求倍率输出；
+    - ``max_native_output_pixels``：按目标像素输出的服务（约 4MP），用于估算能否达到平台目标尺寸；
+    - ``exact_output``：True 表示原生输出必须严格等于 输入×倍率（±1px），否则判失败。
+    """
+
+    operations: tuple[ImageToolOperation, ...] = ("remove_bg", "upscale")
+    scales: tuple[int, ...] = (2, 4)
+    supports_fidelity: bool = True
+    max_input_pixels: int | None = None
+    max_input_side: int | None = None
+    min_input_side: int = 1
+    min_input_pixels: int = 1
+    oversize_input: Literal["downscale", "reject"] = "downscale"
+    max_aspect_ratio: float | None = None
+    remove_bg_max_input_pixels: int | None = None
+    remove_bg_min_input_side: int = 1
+    remove_bg_min_input_pixels: int = 1
+    native_scale: int | None = None
+    max_native_output_pixels: int | None = None
+    exact_output: bool = True
+    max_output_long_edge: int = 4096
+
+
+@dataclass(frozen=True)
+class ProcessedImage(GeneratedImage):
+    """图像后处理结果：已规整到平台目标尺寸并编码；附带原生输出与输入缩放元数据供结果 params 记录。"""
+
+    width: int = 0
+    height: int = 0
+    native_width: int | None = None
+    native_height: int | None = None
+    input_downscaled: bool = False
+
+
 @dataclass(frozen=True)
 class AudioOptions:
     voice: str | None = None
@@ -174,6 +233,20 @@ class LLMProvider(ABC):
     ) -> GeneratedAudio:
         """根据文本描述生成环境或动作音效。失败时抛 AIProviderError。"""
         raise AIProviderError("该提供方不支持环境音效生成，请在「模型配置」中换用 ElevenLabs 或 OpenAI 兼容音频模型")
+
+    async def remove_background(
+        self, image: ImageInput, model: str, *, options: RemoveBgOptions | None = None
+    ) -> GeneratedImage:
+        """专有抠图：返回与输入同尺寸、带透明通道的图片。失败时抛 AIProviderError。"""
+        raise AIProviderError(
+            "该提供方不支持专有抠图，请在「模型配置」中添加图像后处理模型（OpenAI 兼容、自托管或 Stability AI）"
+        )
+
+    async def upscale_image(self, image: ImageInput, model: str, *, options: UpscaleOptions) -> GeneratedImage:
+        """专有 AI 超分：返回规整到目标倍率（长边上限 4096）的图片。失败时抛 AIProviderError。"""
+        raise AIProviderError(
+            "该提供方不支持专有超分，请在「模型配置」中添加图像后处理模型（OpenAI 兼容、自托管或 Stability AI）"
+        )
 
 
 def split_system(messages: list[ChatMessage]) -> tuple[str, list[ChatMessage]]:

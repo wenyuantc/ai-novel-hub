@@ -19,12 +19,15 @@ from app.ai.providers.base import (
     ChatMessage,
     GeneratedAudio,
     GeneratedImage,
+    ImageInput,
     ImageOptions,
     LLMProvider,
     ModelInfo,
     MusicOptions,
+    RemoveBgOptions,
     SfxOptions,
     ThinkingLevel,
+    UpscaleOptions,
 )
 from app.ai.providers.dispatch_hooks import current_dispatch_hooks
 from app.ai.providers.usage import ModelUsage, model_attempt, observe_model_usage
@@ -179,7 +182,8 @@ async def record_operation(
     if binding is None or model != binding.identity.model:
         yield None
         return
-    if binding.identity.model_type == "image":
+    if binding.identity.model_type in ("image", "image_tool"):
+        # 图像后处理按「每次处理」复用图片单价与张数计量，发送前同样按一次估价预检预算。
         from app.services.ai_media_billing import check_image_budget
 
         async with binding.sessionmaker() as db:
@@ -347,6 +351,15 @@ class _MeteredProvider(LLMProvider):
             lambda: self._provider.generate_sfx(prompt, model, **kwargs),
             audio_context=audio_context,
         )
+
+    async def remove_background(
+        self, image: ImageInput, model: str, *, options: RemoveBgOptions | None = None
+    ) -> GeneratedImage:
+        kwargs = {"options": options} if options is not None else {}
+        return await self._call(model, lambda: self._provider.remove_background(image, model, **kwargs))
+
+    async def upscale_image(self, image: ImageInput, model: str, *, options: UpscaleOptions) -> GeneratedImage:
+        return await self._call(model, lambda: self._provider.upscale_image(image, model, options=options))
 
     async def list_models(self) -> list[ModelInfo]:
         return await self._provider.list_models()
