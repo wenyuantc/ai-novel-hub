@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 103
-- **Last Active**: 2026-12-04
+- **Total Sessions**: 104
+- **Last Active**: 2026-12-06
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1141 | Active |
+| `journal-2.md` | ~1166 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 104 | 2026-12-06 | 图像工坊专业模型升级（专有抠图、AI 超分与分屏对比） | `ef0d577`, `262cbd9`, `89672f0`, `b91ddfe` | `main` |
 | 103 | 2026-12-04 | AI 音乐与环境音效生成及音频三单位计价 (TODO 41) | `cde8239`, `4a83ee8`, `e127fd4`, `8f673e2` | `main` |
 | 102 | 2026-12-04 | 完成画布独立对口型（Lip-sync）与后配音口型同步 | `75f2abf`, `deabbdf`, `161c415`, `8c19511`, `666522c` | `main` |
 | 101 | 2026-12-03 | 3D 导演台关键帧打斗动画、FFmpeg 预演 MP4、悬浮 AI 搭景与双模式全屏 | `7c1b755`, `3012246`, `7c6ae24`, `a4c51fd` | `main` |

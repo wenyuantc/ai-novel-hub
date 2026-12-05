@@ -1139,3 +1139,28 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 104: 图像工坊专业模型升级（专有抠图、AI 超分与分屏对比）
+<!-- trellis-session: v=2 fp=26663eadaf1e75b1 -->
+
+**Date**: 2026-12-06
+**Task**: 图像工坊专业模型升级（专有抠图、AI 超分与分屏对比）
+**Branch**: `main`
+
+### Summary
+
+完成 TODO #42：新增 image_tool 图像后处理模型类型（openai_compat / self_hosted_image / Stability），通用图像后处理协议 v1 与 Stability 适配器，按次计价与 image_tool_count；迁移 0097（APP_SCHEMA 0097，单书备份保持 v27）；画布精修 engine 分叉、抠图/超分子槽位、超分 2x/4x 与保真度、Inpaint 内侧羽化；前端工坊等待+分屏对比、历史对比源图、作者授权回退与描述词禁用；README/规范/TODOS 同步，新增 #45 SAM 待办。门禁：ruff 通过，pytest 8796 通过/178 跳过/1 既有失败（test_drama_plugin_settings_canvas 调用已改名的 _build_graph_ops），前端 lint/build/vitest 2562 通过。未验证：真实 Stability/自托管视觉效果、fast/creative 输出尺寸、PostgreSQL 迁移、浏览器手工走查。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `ef0d577` | feat(db,ai): add image_tool model type, migration 0097, generic/Stability post-processing providers and per-call pricing |
+| `262cbd9` | feat(drama): image studio proprietary engine, 2x/4x upscale with fidelity and feathered inpaint |
+| `89672f0` | feat(frontend): image_tool config and pricing UI, canvas sub-slots, studio wait-and-compare and feather preview |
+| `b91ddfe` | docs(spec,todos): document image_tool post-processing models, generic protocol v1 and image studio upgrades |
+
+### Status
+
+[OK] **Completed**
