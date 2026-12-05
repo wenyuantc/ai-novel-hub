@@ -500,7 +500,19 @@ export interface CanvasImageEditRequest {
   focal?: FocalLengthKey
   keep_subject?: boolean
   lighting?: CanvasLightingSettings
+  /** 处理引擎：仅 upscale / remove_bg 可为 tool（专有图像后处理模型，ai_config_id 指向 image_tool 配置）；默认 model */
+  engine?: ImageEditEngine
+  /** 超分倍率（仅 upscale，默认 2） */
+  scale?: UpscaleScale
+  /** 超分保真度 0–1（仅 upscale）；null / 省略 = 服务或模型默认 */
+  fidelity?: number | null
+  /** Inpaint 蒙版羽化半径（仅 inpaint，0–64px，默认 0 = 硬边） */
+  feather_px?: number
 }
+
+/** 图像精修处理引擎：model = 图片生成模型重绘（现状）；tool = 专有图像后处理模型 */
+export type ImageEditEngine = 'model' | 'tool'
+export type UpscaleScale = 2 | 4
 
 export interface CanvasImageEditOut {
   node_id: string

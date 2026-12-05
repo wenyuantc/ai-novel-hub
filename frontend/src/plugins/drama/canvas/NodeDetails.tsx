@@ -9,6 +9,7 @@ import {
   CommentOutlined,
   CopyOutlined,
   DeleteOutlined,
+  DiffOutlined,
   IdcardOutlined,
   PlusCircleOutlined,
   ReloadOutlined,
@@ -50,7 +51,9 @@ import { useAIConfigStore } from '../../../stores/aiConfigs'
 import { formatTime } from '../../../utils/time'
 import { canvasApi } from './api'
 import { useDramaSettings } from '../settings'
+import CanvasImageCompareModal from './CanvasImageCompareModal'
 import { CanvasNoteEditor } from './CanvasNoteNode'
+import { historyEditInfo, type HistoryEditInfo } from './imageStudio'
 import { describeLightingRig } from './lighting'
 import {
   AUDIO_BGM_STYLE_OPTIONS,
@@ -293,6 +296,7 @@ export default function NodeDetailsPanel({
   const [resultsVersion, setResultsVersion] = useState(0)
   const [inputs, setInputs] = useState<CanvasInputsPreview | null>(null)
   const [playingResultId, setPlayingResultId] = useState<number | null>(null)
+  const [compareInfo, setCompareInfo] = useState<HistoryEditInfo | null>(null)
 
   const targetModelType = node.type === 'script' ? 'text' : node.type
   const matchingConfigs = useMemo(
@@ -1412,6 +1416,7 @@ export default function NodeDetailsPanel({
                 {results.map((item) => {
                   const isCurrent = node.current_result_id === item.id
                   const itemRunning = item.status === 'pending' || item.status === 'generating'
+                  const editInfo = item.kind === 'image' ? historyEditInfo(item) : null
                   return (
                     <div
                       key={item.id}
@@ -1429,6 +1434,18 @@ export default function NodeDetailsPanel({
                             <Tag color={resolveAudioResultMode(item) === 'bgm' ? 'purple' : resolveAudioResultMode(item) === 'sfx' ? 'cyan' : 'magenta'}>
                               {AUDIO_MODE_LABELS[resolveAudioResultMode(item)]}
                             </Tag>
+                          )}
+                          {editInfo && (
+                            <Tag color="blue">
+                              {editInfo.modeLabel}
+                              {editInfo.scaleLabel ? ` ${editInfo.scaleLabel}` : ''}
+                            </Tag>
+                          )}
+                          {editInfo?.toolEngine && <Tag color="geekblue">专有引擎</Tag>}
+                          {editInfo?.featherSkipped && (
+                            <Tooltip title="结果与源图宽高比偏差过大，已跳过羽化合成并保留模型输出">
+                              <Tag color="warning">未羽化</Tag>
+                            </Tooltip>
                           )}
                           {typeof item.params.erase_mode === 'string' && <Tag color="processing">擦除</Tag>}
                           {item.params.fingerprint_kind === 'lip_sync' && <Tag color="purple">对口型</Tag>}
@@ -1490,6 +1507,18 @@ export default function NodeDetailsPanel({
                         <div className="drama-canvas-node-error">{item.error_message}</div>
                       )}
 
+                      {/* 「对比源图」只读查看，查看者同样可用 */}
+                      {editInfo?.canCompare && (
+                        <Button
+                          size="small"
+                          icon={<DiffOutlined />}
+                          style={{ alignSelf: 'flex-start' }}
+                          onClick={() => setCompareInfo(editInfo)}
+                        >
+                          对比源图
+                        </Button>
+                      )}
+
                       {capabilities.canEdit && !itemRunning && (
                         <Space wrap size={4}>
                           {item.status === 'ready' && !isCurrent && (
@@ -1533,6 +1562,9 @@ export default function NodeDetailsPanel({
             )}
           </div>
         </>
+      )}
+      {compareInfo && (
+        <CanvasImageCompareModal open info={compareInfo} onClose={() => setCompareInfo(null)} />
       )}
     </div>
   )

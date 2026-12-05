@@ -88,6 +88,20 @@ export function usageCount(value: number | null, source: UsageSource): string {
   return `${value.toLocaleString('zh-CN')}（${source === 'provider' ? '模型返回' : '估算'}）`
 }
 
+/** 图像后处理的行级用量：「处理 N 次」，并标明来源（模型返回 / 估算）。 */
+export function imageToolUsageLabel(count: number | null, source: UsageSource): string {
+  if (count === null || source === 'unknown') return '处理次数未知'
+  return `处理 ${count.toLocaleString('zh-CN')} 次${source === 'provider' ? '' : '（估算）'}`
+}
+
+/** 汇总中的图片张数与图像后处理次数分开展示，避免把「次」混入「张」。 */
+export function imageSummaryLabel(imageCount: number, imageToolCount: number): string | null {
+  const parts: string[] = []
+  if (imageCount > 0) parts.push(`图片 ${imageCount.toLocaleString('zh-CN')} 张`)
+  if (imageToolCount > 0) parts.push(`图像后处理 ${imageToolCount.toLocaleString('zh-CN')} 次`)
+  return parts.length ? `已记录${parts.join('，')}` : null
+}
+
 /** Decimal 字符串原样发送，金额上下界同时检查整数与小数位。 */
 export function validUsageDecimal(value: string, maximum: number, allowZero = true): boolean {
   if (!/^\d{1,10}(?:\.\d{1,9})?$/.test(value)) return false

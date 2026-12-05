@@ -20,7 +20,17 @@ import {
   matchTaskToNodeIds,
   type NodeTaskState,
 } from './taskState'
+import type { CanvasTaskStatusOutcome } from './imageStudio'
 import type { CanvasNode } from './types'
+
+/** 画布任务跟踪结束结果：成功时 result 为后端终态载荷（图片任务为 {result_id, node_id, kind, media_object_id}）。 */
+export interface CanvasTaskOutcome {
+  status: CanvasTaskStatusOutcome
+  result: unknown
+  detail: string
+}
+
+const DETACHED: CanvasTaskOutcome = { status: 'detached', result: null, detail: '' }
 
 export interface UnmappedCanvasTask {
   key: string
@@ -34,6 +44,8 @@ interface TrackedStream {
   identity: Pick<Task, 'id' | 'task_key'>
   controller: AbortController
   projectScope: ReturnType<typeof captureProjectFailureForRequest> | null
+  /** 本次订阅的结束结果；trackSubmittedTask 遇到已被接续的同一任务时复用，避免误报 detached */
+  outcome?: Promise<CanvasTaskOutcome>
 }
 
 function taskInstanceKey(task: Pick<Task, 'id' | 'task_key'>): string {
@@ -119,15 +131,15 @@ export function useCanvasTasks({
     }
   }, [resetAll])
 
-  const followTask = useCallback(
+  const runFollow = useCallback(
     async (
       initial: Task,
       mappedNodeId: string | null,
       aliases: readonly string[] = [],
-    ): Promise<'done' | 'failed' | 'cancelled' | 'interrupted' | 'detached'> => {
-      if (!hasTaskIdentity(initial)) return 'detached'
+    ): Promise<CanvasTaskOutcome> => {
+      if (!hasTaskIdentity(initial)) return DETACHED
       const key = taskInstanceKey(initial)
-      if (controllersRef.current.has(key)) return 'detached'
+      if (controllersRef.current.has(key)) return DETACHED
 
       const gen = generationRef.current
       const identity = { id: initial.id, task_key: initial.task_key }
@@ -220,21 +232,24 @@ export function useCanvasTasks({
           controller.signal,
           { projectFailure },
         )
-        if (!isCurrent()) return 'detached'
+        if (!isCurrent()) return DETACHED
         if ((end.status === 'failed' || end.status === 'interrupted') && end.detail) {
           setTaskError(end.detail)
         }
         refreshRef.current()
-        if (end.status === 'succeeded') return 'done'
-        if (end.status === 'failed' || end.status === 'cancelled' || end.status === 'interrupted') {
-          return end.status
+        if (end.status === 'succeeded') {
+          return { status: 'done', result: end.unpublished ? null : end.result, detail: end.unpublished ? end.detail : '' }
         }
-        return 'detached'
+        if (end.status === 'failed' || end.status === 'cancelled' || end.status === 'interrupted') {
+          return { status: end.status, result: null, detail: end.detail }
+        }
+        return DETACHED
       } catch (err) {
-        if (isAbortError(err) || controller.signal.aborted || !isCurrent()) return 'detached'
-        setTaskError(errorMessage(err))
+        if (isAbortError(err) || controller.signal.aborted || !isCurrent()) return DETACHED
+        const detail = errorMessage(err)
+        setTaskError(detail)
         refreshRef.current()
-        return 'failed'
+        return { status: 'failed', result: null, detail }
       } finally {
         if (gen === generationRef.current && controllersRef.current.get(key)?.controller === controller) {
           controllersRef.current.delete(key)
@@ -244,6 +259,19 @@ export function useCanvasTasks({
       }
     },
     [],
+  )
+
+  /** 订阅任务直到终态；runFollow 在首个 await 前同步登记跟踪项，这里把结束 Promise 挂到新登记项上供复用。 */
+  const followTask = useCallback(
+    (initial: Task, mappedNodeId: string | null, aliases: readonly string[] = []): Promise<CanvasTaskOutcome> => {
+      const outcome = runFollow(initial, mappedNodeId, aliases)
+      if (hasTaskIdentity(initial)) {
+        const entry = controllersRef.current.get(taskInstanceKey(initial))
+        if (entry && entry.outcome === undefined) entry.outcome = outcome
+      }
+      return outcome
+    },
+    [runFollow],
   )
 
   /** 首次加载画布后自动接续该画布下仍在排队或运行中的任务。 */
@@ -290,7 +318,7 @@ export function useCanvasTasks({
       submit: () => Promise<Task>,
       waitForCompletion = false,
       options: { requiresAI?: boolean; resolveNodeIds?: (task: Task) => readonly string[] } = {},
-    ): Promise<'done' | 'failed' | 'cancelled' | 'interrupted' | 'detached'> => {
+    ): Promise<CanvasTaskStatusOutcome> => {
       const requiresAI = options.requiresAI ?? true
       if (!canEditRef.current() || (requiresAI && !canUseAIRef.current())) return 'detached'
       if (submittingRef.current.has(nodeId)) return 'detached'
@@ -300,7 +328,7 @@ export function useCanvasTasks({
       submittingRef.current = nextSub
       setSubmittingNodes(nextSub)
       setTaskError('')
-      let followPromise: Promise<'done' | 'failed' | 'cancelled' | 'interrupted' | 'detached'>
+      let followPromise: Promise<CanvasTaskOutcome>
       try {
         const task = await submit()
         if (gen !== generationRef.current || !canEditRef.current() || (requiresAI && !canUseAIRef.current())) {
@@ -323,19 +351,20 @@ export function useCanvasTasks({
           setSubmittingNodes(cleared)
         }
       }
-      return waitForCompletion ? followPromise : 'done'
+      return waitForCompletion ? (await followPromise).status : 'done'
     },
     [followTask],
   )
 
   /**
-   * 显式登记由 edit-image / character-sheet 等接口返回的已入队任务：
-   * - 若短任务在响应返回前已达终态，直接刷新画布（并暴露错误）绝不卡在 pending；
-   * - 若仍处于排队/运行中，立即进入全局任务追踪并建立 SSE 订阅。
+   * 显式登记由 edit-image / character-sheet 等接口返回的已入队任务，并返回跟踪结束的 Promise（调用方可忽略）：
+   * - 若短任务在响应返回前已达终态，直接刷新画布（并暴露错误）绝不卡在 pending；此时 result 为 null，
+   *   需要结果的调用方应按任务 ID 从节点历史结果中读取（TaskOut 不含 result）；
+   * - 若仍处于排队/运行中，立即进入全局任务追踪并建立 SSE 订阅，结束时带回终态载荷。
    */
   const trackSubmittedTask = useCallback(
-    (task: Task | null | undefined, nodeId: string, aliases: readonly string[] = []) => {
-      if (!task || !hasTaskIdentity(task) || !canEditRef.current()) return
+    (task: Task | null | undefined, nodeId: string, aliases: readonly string[] = []): Promise<CanvasTaskOutcome> => {
+      if (!task || !hasTaskIdentity(task) || !canEditRef.current()) return Promise.resolve(DETACHED)
       useTasksStore.getState().track(task)
       if (
         task.status === 'succeeded' ||
@@ -347,10 +376,19 @@ export function useCanvasTasks({
           setTaskError(task.error)
         }
         refreshRef.current()
-        return
+        return Promise.resolve({
+          status: task.status === 'succeeded' ? 'done' : task.status,
+          result: null,
+          detail: task.error,
+        })
       }
-      if (!canFollowCanvasTask(task, { canEdit: canEditRef.current(), canUseAI: canUseAIRef.current() })) return
-      void followTask(task, nodeId, aliases)
+      if (!canFollowCanvasTask(task, { canEdit: canEditRef.current(), canUseAI: canUseAIRef.current() })) {
+        return Promise.resolve(DETACHED)
+      }
+      // 自动接续（syncActiveTasks）可能已抢先订阅同一任务：复用其结束结果，而不是返回 detached
+      const existing = controllersRef.current.get(taskInstanceKey(task))?.outcome
+      if (existing) return existing
+      return followTask(task, nodeId, aliases)
     },
     [followTask],
   )

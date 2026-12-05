@@ -570,7 +570,7 @@ export const ImageCanvasNode = memo(function ImageCanvasNode({ data, selected }:
               </button>
               {actions.capabilities.canGenerate && !isRunning && (
                 <div className="drama-canvas-image-hover-bar nodrag nopan">
-                  <Tooltip title="图像精修（局部重绘 / 扩图 / 2x 放大 / 透明抠图）">
+                  <Tooltip title="图像精修（局部重绘 / 扩图 / AI 超分 / 透明抠图）">
                     <button
                       type="button"
                       className="drama-canvas-image-mini-btn"

@@ -202,6 +202,19 @@ export interface CanvasLightingPalette {
   badgeBorder: string
 }
 
+/** 图像工坊分屏对比（处理前 / 处理后）的舞台、透明棋盘格与分割线配色 */
+export interface CanvasComparePalette {
+  stageBg: string
+  checkerLight: string
+  checkerDark: string
+  divider: string
+  handleBg: string
+  handleBorder: string
+  handleText: string
+  labelBg: string
+  labelText: string
+}
+
 export interface ChartPalette {
   primary: string
   success: string
@@ -230,6 +243,8 @@ export interface ChartPalette {
   canvasComments: CanvasCommentPalette
   /** 专业摄影电影布光舞台配色 */
   canvasLighting: CanvasLightingPalette
+  /** 图像工坊分屏对比配色 */
+  canvasCompare: CanvasComparePalette
   /** 轻量 WebGL 3D 导演台配色（视口、白模、骨骼偶与机位视锥唯一色彩源） */
   canvasStage3d: CanvasStage3DPalette
 }
@@ -310,6 +325,17 @@ const LIGHT: ChartPalette = {
     badgeBg: 'rgba(217, 119, 36, 0.12)',
     badgeText: '#8c4c14',
     badgeBorder: 'rgba(217, 119, 36, 0.34)',
+  },
+  canvasCompare: {
+    stageBg: '#eceee6',
+    checkerLight: '#ffffff',
+    checkerDark: '#d9ddd3',
+    divider: '#fffefb',
+    handleBg: '#285548',
+    handleBorder: '#fffefb',
+    handleText: '#fffef9',
+    labelBg: 'rgba(40, 59, 51, 0.72)',
+    labelText: '#fffef9',
   },
   canvasStage3d: {
     viewportBg: '#e9ede6',
@@ -453,6 +479,17 @@ const DARK: ChartPalette = {
     badgeBg: 'rgba(243, 164, 71, 0.16)',
     badgeText: '#f5be78',
     badgeBorder: 'rgba(243, 164, 71, 0.4)',
+  },
+  canvasCompare: {
+    stageBg: '#161c19',
+    checkerLight: '#3a4540',
+    checkerDark: '#29322c',
+    divider: '#e5eadf',
+    handleBg: '#a9c6af',
+    handleBorder: '#1f3028',
+    handleText: '#1f3028',
+    labelBg: 'rgba(15, 20, 17, 0.72)',
+    labelText: '#e5eadf',
   },
   canvasStage3d: {
     viewportBg: '#18201d',

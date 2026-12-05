@@ -35,6 +35,7 @@ const CONFIGS: AIConfig[] = [
   makeConfig(3, 'video', '主力视频', 'seedance-1', true),
   makeConfig(4, 'audio', '主力配音', 'tts-1-hd', true),
   makeConfig(5, 'lip_sync', '主力对口型', 'kling-lip-sync', true),
+  makeConfig(6, 'image_tool', '专业抠图', 'birefnet-portrait', true),
 ]
 
 function renderBar(settings: CanvasModelSettingsState) {
@@ -71,6 +72,12 @@ it('画布顶部展示文本、图片、视频、音频与对口型五类模型�
   }
   expect(html).not.toContain('向量模型')
   expect(html).toContain('配乐/音效')
+  // 图片槽位旁的抠图 / 超分细分入口；image_tool 不作为独立主槽位
+  expect(html).toContain('抠图/超分')
+  expect(html).toContain('data-subslot-trigger="image_tool"')
+  expect(html).toContain('aria-label="scissor"')
+  expect(html).not.toContain('data-model-type="image_tool"')
+  expect(html).not.toContain('图像后处理')
   expect(html).toContain('保存中')
   expect(html).toContain('/settings/ai')
   expect(html).toContain('模型配置')
@@ -92,4 +99,23 @@ it('偏好失配槽位展示配置待确认并给出重读与清除操作，同�
   expect(html).toContain('清除')
   expect(html).toContain('画布模型选择未确认')
   expect(html).toContain('重新读取')
+})
+
+it('抠图/超分子槽位失配时在图片槽位旁给出待确认提示，主槽位不受影响', () => {
+  const html = renderBar({
+    values: { text: 1, image: 2, video: null, audio: 4, lip_sync: null, image_remove_bg: 99, image_upscale: null },
+    ready: true,
+    saving: false,
+    unavailable: ['image_remove_bg'],
+    error: '',
+    reload: vi.fn(),
+    change: vi.fn(),
+    binding: { ready: true, unavailable: ['image_remove_bg'], configFor: () => undefined, reload: vi.fn() },
+  })
+  expect(html).toContain('data-subslot-trigger="image_tool"')
+  expect(html).toContain('aria-label="配置专有抠图与超分模型"')
+  // 失配时触发按钮改用警示图标，主槽位仍是正常选择器
+  expect(html).toContain('aria-label="exclamation-circle"')
+  expect(html).not.toContain('aria-label="scissor"')
+  expect(html).not.toContain('配置待确认')
 })

@@ -5,6 +5,7 @@ import {
   FileTextOutlined,
   PictureOutlined,
   ReloadOutlined,
+  ScissorOutlined,
   SettingOutlined,
   SoundOutlined,
   VideoCameraOutlined,
@@ -16,7 +17,12 @@ import { MODEL_TYPE_LABELS, PROVIDER_LABELS } from '../../../api/aiConfigs'
 import type { AIConfig } from '../../../api/types'
 import { useAIModelSource } from '../../../hooks/useAIModelSource'
 import { useAIConfigStore } from '../../../stores/aiConfigs'
-import { CANVAS_MODEL_TYPES, type CanvasModelSlot as CanvasModelSlotKey, type CanvasModelType } from './canvasModels'
+import {
+  CANVAS_MODEL_TYPES,
+  type CanvasModelSlot as CanvasModelSlotKey,
+  type CanvasModelType,
+  type ImageToolSlot,
+} from './canvasModels'
 import type { CanvasModelSettingsState } from './useCanvasModelSettings'
 
 const TYPE_ICONS: Record<CanvasModelType, ReactNode> = {
@@ -27,7 +33,9 @@ const TYPE_ICONS: Record<CanvasModelType, ReactNode> = {
   lip_sync: <AudioOutlined aria-hidden="true" />,
 }
 
-const AUDIO_SUB_SLOTS: ReadonlyArray<{ slot: 'audio_bgm' | 'audio_sfx'; label: string; hint: string }> = [
+type SubSlotItem<S extends CanvasModelSlotKey> = { slot: S; label: string; hint: string }
+
+const AUDIO_SUB_SLOTS: ReadonlyArray<SubSlotItem<'audio_bgm' | 'audio_sfx'>> = [
   {
     slot: 'audio_bgm',
     label: '配乐模型（BGM）',
@@ -37,6 +45,20 @@ const AUDIO_SUB_SLOTS: ReadonlyArray<{ slot: 'audio_bgm' | 'audio_sfx'; label: s
     slot: 'audio_sfx',
     label: '音效模型（SFX）',
     hint: '用于「SFX 音效」模式；留空则自动跟随主「音频 / 配音」槽位。',
+  },
+]
+
+/** 图片槽位旁的专有后处理细分槽位（类型 image_tool），供图像工坊「专有后处理模型」引擎使用。 */
+const IMAGE_TOOL_SUB_SLOTS: ReadonlyArray<SubSlotItem<ImageToolSlot>> = [
+  {
+    slot: 'image_remove_bg',
+    label: '抠图模型',
+    hint: '用于图像工坊「透明抠图」的专有引擎；留空时使用默认图像后处理模型，不回退图片主槽位。',
+  },
+  {
+    slot: 'image_upscale',
+    label: '超分模型',
+    hint: '用于图像工坊「AI 超分」的专有引擎；留空时使用默认图像后处理模型，不回退图片主槽位。',
   },
 ]
 
@@ -54,13 +76,14 @@ function formatConfigTooltip(prefix: string, cfg: AIConfig): string {
   return `${prefix}：${cfg.name}（${provider} · ${cfg.model}）`
 }
 
-function AudioSubSlotSelector({
+function SubSlotSelector({
   slot,
   label,
   hint,
   configs,
   loadingCatalog,
   settings,
+  placeholder,
 }: {
   slot: CanvasModelSlotKey
   label: string
@@ -68,6 +91,7 @@ function AudioSubSlotSelector({
   configs: readonly AIConfig[]
   loadingCatalog: boolean
   settings: CanvasModelSettingsState
+  placeholder: string
 }) {
   const isUnavailable = settings.unavailable.includes(slot)
   const selectedId = settings.values?.[slot] ?? null
@@ -107,7 +131,7 @@ function AudioSubSlotSelector({
           optionFilterProp="searchText"
           loading={loadingCatalog}
           disabled={!settings.ready || (configs.length === 0 && selectedId === null)}
-          placeholder="跟随音频主槽位"
+          placeholder={placeholder}
           value={selectedId ?? undefined}
           onChange={(next) => void settings.change(slot, next ?? null)}
           options={configs.map((cfg) => ({
@@ -137,15 +161,104 @@ function AudioSubSlotSelector({
   )
 }
 
+function ImageToolSubTrigger({
+  toolConfigs,
+  loadingCatalog,
+  settings,
+}: {
+  toolConfigs: readonly AIConfig[]
+  loadingCatalog: boolean
+  settings: CanvasModelSettingsState
+}) {
+  const setCount = IMAGE_TOOL_SUB_SLOTS.filter((item) => settings.values?.[item.slot] != null).length
+  const unavailable = IMAGE_TOOL_SUB_SLOTS.some((item) => settings.unavailable.includes(item.slot))
+  const defaultTool = toolConfigs.find((cfg) => cfg.is_default) ?? null
+  const ownerFallback = useAIModelSource('image_tool') === 'owner' && toolConfigs.length === 0
+  const placeholder = defaultTool
+    ? `默认：${formatConfigDisplay(defaultTool)}`
+    : toolConfigs.length > 0
+      ? '未指定（工坊内手动选择）'
+      : ownerFallback
+        ? '作者授权默认'
+        : '未配置图像后处理模型'
+  return (
+    <Popover
+      trigger="click"
+      placement="bottomRight"
+      title="专有抠图 / 超分模型（可选）"
+      content={
+        <div className="drama-canvas-audio-subslots">
+          {IMAGE_TOOL_SUB_SLOTS.map((item) => (
+            <SubSlotSelector
+              key={item.slot}
+              slot={item.slot}
+              label={item.label}
+              hint={item.hint}
+              configs={toolConfigs}
+              loadingCatalog={loadingCatalog}
+              settings={settings}
+              placeholder={placeholder}
+            />
+          ))}
+          {toolConfigs.length === 0 && ownerFallback && (
+            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+              未配置本人图像后处理模型，图像工坊专有引擎将使用作者授权默认模型并产生作者费用；如需自定义可前往{' '}
+              <Link to="/settings/ai" target="_blank" rel="noopener noreferrer">
+                模型配置
+              </Link>{' '}
+              添加本人配置。
+            </Typography.Text>
+          )}
+          {toolConfigs.length === 0 && !ownerFallback && (
+            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+              尚未添加「图像后处理」模型，可前往{' '}
+              <Link to="/settings/ai" target="_blank" rel="noopener noreferrer">
+                模型配置
+              </Link>{' '}
+              添加 Stability AI 或自托管服务后点击刷新。
+            </Typography.Text>
+          )}
+        </div>
+      }
+    >
+      <Tooltip
+        title={
+          unavailable
+            ? '抠图/超分专用模型配置待确认，点击查看并处理'
+            : setCount > 0
+              ? `已指定 ${setCount} 项抠图/超分专用模型`
+              : '单独设置图像工坊专有抠图与 AI 超分模型（可选）'
+        }
+      >
+        <Badge dot={unavailable || setCount > 0} status={unavailable ? 'warning' : 'processing'} size="small">
+          <Button
+            size="small"
+            type="text"
+            className="drama-canvas-audio-subslot-btn"
+            data-subslot-trigger="image_tool"
+            icon={unavailable ? <ExclamationCircleOutlined /> : <ScissorOutlined />}
+            aria-label="配置专有抠图与超分模型"
+          >
+            抠图/超分
+          </Button>
+        </Badge>
+      </Tooltip>
+    </Popover>
+  )
+}
+
 function CanvasModelSlot({
   type,
   configs,
+  toolConfigs,
   loaded,
   loadingCatalog,
   settings,
 }: {
   type: CanvasModelType
   configs: readonly AIConfig[]
+  /** 图像后处理（image_tool）配置，仅图片槽位旁的「抠图/超分」细分弹层使用 */
+  toolConfigs: readonly AIConfig[]
   loaded: boolean
   loadingCatalog: boolean
   settings: CanvasModelSettingsState
@@ -166,7 +279,7 @@ function CanvasModelSlot({
     type === 'audio' &&
     (settings.unavailable.includes('audio_bgm') || settings.unavailable.includes('audio_sfx'))
 
-  const audioSubTrigger =
+  const subSlotTrigger =
     type === 'audio' ? (
       <Popover
         trigger="click"
@@ -175,7 +288,7 @@ function CanvasModelSlot({
         content={
           <div className="drama-canvas-audio-subslots">
             {AUDIO_SUB_SLOTS.map((item) => (
-              <AudioSubSlotSelector
+              <SubSlotSelector
                 key={item.slot}
                 slot={item.slot}
                 label={item.label}
@@ -183,6 +296,7 @@ function CanvasModelSlot({
                 configs={configs}
                 loadingCatalog={loadingCatalog}
                 settings={settings}
+                placeholder="跟随音频主槽位"
               />
             ))}
           </div>
@@ -214,6 +328,8 @@ function CanvasModelSlot({
           </Badge>
         </Tooltip>
       </Popover>
+    ) : type === 'image' ? (
+      <ImageToolSubTrigger toolConfigs={toolConfigs} loadingCatalog={loadingCatalog} settings={settings} />
     ) : null
 
   if (isUnavailable) {
@@ -242,7 +358,7 @@ function CanvasModelSlot({
             清除
           </Button>
         </div>
-        {audioSubTrigger}
+        {subSlotTrigger}
       </div>
     )
   }
@@ -315,7 +431,7 @@ function CanvasModelSlot({
       ) : (
         <div className="drama-canvas-model-select-wrap">{selectNode}</div>
       )}
-      {audioSubTrigger}
+      {subSlotTrigger}
     </div>
   )
 }
@@ -326,10 +442,11 @@ export interface CanvasModelBarProps {
   onRefresh?: () => Promise<void> | void
 }
 
-/** 画布顶部四类模型动态切换条：文本、图片、视频、音频/配音。 */
+/** 画布顶部模型动态切换条：文本、图片（含抠图/超分细分）、视频、音频/配音（含配乐/音效细分）、对口型。 */
 export default function CanvasModelBar({ settings, aiConfigs, onRefresh }: CanvasModelBarProps) {
   const loaded = useAIConfigStore((s) => s.loaded)
   const loadingCatalog = useAIConfigStore((s) => s.loading)
+  const toolConfigs = aiConfigs.filter((cfg) => cfg.model_type === 'image_tool')
 
   const handleRefresh = () => {
     if (onRefresh) {
@@ -348,6 +465,7 @@ export default function CanvasModelBar({ settings, aiConfigs, onRefresh }: Canva
               key={type}
               type={type}
               configs={aiConfigs.filter((cfg) => cfg.model_type === type)}
+              toolConfigs={toolConfigs}
               loaded={loaded}
               loadingCatalog={loadingCatalog}
               settings={settings}

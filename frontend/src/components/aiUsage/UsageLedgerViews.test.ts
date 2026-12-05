@@ -118,6 +118,54 @@ it('展示音频三单位用量与单价（字符/毫秒秒数/次）并保护�
   expect(summaryHtml).toContain('15.5')
 })
 
+it('图像后处理按「处理 N 次」展示并以每次处理单价计价，汇总与图片张数分开', () => {
+  const tool: UsageRow = {
+    ...baseline,
+    provider: 'stability',
+    model: 'fast',
+    model_type: 'image_tool',
+    kind: 'drama.canvas',
+    input_tokens: null,
+    cached_input_tokens: null,
+    output_tokens: null,
+    image_count: 1,
+    image_source: 'provider',
+    estimated_cost: '0.04',
+    per_image: '0.04',
+    input_per_million: null,
+    output_per_million: null,
+    cached_input_per_million: null,
+    price_period: 'fixed',
+  }
+  const html = renderDetail(tool)
+  expect(html).toContain('处理 1 次')
+  expect(html).toContain('每次处理')
+  expect(html).not.toContain('每张图片')
+  expect(html).not.toContain('tokens')
+  expect(html).toContain('图像后处理')
+  expect(renderDetail({ ...tool, image_source: 'estimated' })).toContain('处理 1 次（估算）')
+  expect(renderDetail({ ...tool, image_count: null, image_source: 'unknown' })).toContain('处理次数未知')
+  expect(renderDetail({ ...tool, pricing_status: 'private' })).not.toContain('每次处理')
+
+  const summary = (image_count: number, image_tool_count?: number) => renderToStaticMarkup(
+    createElement(UsageLedgerSummary, {
+      data: {
+        items: [tool], total: 1, page: 1, page_size: 20, tracking_since: null,
+        summary: {
+          input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, video_seconds: 0, image_count, image_tool_count,
+          costs: [], unknown_usage_calls: 0, unpriced_calls: 0,
+        },
+      },
+    }),
+  )
+  expect(summary(3, 2)).toContain('已记录图片 3 张，图像后处理 2 次')
+  expect(summary(0, 2)).toContain('已记录图像后处理 2 次')
+  expect(summary(0, 2)).not.toContain('张')
+  // 旧后端缺少 image_tool_count：保持原图片张数展示
+  expect(summary(3)).toContain('已记录图片 3 张')
+  expect(summary(3)).not.toContain('图像后处理')
+})
+
 describe('调用账单的缓存命中', () => {
   it('在输入总量中展示命中用量、归属档位及零元单价', () => {
     const data: UsagePage = {

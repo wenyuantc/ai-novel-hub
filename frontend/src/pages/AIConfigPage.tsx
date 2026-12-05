@@ -25,11 +25,13 @@ import {
   AUDIO_HELP,
   EMBEDDING_HELP,
   embeddingDimension,
+  IMAGE_TOOL_HELP,
   LIP_SYNC_HELP,
   MODEL_TYPE_LABELS,
   modelTypesFor,
   PROVIDER_LABELS,
   providersFor,
+  STABILITY_IMAGE_TOOL_MODELS,
   THINKING_LABELS,
 } from '../api/aiConfigs'
 import { errorMessage } from '../api/client'
@@ -110,6 +112,11 @@ const MODEL_HINTS: Record<ModelType, Partial<Record<ProviderName, string>>> = {
     openai_compat: '填写兼容对口型服务提供的模型名',
     self_hosted_lipsync: '例如：musetalk-v1.5、latentsync-1.6',
   },
+  image_tool: {
+    openai_compat: '填写网关提供的抠图 / 超分模型名，例如：birefnet-portrait、realesrgan-x4plus',
+    self_hosted_image: '例如：birefnet-portrait、realesrgan-x4plus（服务不区分模型时可填 default）',
+    stability: 'fast、conservative 或 creative（决定超分端点；抠图忽略模型名）',
+  },
 }
 
 const MANUAL_MODEL_PROVIDERS: ReadonlySet<ProviderName> = new Set([
@@ -119,6 +126,8 @@ const MANUAL_MODEL_PROVIDERS: ReadonlySet<ProviderName> = new Set([
   'kling',
   'sync',
   'self_hosted_lipsync',
+  'self_hosted_image',
+  'stability',
 ])
 
 const MODEL_TYPE_COLORS: Record<ModelType, string> = {
@@ -128,6 +137,15 @@ const MODEL_TYPE_COLORS: Record<ModelType, string> = {
   video: 'blue',
   audio: 'magenta',
   lip_sync: 'volcano',
+  image_tool: 'geekblue',
+}
+
+/** 无需联网获取、可直接选用的模型名（Stability 图像后处理的三个超分端点）。 */
+function staticModelOptions(provider: ProviderName | undefined, modelType: ModelType): ModelInfo[] {
+  if (provider === 'stability' && modelType === 'image_tool') {
+    return STABILITY_IMAGE_TOOL_MODELS.map((id) => ({ id, name: id }))
+  }
+  return []
 }
 
 export default function AIConfigPage() {
@@ -463,7 +481,9 @@ export default function AIConfigPage() {
                   ? AUDIO_HELP
                   : modelType === 'lip_sync'
                     ? LIP_SYNC_HELP
-                    : undefined
+                    : modelType === 'image_tool'
+                      ? IMAGE_TOOL_HELP
+                      : undefined
             }
           >
             <Radio.Group
@@ -502,6 +522,12 @@ export default function AIConfigPage() {
                   ? '填写自托管 MuseTalk / LatentSync 服务地址（需实现 /v1/lip-sync 提交、轮询与下载；本机/内网地址需开启 ALLOW_PRIVATE_AI_ENDPOINTS）。'
                 : modelType === 'lip_sync' && provider === 'openai_compat'
                   ? '填写提供 /lip-sync 的兼容对口型网关地址，包含版本前缀（如 /v1）。'
+                : provider === 'self_hosted_image'
+                  ? '填写自托管抠图 / 超分服务地址（需实现通用图像后处理协议 v1：/v1/images/remove-background 与 /v1/images/upscale；rembg 等原生接口需加一层薄代理；本机/内网地址需开启 ALLOW_PRIVATE_AI_ENDPOINTS）。'
+                : modelType === 'image_tool' && provider === 'openai_compat'
+                  ? '填写实现通用图像后处理协议 v1 的兼容网关地址，包含版本前缀（如 /v1）。'
+                : provider === 'stability'
+                  ? '留空使用 Stability AI 官方默认地址 https://api.stability.ai；使用代理时填写。'
                 : provider === 'kling'
                   ? '留空使用可灵官方默认地址 https://api.klingai.com/v1；使用代理时填写。'
                 : provider === 'sync'
@@ -520,8 +546,13 @@ export default function AIConfigPage() {
               {
                 required:
                   (modelType === 'video' && (provider === 'openai_compat' || provider === 'aliyun_wan')) ||
-                  (modelType === 'lip_sync' && (provider === 'openai_compat' || provider === 'self_hosted_lipsync')),
-                message: modelType === 'lip_sync' ? '请输入对口型服务地址' : '请输入视频服务地址',
+                  (modelType === 'lip_sync' && (provider === 'openai_compat' || provider === 'self_hosted_lipsync')) ||
+                  (modelType === 'image_tool' && (provider === 'openai_compat' || provider === 'self_hosted_image')),
+                message: modelType === 'lip_sync'
+                  ? '请输入对口型服务地址'
+                  : modelType === 'image_tool'
+                    ? '请输入图像后处理服务地址'
+                    : '请输入视频服务地址',
               },
               { type: 'url', message: '请输入合法的 URL（以 http:// 或 https:// 开头）' },
             ]}
@@ -530,7 +561,11 @@ export default function AIConfigPage() {
               placeholder={
                 provider === 'self_hosted_lipsync'
                   ? 'http://127.0.0.1:8088/v1'
-                  : modelType === 'video' || modelType === 'lip_sync'
+                  : provider === 'self_hosted_image'
+                    ? 'http://127.0.0.1:7000/v1'
+                  : provider === 'stability'
+                    ? 'https://api.stability.ai'
+                  : modelType === 'video' || modelType === 'lip_sync' || modelType === 'image_tool'
                     ? undefined
                     : 'https://api.openai.com/v1'
               }
@@ -574,9 +609,11 @@ export default function AIConfigPage() {
           <Form.Item
             label="模型"
             required
-            extra={(modelType === 'video' || modelType === 'lip_sync') && provider === 'openai_compat'
-              ? `列表可能包含其他类型的模型，请选择${modelType === 'lip_sync' ? '对口型' : '视频'}模型；也可手动输入${models.length ? `（已获取 ${models.length} 个）` : ''}`
-              : models.length ? `可选 ${models.length} 个模型，也可手动输入` : undefined}
+            extra={(modelType === 'video' || modelType === 'lip_sync' || modelType === 'image_tool') && provider === 'openai_compat'
+              ? `列表可能包含其他类型的模型，请选择${modelType === 'lip_sync' ? '对口型' : modelType === 'image_tool' ? '图像后处理' : '视频'}模型；也可手动输入${models.length ? `（已获取 ${models.length} 个）` : ''}`
+              : provider === 'stability' && modelType === 'image_tool'
+                ? '超分端点：fast（固定 4 倍，不支持保真度）、conservative（保真，最多约 4MP）、creative（创意重绘，异步较慢）；2× 由 4× 结果规整得到'
+                : models.length ? `可选 ${models.length} 个模型，也可手动输入` : undefined}
           >
             <Space.Compact style={{ width: '100%', display: 'flex' }}>
               <Form.Item
@@ -588,7 +625,7 @@ export default function AIConfigPage() {
                   style={{ flex: 1, minWidth: 0 }}
                   placeholder={MODEL_HINTS[modelType][provider ?? 'openai_compat']}
                   maxLength={200}
-                  options={models.map((m) => ({
+                  options={(models.length ? models : staticModelOptions(provider, modelType)).map((m) => ({
                     value: m.id,
                     label: m.name && m.name !== m.id ? `${m.id}（${m.name}）` : m.id,
                   }))}

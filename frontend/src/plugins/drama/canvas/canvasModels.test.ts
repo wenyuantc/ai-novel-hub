@@ -4,8 +4,11 @@ import {
   CANVAS_MODEL_SLOTS,
   CANVAS_MODEL_TYPES,
   confirmCanvasModel,
+  imageToolSlotFor,
+  previewImageToolConfig,
   resolveCanvasTaskModel,
   resolveConfirmedCanvasModelId,
+  resolveImageToolModel,
   slotModelType,
   type CanvasModelBinding,
   type CanvasModelIds,
@@ -146,7 +149,17 @@ describe('canvasModels 纯函数契约', () => {
   })
 
   it('音频模式子槽位（audio_bgm / audio_sfx）按 节点覆盖 > 子槽位 > 音频主槽位 > 默认 解析且失配时拦截', () => {
-    expect(CANVAS_MODEL_SLOTS).toEqual(['text', 'image', 'video', 'audio', 'audio_bgm', 'audio_sfx', 'lip_sync'])
+    expect(CANVAS_MODEL_SLOTS).toEqual([
+      'text',
+      'image',
+      'video',
+      'audio',
+      'audio_bgm',
+      'audio_sfx',
+      'lip_sync',
+      'image_remove_bg',
+      'image_upscale',
+    ])
     expect(slotModelType('audio_bgm')).toBe('audio')
     expect(slotModelType('audio_sfx')).toBe('audio')
 
@@ -212,5 +225,119 @@ describe('canvasModels 纯函数契约', () => {
     const blocked = resolveCanvasTaskModel('audio', null, badBgmBinding, audioCatalog, 'bgm')
     expect(blocked.ok).toBe(false)
     if (!blocked.ok) expect(blocked.reason).toContain('配乐模型')
+  })
+})
+
+describe('图像工坊专有引擎（image_tool 子槽位）', () => {
+  const TOOL_CATALOG: AIConfig[] = [
+    ...CATALOG,
+    makeConfig({ id: 50, model_type: 'image_tool', provider: 'stability', model: 'fast', instance_key: 'inst-tool-st' }),
+    makeConfig({ id: 51, model_type: 'image_tool', provider: 'self_hosted_image', model: 'birefnet', instance_key: 'inst-tool-self' }),
+  ]
+
+  function bindingFor(prefs: CanvasModelIds, catalog: AIConfig[], unavailable: CanvasModelBinding['unavailable'] = []): CanvasModelBinding {
+    return {
+      ready: true,
+      unavailable,
+      configFor: (slot) => (unavailable?.includes(slot) ? undefined : confirmCanvasModel(prefs, slot, catalog)),
+      instanceFor: (slot) => {
+        const id = confirmCanvasModel(prefs, slot, catalog)
+        return catalog.find((c) => c.id === id)?.instance_key
+      },
+    }
+  }
+
+  it('抠图 / 超分子槽位要求 image_tool 类型，且不作为画布主槽位', () => {
+    expect(slotModelType('image_remove_bg')).toBe('image_tool')
+    expect(slotModelType('image_upscale')).toBe('image_tool')
+    expect(imageToolSlotFor('remove_bg')).toBe('image_remove_bg')
+    expect(imageToolSlotFor('upscale')).toBe('image_upscale')
+    expect(CANVAS_MODEL_TYPES).not.toContain('image_tool' as never)
+    const prefs: CanvasModelIds = {
+      text: null, image: 10, video: null, audio: null, lip_sync: null,
+      image_remove_bg: 51, image_upscale: 10,
+      instances: { image: 'inst-img-def', image_remove_bg: 'inst-tool-self', image_upscale: 'inst-img-def' },
+    }
+    expect(confirmCanvasModel(prefs, 'image_remove_bg', TOOL_CATALOG)).toBe(51)
+    // 图片配置误存进超分子槽位：类型不符视为失配
+    expect(confirmCanvasModel(prefs, 'image_upscale', TOOL_CATALOG)).toBeUndefined()
+    // 旧后端不返回子槽位键：视为未指定
+    expect(confirmCanvasModel({ text: null, image: null, video: null, audio: null, lip_sync: null }, 'image_upscale', TOOL_CATALOG)).toBeNull()
+  })
+
+  it('解析优先级：显式选择 > 对应子槽位 > 默认图像后处理模型，且不回退图片主槽位', () => {
+    const prefs: CanvasModelIds = {
+      text: null, image: 11, video: null, audio: null, lip_sync: null,
+      image_remove_bg: 51, image_upscale: null,
+      instances: { image: 'inst-img-alt', image_remove_bg: 'inst-tool-self', image_upscale: null },
+    }
+    const binding = bindingFor(prefs, TOOL_CATALOG)
+    expect(resolveImageToolModel(50, 'remove_bg', binding, TOOL_CATALOG)).toEqual({
+      ok: true, source: 'node', aiConfigId: 50, expectedInstanceKey: 'inst-tool-st',
+    })
+    expect(resolveImageToolModel(null, 'remove_bg', binding, TOOL_CATALOG)).toEqual({
+      ok: true, source: 'canvas', aiConfigId: 51, expectedInstanceKey: 'inst-tool-self',
+    })
+    // 超分子槽位为空、无默认 image_tool：拒绝而不是借用图片主槽位 11
+    const noDefault = resolveImageToolModel(null, 'upscale', binding, TOOL_CATALOG)
+    expect(noDefault.ok).toBe(false)
+    if (!noDefault.ok) expect(noDefault.reason).toContain('请先选择图像后处理模型')
+
+    const withDefault = TOOL_CATALOG.map((c) => (c.id === 50 ? { ...c, is_default: true } : c))
+    expect(resolveImageToolModel(null, 'upscale', bindingFor(prefs, withDefault), withDefault)).toEqual({
+      ok: true, source: 'default', aiConfigId: 50, expectedInstanceKey: 'inst-tool-st',
+    })
+  })
+
+  it('显式选择图片配置或已删除配置被拒绝；子槽位失配或未就绪时 fail-closed', () => {
+    const prefs: CanvasModelIds = {
+      text: null, image: null, video: null, audio: null, lip_sync: null, image_remove_bg: 51, image_upscale: null,
+    }
+    const binding = bindingFor(prefs, TOOL_CATALOG)
+    const wrongType = resolveImageToolModel(10, 'upscale', binding, TOOL_CATALOG)
+    expect(wrongType.ok).toBe(false)
+    if (!wrongType.ok) expect(wrongType.reason).toContain('不是图像后处理模型')
+    expect(resolveImageToolModel(999, 'upscale', binding, TOOL_CATALOG).ok).toBe(false)
+
+    const mismatch = resolveImageToolModel(null, 'remove_bg', bindingFor(prefs, TOOL_CATALOG, ['image_remove_bg']), TOOL_CATALOG)
+    expect(mismatch.ok).toBe(false)
+    if (!mismatch.ok) expect(mismatch.reason).toContain('抠图模型')
+
+    const loading: CanvasModelBinding = { ready: false, saving: true, unavailable: [], configFor: () => undefined }
+    const blocked = resolveImageToolModel(null, 'upscale', loading, TOOL_CATALOG)
+    expect(blocked.ok).toBe(false)
+    // 显式选择不受画布偏好加载状态阻塞
+    expect(resolveImageToolModel(51, 'upscale', loading, TOOL_CATALOG).ok).toBe(true)
+  })
+
+  it('协作者未配置本人模型且作品授权回退作者模型：留空交由服务端解析作者授权默认 image_tool', () => {
+    const prefs: CanvasModelIds = {
+      text: null, image: null, video: null, audio: null, lip_sync: null, image_remove_bg: null, image_upscale: null,
+    }
+    const binding = bindingFor(prefs, CATALOG)
+    // 本人无任何 image_tool 配置：ownerFallback 时返回 null，由服务端受理时选作者授权默认模型
+    expect(resolveImageToolModel(null, 'remove_bg', binding, CATALOG, { ownerFallback: true })).toEqual({
+      ok: true, source: 'default', aiConfigId: null,
+    })
+    // 未授权回退：仍要求先选择，不借用图片主槽位
+    const denied = resolveImageToolModel(null, 'upscale', binding, CATALOG)
+    expect(denied.ok).toBe(false)
+    // 本人已有配置（即便无默认）：不回退作者模型，保持显式选择
+    const own = resolveImageToolModel(null, 'upscale', bindingFor(prefs, TOOL_CATALOG), TOOL_CATALOG, { ownerFallback: true })
+    expect(own.ok).toBe(false)
+    // 子槽位失配仍 fail-closed，不因作者授权而放行
+    const mismatch = resolveImageToolModel(null, 'upscale', bindingFor(prefs, CATALOG, ['image_upscale']), CATALOG, {
+      ownerFallback: true,
+    })
+    expect(mismatch.ok).toBe(false)
+  })
+
+  it('previewImageToolConfig 只在 image_tool 配置中取值', () => {
+    const tools = TOOL_CATALOG.filter((c) => c.model_type === 'image_tool')
+    expect(previewImageToolConfig(null, 51, tools)?.id).toBe(51)
+    expect(previewImageToolConfig(50, 51, tools)?.id).toBe(50)
+    expect(previewImageToolConfig(null, null, tools)).toBeNull()
+    expect(previewImageToolConfig(null, null, tools.map((c) => ({ ...c, is_default: c.id === 51 })))?.id).toBe(51)
+    expect(previewImageToolConfig(10, null, tools)).toBeNull()
   })
 })

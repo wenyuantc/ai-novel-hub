@@ -14,6 +14,11 @@ export interface CanvasImageModelPickerProps {
   canvasImageConfigId?: number | null
   disabled?: boolean
   label?: string
+  /**
+   * image = 图片生成模型（默认）；image_tool = 图像后处理模型（本人有配置时跟随子槽位 / 本人默认，未选择须手动指定；
+   * 协作者未配置本人模型且作品授权时留空使用作者授权默认图像后处理模型）
+   */
+  modelType?: 'image' | 'image_tool'
 }
 
 /**
@@ -27,11 +32,14 @@ export default function CanvasImageModelPicker({
   canvasImageConfigId = null,
   disabled = false,
   label = '图片模型：',
+  modelType = 'image',
 }: CanvasImageModelPickerProps) {
   const { message } = App.useApp()
   const loading = useAIConfigStore((s) => s.loading)
   const loadConfigs = useAIConfigStore((s) => s.load)
-  const modelSource = useAIModelSource('image')
+  const modelSource = useAIModelSource(modelType)
+  const isTool = modelType === 'image_tool'
+  const typeLabel = isTool ? '图像后处理模型' : '图片模型'
 
   const canvasConfig =
     canvasImageConfigId != null ? (imageConfigs.find((cfg) => cfg.id === canvasImageConfigId) ?? null) : null
@@ -43,8 +51,10 @@ export default function CanvasImageModelPicker({
     : defaultConfig
       ? `跟随默认：${defaultConfig.name}（${defaultConfig.model}）`
       : modelSource === 'owner'
-        ? '跟随作者授权默认图片模型'
-        : '跟随默认图片模型（或手动选择）'
+        ? `跟随作者授权默认${typeLabel}`
+        : isTool
+          ? '请选择图像后处理模型'
+          : '跟随默认图片模型（或手动选择）'
 
   const handleRefresh = async () => {
     try {
@@ -77,19 +87,19 @@ export default function CanvasImageModelPicker({
           }))}
         />
         <Space size={4} className="drama-canvas-model-picker-actions">
-          <Tooltip title="从服务端重新读取最新图片模型配置">
+          <Tooltip title={`从服务端重新读取最新${typeLabel}配置`}>
             <Button
               size="small"
               icon={<ReloadOutlined />}
               loading={loading}
               disabled={disabled}
-              aria-label="刷新图片模型列表"
+              aria-label={`刷新${typeLabel}列表`}
               onClick={() => void handleRefresh()}
             >
               刷新
             </Button>
           </Tooltip>
-          <Tooltip title="在新标签页打开模型配置页，新增或修改图片模型参数">
+          <Tooltip title={`在新标签页打开模型配置页，新增或修改${typeLabel}参数`}>
             <Link to="/settings/ai" target="_blank" rel="noopener noreferrer">
               <Button size="small" icon={<SettingOutlined />} disabled={disabled}>
                 修改模型
@@ -104,7 +114,11 @@ export default function CanvasImageModelPicker({
           type="warning"
           showIcon
           style={{ marginTop: 6 }}
-          message="当前节点原绑定的图片模型已删除，请重新选择或切回默认模型"
+          message={
+            isTool
+              ? '所选图像后处理模型已删除，请重新选择或切回默认'
+              : '当前节点原绑定的图片模型已删除，请重新选择或切回默认模型'
+          }
           action={
             <Button size="small" disabled={disabled} onClick={() => onChange(null)}>
               改用默认模型
@@ -118,14 +132,14 @@ export default function CanvasImageModelPicker({
           type="warning"
           showIcon
           style={{ marginTop: 6 }}
-          message="尚未配置可用的图片模型"
+          message={`尚未配置可用的${typeLabel}`}
           description={
             <span>
               请先点击右侧「修改模型」前往{' '}
               <Link to="/settings/ai" target="_blank" rel="noopener noreferrer">
                 模型配置
               </Link>{' '}
-              添加图片模型，完成后点击「刷新」即可选用。
+              添加{typeLabel}，完成后点击「刷新」即可选用。
             </span>
           }
         />
@@ -133,7 +147,7 @@ export default function CanvasImageModelPicker({
 
       {imageConfigs.length === 0 && modelSource === 'owner' && (
         <Typography.Text type="secondary" style={{ fontSize: 11, display: 'block', marginTop: 4 }}>
-          未配置本人图片模型，留空时将使用作者授权默认图片模型；如需自定义可点击「修改模型」添加本人配置。
+          未配置本人{typeLabel}，留空时将使用作者授权默认{typeLabel}并产生作者费用；如需自定义可点击「修改模型」添加本人配置。
         </Typography.Text>
       )}
     </div>

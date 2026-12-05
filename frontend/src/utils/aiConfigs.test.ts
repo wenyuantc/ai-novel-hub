@@ -114,6 +114,15 @@ describe('模型配置复制纯逻辑', () => {
     expect(isApiKeyRequired({ mode: 'create' }, 'self_hosted_lipsync')).toBe(false)
     expect(isApiKeyRequired({ mode: 'create' }, 'kling')).toBe(true)
     expect(isApiKeyRequired({ mode: 'create' }, 'sync')).toBe(true)
+
+    // 图像后处理：自托管允许空 Key，Stability 云端必须填写
+    expect(allowsEmptyApiKey('self_hosted_image')).toBe(true)
+    expect(allowsEmptyApiKey('stability')).toBe(false)
+    expect(isApiKeyRequired({ mode: 'create' }, 'self_hosted_image')).toBe(false)
+    expect(isApiKeyRequired({ mode: 'create' }, 'stability')).toBe(true)
+    expect(apiKeyPlaceholder({ mode: 'create' }, 'self_hosted_image')).toBe('无鉴权可留空')
+    expect(apiKeyHint({ mode: 'create' }, 'stability', 'image_tool')).toContain('Stability')
+    expect(apiKeyHint({ mode: 'create' }, 'openai_compat', 'image_tool')).toContain('图像后处理')
   })
 
   it('buildCreateConfigPayload 正确区分沿用原 Key、覆盖新 Key 与非文本参数清理', () => {

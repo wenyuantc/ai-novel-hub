@@ -111,9 +111,9 @@ export function modalKeyConfigId(modalState: AIConfigModalMode | null): number |
   return null
 }
 
-/** 是否允许该提供方不设置 API Key（如本地 Ollama 或无鉴权自托管对口型服务）。 */
+/** 是否允许该提供方不设置 API Key（如本地 Ollama、无鉴权自托管对口型或图像后处理服务）。 */
 export function allowsEmptyApiKey(provider?: ProviderName): boolean {
-  return provider === 'openai_compat' || provider === 'self_hosted_lipsync'
+  return provider === 'openai_compat' || provider === 'self_hosted_lipsync' || provider === 'self_hosted_image'
 }
 
 /** 弹窗表单中 API Key 是否必须填写。 */
@@ -160,8 +160,17 @@ export function apiKeyHint(
   if (provider === 'self_hosted_lipsync') {
     return '无鉴权的本地 MuseTalk / LatentSync 服务可留空；若启用 Bearer 鉴权请填写密钥'
   }
+  if (provider === 'self_hosted_image') {
+    return '无鉴权的自托管抠图 / 超分服务可留空；若启用 Bearer 鉴权请填写密钥'
+  }
+  if (provider === 'stability') {
+    return '填写 Stability AI API Key（Bearer 鉴权）'
+  }
   if (provider === 'openai_compat' && modelType === 'lip_sync') {
     return '兼容对口型网关若无鉴权可留空'
+  }
+  if (provider === 'openai_compat' && modelType === 'image_tool') {
+    return '兼容图像后处理网关若无鉴权可留空'
   }
   if (provider === 'openai_compat' && modelType !== 'video') {
     return '本地 LLM（如 Ollama）可留空'
@@ -174,7 +183,7 @@ export function apiKeyPlaceholder(modalState: AIConfigModalMode | null, provider
   if (modalState?.mode === 'edit') return '留空不修改'
   if (modalState?.mode === 'copy' && canReuseCopiedApiKey(modalState.source)) return '留空复用原 Key'
   if (provider === 'kling') return 'AccessKey:SecretKey 或 Bearer Token'
-  if (provider === 'self_hosted_lipsync') return '无鉴权可留空'
+  if (provider === 'self_hosted_lipsync' || provider === 'self_hosted_image') return '无鉴权可留空'
   if (provider === 'elevenlabs') return 'sk_...'
   return 'sk-...'
 }

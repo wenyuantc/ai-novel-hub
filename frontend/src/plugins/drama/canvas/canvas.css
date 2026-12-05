@@ -626,6 +626,182 @@
   border-top: 1px solid var(--color-border);
 }
 
+.drama-canvas-studio-engine {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.drama-canvas-studio-engine-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.drama-canvas-studio-upscale-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 16px;
+  align-items: start;
+}
+
+@media (max-width: 767px) {
+  .drama-canvas-studio-upscale-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.drama-canvas-studio-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.drama-canvas-studio-running {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  background: var(--color-panel);
+}
+
+.drama-canvas-studio-running-thumb {
+  width: 120px;
+  max-height: 120px;
+  object-fit: contain;
+  border-radius: 4px;
+  flex: none;
+}
+
+.drama-canvas-studio-running-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+.drama-canvas-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.drama-canvas-compare-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.drama-canvas-compare-viewport {
+  position: relative;
+  width: 100%;
+  max-height: 60vh;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--color-border);
+  touch-action: none;
+  user-select: none;
+  cursor: ew-resize;
+}
+
+.drama-canvas-compare-viewport.is-pannable {
+  cursor: grab;
+}
+
+.drama-canvas-compare-viewport.is-pannable:active {
+  cursor: grabbing;
+}
+
+.drama-canvas-compare-img {
+  display: block;
+  pointer-events: none;
+  user-select: none;
+}
+
+.drama-canvas-compare-before {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.drama-canvas-compare-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-1px);
+  pointer-events: none;
+}
+
+.drama-canvas-compare-handle {
+  position: absolute;
+  top: 50%;
+  width: 30px;
+  height: 30px;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.drama-canvas-compare-handle:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.drama-canvas-compare-label {
+  position: absolute;
+  top: 8px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.drama-canvas-compare-label.is-before {
+  left: 8px;
+}
+
+.drama-canvas-compare-label.is-after {
+  right: 8px;
+}
+
+.drama-canvas-compare-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.drama-canvas-compare-notice {
+  padding: 6px 12px;
+  border-radius: var(--radius-control);
+  font-size: 13px;
+}
+
 .drama-canvas-rig-presets {
   display: flex;
   align-items: center;

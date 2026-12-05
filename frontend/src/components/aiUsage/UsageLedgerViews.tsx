@@ -4,7 +4,7 @@ import { MODEL_TYPE_LABELS, PROVIDER_LABELS } from '../../api/aiConfigs'
 import type { UsagePage, UsageRow, UsageScope } from '../../api/aiUsage'
 import type { ProviderName } from '../../api/types'
 import { useIsMobile, useModalWidth } from '../../hooks/useIsMobile'
-import { usageCount, usageKindLabel, usageMoney, usageTime, USAGE_PRICE_PERIOD_LABELS, USAGE_PRICING, USAGE_STATUSES } from './usagePresentation'
+import { imageSummaryLabel, imageToolUsageLabel, usageCount, usageKindLabel, usageMoney, usageTime, USAGE_PRICE_PERIOD_LABELS, USAGE_PRICING, USAGE_STATUSES } from './usagePresentation'
 
 const BILLING_LABELS: Record<UsageRow['billing_source'], string> = {
   own: '本人承担', author: '作者承担', other: '用量归属其他账号', unknown: '承担人未知',
@@ -20,6 +20,11 @@ const PRICE_LABELS = [
   ['per_audio_second', '每秒音频'],
   ['per_audio_call', '每次音频'],
 ] as const
+
+/** 明细单价标签：图像后处理复用 per_image 字段，展示为「每次处理」。 */
+function priceLabel(row: UsageRow, key: (typeof PRICE_LABELS)[number][0], label: string): string {
+  return key === 'per_image' && row.model_type === 'image_tool' ? '每次处理' : label
+}
 
 function formatAudioDurationSec(ms: number): string {
   const sec = ms / 1000
@@ -55,6 +60,7 @@ function RowUsage({ row }: { row: UsageRow }) {
     return <span>{label} {row.video_seconds == null ? '时长未知' : row.video_seconds.toLocaleString('zh-CN') + ' 秒'}</span>
   }
   if (row.model_type === 'image') return <span>图片 {usageCount(row.image_count, row.image_source)}</span>
+  if (row.model_type === 'image_tool') return <span>{imageToolUsageLabel(row.image_count, row.image_source)}</span>
   if (row.model_type === 'audio') {
     const parts: string[] = []
     if (row.audio_chars != null) parts.push(`${row.audio_chars.toLocaleString('zh-CN')} 字`)
@@ -72,6 +78,7 @@ function RowUsage({ row }: { row: UsageRow }) {
 export function UsageLedgerSummary({ data }: { data: UsagePage }) {
   const summary = data.summary
   const cachedTokens = summary.cached_input_tokens ?? 0
+  const imageLabel = imageSummaryLabel(summary.image_count, summary.image_tool_count ?? 0)
   return <section className="ai-usage-summary" aria-label="筛选结果合计">
     <Space wrap size={[20, 8]}>
       <Typography.Text strong>筛选合计</Typography.Text>
@@ -79,7 +86,7 @@ export function UsageLedgerSummary({ data }: { data: UsagePage }) {
       <span>已记录输入 {summary.input_tokens.toLocaleString('zh-CN')} tokens{cachedTokens > 0 && `（其中缓存命中 ${cachedTokens.toLocaleString('zh-CN')} tokens）`}</span>
       <span>已记录输出 {summary.output_tokens.toLocaleString('zh-CN')} tokens</span>
       {summary.video_seconds > 0 && <span>已记录视频 {summary.video_seconds.toLocaleString('zh-CN')} 秒</span>}
-      {summary.image_count > 0 && <span>已记录图片 {summary.image_count.toLocaleString('zh-CN')} 张</span>}
+      {imageLabel && <span>{imageLabel}</span>}
       {(summary.audio_chars ?? 0) > 0 && <span>已记录音频 {(summary.audio_chars ?? 0).toLocaleString('zh-CN')} 字</span>}
       {(summary.audio_duration_ms ?? 0) > 0 && <span>已记录音频时长 {formatAudioDurationSec(summary.audio_duration_ms ?? 0)}</span>}
       {(summary.audio_calls ?? 0) > 0 && <span>已记录音频生成 {(summary.audio_calls ?? 0).toLocaleString('zh-CN')} 次</span>}
@@ -147,7 +154,7 @@ export function UsageRowDetail({ row, scope, onClose }: { row: UsageRow | undefi
     ...(row.price_period && row.pricing_status !== 'private'
       ? [{ key: 'pricePeriod', label: '计价档位', children: USAGE_PRICE_PERIOD_LABELS[row.price_period] }] : []),
     ...PRICE_LABELS.flatMap(([key, label]) => visibleCurrency && row[key] != null
-      ? [{ key, label, children: usageMoney(row[key], visibleCurrency) }] : []),
+      ? [{ key, label: priceLabel(row, key, label), children: usageMoney(row[key], visibleCurrency) }] : []),
     ...(visibleCurrency && cachedInputNotice ? [{ key: 'cachedInputNotice', label: '缓存计价', children: cachedInputNotice }] : []),
   ] : []
   return <Drawer open={!!row} title="调用明细" onClose={onClose} width={width} destroyOnHidden>

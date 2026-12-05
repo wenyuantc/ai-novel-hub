@@ -6,12 +6,34 @@ import type { AudioNodeMode } from './types'
 export const CANVAS_MODEL_TYPES = ['text', 'image', 'video', 'audio', 'lip_sync'] as const
 export type CanvasModelType = (typeof CANVAS_MODEL_TYPES)[number]
 
-export const CANVAS_MODEL_SLOTS = ['text', 'image', 'video', 'audio', 'audio_bgm', 'audio_sfx', 'lip_sync'] as const
+export const CANVAS_MODEL_SLOTS = [
+  'text',
+  'image',
+  'video',
+  'audio',
+  'audio_bgm',
+  'audio_sfx',
+  'lip_sync',
+  'image_remove_bg',
+  'image_upscale',
+] as const
 export type CanvasModelSlot = (typeof CANVAS_MODEL_SLOTS)[number]
 
-export function slotModelType(slot: CanvasModelSlot): CanvasModelType {
+/** 图像工坊专有后处理引擎（抠图 / 超分）的子槽位，类型为 image_tool，不作为独立主槽位展示。 */
+export type ImageToolSlot = 'image_remove_bg' | 'image_upscale'
+export type ImageToolOperation = 'remove_bg' | 'upscale'
+/** 槽位实际要求的配置类型：主槽位类型或图像后处理 image_tool。 */
+export type CanvasSlotModelType = CanvasModelType | 'image_tool'
+
+export function slotModelType(slot: CanvasModelSlot): CanvasSlotModelType {
   if (slot === 'audio_bgm' || slot === 'audio_sfx') return 'audio'
+  if (slot === 'image_remove_bg' || slot === 'image_upscale') return 'image_tool'
   return slot
+}
+
+/** 精修模式对应的图像后处理子槽位。 */
+export function imageToolSlotFor(operation: ImageToolOperation): ImageToolSlot {
+  return operation === 'remove_bg' ? 'image_remove_bg' : 'image_upscale'
 }
 
 export type CanvasModelInstances = Partial<Record<CanvasModelSlot, string | null>>
@@ -24,6 +46,8 @@ export interface CanvasModelIds {
   audio_bgm?: number | null
   audio_sfx?: number | null
   lip_sync: number | null
+  image_remove_bg?: number | null
+  image_upscale?: number | null
   instances?: CanvasModelInstances
 }
 
@@ -71,7 +95,16 @@ export function confirmCanvasModel(
 
 function unavailableReason(binding: CanvasModelBinding, slot: CanvasModelSlot): string {
   if (binding.unavailable?.includes(slot)) {
-    const label = slot === 'audio_bgm' ? '配乐模型' : slot === 'audio_sfx' ? '音效模型' : '顶部已保存的模型'
+    const label =
+      slot === 'audio_bgm'
+        ? '配乐模型'
+        : slot === 'audio_sfx'
+          ? '音效模型'
+          : slot === 'image_remove_bg'
+            ? '抠图模型'
+            : slot === 'image_upscale'
+              ? '超分模型'
+              : '顶部已保存的模型'
     return `${label}配置已变更或不可确认，请先在画布顶部重新读取或清除该类型模型选择。`
   }
   return binding.saving
@@ -171,4 +204,63 @@ export function resolveLipSyncModelConfig(
     }
   }
   return resolveCanvasTaskModel('lip_sync', null, binding, catalog)
+}
+
+/**
+ * 解析图像工坊专有引擎（抠图 / 超分）实际使用的图像后处理配置（与服务端 start_image_edit 顺序一致）：
+ * 显式选择 > 画布顶部对应子槽位（image_remove_bg / image_upscale）> 本人默认图像后处理模型 > 作者授权默认模型。
+ * 不读取图片节点的 settings.ai_config_id，也不回退图片主槽位（类型不同）；子槽位失配或未就绪时 fail-closed。
+ * 本人有配置时返回显式配置 ID 与实例键；仅当协作者未配置本人模型且作品授权回退作者模型（`ownerFallback`）时
+ * 返回 `aiConfigId: null`，由服务端在受理时解析作者授权的 image_tool 默认模型并按作者计费。
+ */
+export function resolveImageToolModel(
+  explicitConfigId: number | null | undefined,
+  operation: ImageToolOperation,
+  binding: CanvasModelBinding,
+  catalog: readonly AIConfig[],
+  options: { ownerFallback?: boolean } = {},
+): ResolvedCanvasTaskModel {
+  if (explicitConfigId != null) {
+    const seen = catalog.find((cfg) => cfg.id === explicitConfigId)
+    if (!seen) {
+      return { ok: false, reason: '所选图像后处理模型已不存在，请刷新模型列表后重新选择。' }
+    }
+    if (seen.model_type !== 'image_tool') {
+      return { ok: false, reason: '所选配置不是图像后处理模型，请选择「图像后处理」类型的模型配置。' }
+    }
+    return { ok: true, source: 'node', aiConfigId: seen.id, expectedInstanceKey: seen.instance_key }
+  }
+  const slot = imageToolSlotFor(operation)
+  const slotId = binding.configFor(slot)
+  if (!binding.ready || slotId === undefined) {
+    return { ok: false, reason: unavailableReason(binding, slot) }
+  }
+  if (slotId != null) {
+    return { ok: true, source: 'canvas', aiConfigId: slotId, expectedInstanceKey: binding.instanceFor?.(slot) }
+  }
+  const fallback = catalog.find((cfg) => cfg.model_type === 'image_tool' && cfg.is_default)
+  if (!fallback) {
+    const hasOwn = catalog.some((cfg) => cfg.model_type === 'image_tool')
+    if (!hasOwn && options.ownerFallback) {
+      return { ok: true, source: 'default', aiConfigId: null }
+    }
+    return {
+      ok: false,
+      reason: '请先选择图像后处理模型：可在画布顶部「抠图/超分」中指定，或在图像工坊内手动选择。',
+    }
+  }
+  return { ok: true, source: 'default', aiConfigId: fallback.id, expectedInstanceKey: fallback.instance_key }
+}
+
+/** 界面展示用：图像工坊专有引擎在未手动选择时实际会采用的配置（子槽位 > 默认）。 */
+export function previewImageToolConfig(
+  explicitConfigId: number | null | undefined,
+  canvasSlotConfigId: number | null | undefined,
+  toolConfigs: readonly AIConfig[],
+): AIConfig | null {
+  const pick = (id: number | null | undefined) =>
+    id != null ? (toolConfigs.find((cfg) => cfg.id === id && cfg.model_type === 'image_tool') ?? null) : null
+  if (explicitConfigId != null) return pick(explicitConfigId)
+  if (canvasSlotConfigId != null) return pick(canvasSlotConfigId)
+  return toolConfigs.find((cfg) => cfg.model_type === 'image_tool' && cfg.is_default) ?? null
 }

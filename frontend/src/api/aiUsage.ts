@@ -73,7 +73,10 @@ export interface UsageSummary {
   cached_input_tokens: number
   output_tokens: number
   video_seconds: number
+  /** 仅统计图片生成（model_type=image）返回的图片张数 */
   image_count: number
+  /** 图像后处理（model_type=image_tool）专有抠图 / 超分的处理次数；旧后端缺省视为 0 */
+  image_tool_count?: number
   audio_chars?: number
   audio_duration_ms?: number
   audio_calls?: number

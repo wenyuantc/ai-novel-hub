@@ -32,6 +32,8 @@ export const PROVIDER_LABELS: Record<AIConfig['provider'], string> = {
   sync: 'Sync Labs',
   self_hosted_lipsync: '自托管对口型（MuseTalk / LatentSync）',
   elevenlabs: 'ElevenLabs',
+  self_hosted_image: '自托管图像后处理（rembg / Real-ESRGAN）',
+  stability: 'Stability AI',
 }
 
 export const MODEL_TYPE_LABELS: Record<ModelType, string> = {
@@ -41,10 +43,11 @@ export const MODEL_TYPE_LABELS: Record<ModelType, string> = {
   video: '视频模型',
   audio: '音频 / 配音',
   lip_sync: '对口型',
+  image_tool: '图像后处理',
 }
 
 const PROVIDER_MODEL_TYPES: Record<AIConfig['provider'], readonly ModelType[]> = {
-  openai_compat: ['text', 'image', 'embedding', 'video', 'audio', 'lip_sync'],
+  openai_compat: ['text', 'image', 'embedding', 'video', 'audio', 'lip_sync', 'image_tool'],
   anthropic: ['text', 'image'],
   gemini: ['text', 'image', 'embedding'],
   volcengine: ['video'],
@@ -54,6 +57,8 @@ const PROVIDER_MODEL_TYPES: Record<AIConfig['provider'], readonly ModelType[]> =
   sync: ['lip_sync'],
   self_hosted_lipsync: ['lip_sync'],
   elevenlabs: ['audio'],
+  self_hosted_image: ['image_tool'],
+  stability: ['image_tool'],
 }
 
 export function modelTypesFor(provider?: AIConfig['provider']): readonly ModelType[] {
@@ -67,6 +72,11 @@ export function providersFor(type: ModelType) {
 export const EMBEDDING_HELP = '用于知识库与剧情记忆的语义检索，不配置时使用关键词检索'
 export const AUDIO_HELP = '用于短剧画布配音（TTS）、背景配乐（BGM）与环境音效（SFX），支持 OpenAI 兼容、MiniMax 与 ElevenLabs'
 export const LIP_SYNC_HELP = '用于短剧画布后配音口型同步，支持可灵 Kling、Sync Labs、OpenAI 兼容及自托管 MuseTalk / LatentSync 服务'
+export const IMAGE_TOOL_HELP =
+  '用于短剧画布图像工坊的专有「透明抠图」与「AI 超分」（2× / 4×、保真度），按每次处理计价；支持 Stability AI、自托管服务及实现通用图像后处理协议 v1 的 OpenAI 兼容网关'
+
+/** Stability AI 图像后处理可填写的模型名：决定超分端点，抠图忽略模型名。 */
+export const STABILITY_IMAGE_TOOL_MODELS = ['fast', 'conservative', 'creative'] as const
 
 /** 从向量模型连通性测试的 message（「连接成功，向量维度 1536」）读出维度；没有时为 null */
 export function embeddingDimension(message: string): number | null {

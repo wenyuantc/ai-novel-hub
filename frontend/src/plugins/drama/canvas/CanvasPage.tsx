@@ -43,6 +43,7 @@ import { taskApi } from '../../../api/tasks'
 import MediaVideo from '../../../components/media/MediaVideo'
 import { usePublishAgentContext } from '../../../hooks/useAgentPageContext'
 import { useLoader } from '../../../hooks/useLoader'
+import { useAIModelSource } from '../../../hooks/useAIModelSource'
 import { useAIConfigStore } from '../../../stores/aiConfigs'
 import {
   DRAMA_CANVAS_AGENT_EVENT,
@@ -106,11 +107,20 @@ import CanvasLightingModal from './CanvasLightingModal'
 import CanvasModelBar from './CanvasModelBar'
 import CanvasWritebackModal from './CanvasWritebackModal'
 import {
+  confirmCanvasModel,
   resolveCanvasTaskModel,
   resolveConfirmedCanvasModelId,
+  resolveImageToolModel,
   resolveLipSyncModelConfig,
   type CanvasModelType,
 } from './canvasModels'
+import {
+  extractImageResult,
+  findTaskImageResult,
+  supportsToolEngine,
+  type ImageEditCompletion,
+  type ImageEditSubmission,
+} from './imageStudio'
 import { resolveImageRequestModel } from './lighting'
 import NodeDetailsPanel from './NodeDetails'
 import { canvasCapabilities, matchTaskToNodeIds } from './taskState'
@@ -132,7 +142,7 @@ import type {
   ResolvedSheetMeta,
   ScriptShotItem,
 } from './types'
-import { useCanvasTasks } from './useCanvasTasks'
+import { useCanvasTasks, type CanvasTaskOutcome } from './useCanvasTasks'
 import { useCanvasComments } from './useCanvasComments'
 import type { CanvasAudioSeekRequest, CanvasCommentAnchor, CanvasCommentControls, CanvasVideoReviewTarget, ImageReviewTarget } from './reviewTypes'
 import type { CanvasCommentThread } from './types'
@@ -189,6 +199,8 @@ function CanvasWorkspace({
 
   const aiConfigs = useAIConfigStore((s) => s.configs)
   const loadAIConfigs = useAIConfigStore((s) => s.load)
+  // 协作者未配置本人图像后处理模型且作品授权回退作者模型时，专有引擎留空交由服务端解析作者授权默认模型
+  const imageToolOwnerFallback = useAIModelSource('image_tool') === 'owner'
   useEffect(() => {
     if (!access.canUseAI) return
     void loadAIConfigs().catch(() => {})
@@ -2122,36 +2134,52 @@ function CanvasWorkspace({
   )
 
   const handleSubmitImageEdit = useCallback(
-    async (sourceNodeId: string, req: CanvasImageEditRequest) => {
+    async (sourceNodeId: string, req: CanvasImageEditRequest): Promise<ImageEditSubmission | void> => {
       if (!canEditNow() || !canUseAINow()) return
       const ready = await ensureSavedBeforeNodeAction()
       if (!ready) return
       const baseCanvas = cloneCanvas(controller.getSnapshot().serverCanvas)
       const curNode = controller.getSnapshot().localCanvas.nodes.find((n) => n.id === sourceNodeId)
-      const hasExplicitModel = Object.prototype.hasOwnProperty.call(req, 'ai_config_id')
-      const explicitNodeModel = hasExplicitModel ? (req.ai_config_id ?? null) : (curNode?.settings.ai_config_id ?? null)
-      let canvasImageForRequest: number | null = null
-      if (explicitNodeModel === null) {
-        const resolvedCanvas = resolveCanvasTaskModel('image', null, canvasModelBinding, aiConfigs)
-        if (!resolvedCanvas.ok) {
-          throw new Error(resolvedCanvas.reason)
+      let payload: CanvasImageEditRequest
+      if (req.engine === 'tool' && supportsToolEngine(req.mode)) {
+        // 专有后处理引擎：按 显式选择 > 画布抠图/超分子槽位 > 默认图像后处理模型 解析；
+        // 不读取 / 不写回图片节点 settings.ai_config_id，也不回退图片主槽位
+        const resolvedTool = resolveImageToolModel(req.ai_config_id ?? null, req.mode, canvasModelBinding, aiConfigs, {
+          ownerFallback: imageToolOwnerFallback,
+        })
+        if (!resolvedTool.ok) throw new Error(resolvedTool.reason)
+        payload = {
+          ...req,
+          ai_config_id: resolvedTool.aiConfigId,
+          expected_config_instance_key: resolvedTool.expectedInstanceKey ?? null,
         }
-        canvasImageForRequest = resolvedCanvas.aiConfigId
-      }
-      const modelPayload = resolveImageRequestModel(
-        req,
-        curNode?.settings.ai_config_id,
-        aiConfigs,
-        canvasImageForRequest,
-      )
-      const payload: CanvasImageEditRequest = {
-        ...req,
-        ...(modelPayload.hasExplicitModel
-          ? { ai_config_id: modelPayload.ai_config_id ?? null }
-          : modelPayload.ai_config_id != null
-            ? { ai_config_id: modelPayload.ai_config_id }
-            : {}),
-        expected_config_instance_key: modelPayload.expected_config_instance_key,
+      } else {
+        // 生成模型引擎（现状路径）：节点绑定 > 画布图片槽位 > 默认图片模型
+        const hasExplicitModel = Object.prototype.hasOwnProperty.call(req, 'ai_config_id')
+        const explicitNodeModel = hasExplicitModel ? (req.ai_config_id ?? null) : (curNode?.settings.ai_config_id ?? null)
+        let canvasImageForRequest: number | null = null
+        if (explicitNodeModel === null) {
+          const resolvedCanvas = resolveCanvasTaskModel('image', null, canvasModelBinding, aiConfigs)
+          if (!resolvedCanvas.ok) {
+            throw new Error(resolvedCanvas.reason)
+          }
+          canvasImageForRequest = resolvedCanvas.aiConfigId
+        }
+        const modelPayload = resolveImageRequestModel(
+          req,
+          curNode?.settings.ai_config_id,
+          aiConfigs,
+          canvasImageForRequest,
+        )
+        payload = {
+          ...req,
+          ...(modelPayload.hasExplicitModel
+            ? { ai_config_id: modelPayload.ai_config_id ?? null }
+            : modelPayload.ai_config_id != null
+              ? { ai_config_id: modelPayload.ai_config_id }
+              : {}),
+          expected_config_instance_key: modelPayload.expected_config_instance_key,
+        }
       }
       const out = await canvasApi.editImage(cid, sourceNodeId, payload, canEditNow)
       if (out.canvas) {
@@ -2159,15 +2187,40 @@ function CanvasWorkspace({
       } else {
         refreshFromServer()
       }
+      let tracked: Promise<CanvasTaskOutcome>
       if (out.task) {
-        trackSubmittedTask(out.task, out.node_id)
+        tracked = trackSubmittedTask(out.task, out.node_id)
       } else {
         refreshFromServer()
+        tracked = Promise.resolve({ status: 'detached', result: null, detail: '' })
       }
       if (out.node_id !== sourceNodeId) {
         setTimeout(() => graphHandleRef.current?.focusNode(out.node_id), 80)
       }
       message.success(req.mode === 'lighting' ? '电影重打光任务已发起，完成后将自动刷新结果' : '图像精修任务已发起，完成后将自动刷新结果')
+      // 导演机位台与重打光弹窗忽略该返回值；图像工坊据此等待完成并进入分屏对比
+      const completion = tracked.then(async (outcome): Promise<ImageEditCompletion> => {
+        const base: ImageEditCompletion = {
+          status: outcome.status,
+          nodeId: out.node_id,
+          resultId: null,
+          mediaObjectId: null,
+          detail: outcome.detail,
+        }
+        if (outcome.status !== 'done') return base
+        const parsed = extractImageResult(outcome.result)
+        if (parsed) {
+          return { ...base, nodeId: parsed.nodeId ?? out.node_id, resultId: parsed.resultId, mediaObjectId: parsed.mediaObjectId }
+        }
+        // 响应时任务已终态（TaskOut 不含 result）或结果未随终态发布：按任务 ID 从节点历史结果中找回本次图片
+        try {
+          const hit = findTaskImageResult(await canvasApi.listResults(cid, out.node_id), out.task_id)
+          return hit ? { ...base, resultId: hit.id, mediaObjectId: hit.media_object_id } : base
+        } catch {
+          return base
+        }
+      })
+      return { out, completion }
     },
     [
       canEditNow,
@@ -2176,6 +2229,7 @@ function CanvasWorkspace({
       controller,
       canvasModelBinding,
       aiConfigs,
+      imageToolOwnerFallback,
       cid,
       refreshFromServer,
       trackSubmittedTask,
@@ -2217,7 +2271,7 @@ function CanvasWorkspace({
       }
       const out = await canvasApi.generateCharacterSheet(cid, sourceNodeId, payload, canEditNow)
       controller.reconcileServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] }, baseCanvas)
-      trackSubmittedTask(out.task, out.node_id)
+      void trackSubmittedTask(out.task, out.node_id)
       if (out.node_id !== sourceNodeId) {
         setTimeout(() => graphHandleRef.current?.focusNode(out.node_id), 80)
       }
@@ -2620,6 +2674,15 @@ function CanvasWorkspace({
     ? canvas.nodes.find((n) => n.id === characterSheetNodeId) ?? null
     : null
   const imageConfigs = useMemo(() => aiConfigs.filter((cfg) => cfg.model_type === 'image'), [aiConfigs])
+  const imageToolConfigs = useMemo(() => aiConfigs.filter((cfg) => cfg.model_type === 'image_tool'), [aiConfigs])
+  const confirmedCanvasRemoveBgId = useMemo(
+    () => (canvasModels.values ? (confirmCanvasModel(canvasModels.values, 'image_remove_bg', aiConfigs) ?? null) : null),
+    [canvasModels.values, aiConfigs],
+  )
+  const confirmedCanvasUpscaleId = useMemo(
+    () => (canvasModels.values ? (confirmCanvasModel(canvasModels.values, 'image_upscale', aiConfigs) ?? null) : null),
+    [canvasModels.values, aiConfigs],
+  )
   const confirmedCanvasImageId = useMemo(
     () => resolveConfirmedCanvasModelId(canvasModels.values, 'image', aiConfigs),
     [canvasModels.values, aiConfigs],
@@ -3268,6 +3331,16 @@ function CanvasWorkspace({
           mediaObjectId={imageStudioTarget.mediaObjectId}
           imageConfigs={imageConfigs}
           canvasImageConfigId={confirmedCanvasImageId}
+          imageToolConfigs={imageToolConfigs}
+          imageToolOwnerFallback={imageToolOwnerFallback}
+          canvasRemoveBgConfigId={confirmedCanvasRemoveBgId}
+          canvasUpscaleConfigId={confirmedCanvasUpscaleId}
+          toolSlotUnavailable={{
+            remove_bg: canvasModels.unavailable.includes('image_remove_bg'),
+            upscale: canvasModels.unavailable.includes('image_upscale'),
+          }}
+          taskStates={byNode}
+          onCancelTask={cancelTask}
           onClose={() => setImageStudioTarget(null)}
           onSubmit={(req) => handleSubmitImageEdit(imageStudioNode.id, req)}
         />
@@ -3282,7 +3355,9 @@ function CanvasWorkspace({
           imageConfigs={imageConfigs}
           canvasImageConfigId={confirmedCanvasImageId}
           onClose={() => setDirectorRigNodeId(null)}
-          onSubmit={(req) => handleSubmitImageEdit(directorRigNode.id, req)}
+          onSubmit={async (req) => {
+            await handleSubmitImageEdit(directorRigNode.id, req)
+          }}
         />
       )}
 
@@ -3325,7 +3400,9 @@ function CanvasWorkspace({
           imageConfigs={imageConfigs}
           canvasImageConfigId={confirmedCanvasImageId}
           onClose={() => setLightingModalNodeId(null)}
-          onSubmitRelight={(req) => handleSubmitImageEdit(lightingModalNode.id, req)}
+          onSubmitRelight={async (req) => {
+            await handleSubmitImageEdit(lightingModalNode.id, req)
+          }}
           onSaveNodeLighting={(nextLighting, nextAiConfigId) =>
             handleSaveNodeLighting(lightingModalNode.id, nextLighting, nextAiConfigId)
           }

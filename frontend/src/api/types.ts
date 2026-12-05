@@ -529,10 +529,15 @@ export type ProviderName =
   | 'sync'
   | 'self_hosted_lipsync'
   | 'elevenlabs'
+  | 'self_hosted_image'
+  | 'stability'
 
 /** off = 不发送思考参数 */
-/** embedding = 向量模型（知识库与剧情记忆的语义检索；Anthropic 不支持）；audio = 音频（TTS/BGM/SFX）；lip_sync = 视频对口型 */
-export type ModelType = 'text' | 'image' | 'embedding' | 'video' | 'audio' | 'lip_sync'
+/**
+ * embedding = 向量模型（知识库与剧情记忆的语义检索；Anthropic 不支持）；audio = 音频（TTS/BGM/SFX）；lip_sync = 视频对口型；
+ * image_tool = 图像后处理（专有抠图 / AI 超分，按次计价）
+ */
+export type ModelType = 'text' | 'image' | 'embedding' | 'video' | 'audio' | 'lip_sync' | 'image_tool'
 
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
