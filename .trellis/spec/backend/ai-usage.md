@@ -72,3 +72,61 @@
 - 预算预检（`ai_media_billing.check_audio_budget`）与 `ai_usage_recording.record_operation` 共享纯元数据 `AudioCallContext(mode, chars, duration_seconds)`：音频非测试调用缺失 `audio_context` 时 fail-closed 直接报错且零出站；按字符、按次及显式时长按秒均精确预估拦截超预算调用，按秒且未指定目标时长时仅拦截已耗尽预算（`spent >= limit`）。
 - 终态与缺口语义：发送前被拦截记 `not_sent`；未收到响应头失败记 `unconfirmed`；收到响应头后失败或取消保留 `audio_chars`（按字符单价可正常 `priced`，按秒/按次记 `missing_usage`）；时长探测失败时按字符/按次仍正常 `priced`，按秒记 `missing_usage`；`unknown_usage_calls` 按隐私安全口径聚合，确保作者与协作者视图一致。
 - 验证：`test_ai_usage_audio_pricing.py` 覆盖三单位互斥、分时同单位、历史指纹稳定、毫秒结算与最大合法乘积/越界边界、终态与隐私聚合、`check_audio_budget` 及 `record_operation` fail-closed；前端 `UsageLedgerViews.test.ts` 与 `AIConfigPage.test.ts` 覆盖音频三单位展示与定价入口。
+
+## 场景：图像后处理按次计价（迁移 `0097`）
+
+### 1. 范围与触发
+
+为 `model_type="image_tool"`（专有抠图 / AI 超分，见 [媒体模型契约](./ai-media-models.md#场景图像后处理模型model_typeimage_tool专有抠图--ai-超分)）设置单价、记录用量、预检预算、汇总展示，或修改 `ck_ai_model_prices_rate_shape`、`ck_ai_usage_calls_model_type` 时检查本节。
+
+### 2. 签名
+
+- 价格接口复用 `per_image`（落库 `ai_model_prices.image_price_nano`），对 `image_tool` 的语义是「每次处理」；`GET/PUT /api/v1/ai-configs/{id}/price` 形状不变。
+- 用量复用 `ai_usage_calls.image_count`、`image_source`、`price_image_nano`（这些列没有 `model_type` 约束）。
+- `UsageSummary.image_tool_count: int = 0`：只累计 `model_type="image_tool"` 的 `image_count`；`image_count` 只累计 `model_type="image"`。
+- 代码入口：`ai_usage_storage._price_measurement`（`model_type in ("image", "image_tool")`）、`_validate_rates`（`case "image" | "image_tool"`）、`ai_usage_query._usage_summary`（`missing_usage` 覆盖两类，`total_image_count` 与 `total_image_tool_count` 用 `CASE` 分开求和）、`ai_usage_recording.record_operation`（两类都在发送前 `check_image_budget`）、`canvas_handler.validate_and_claim`（受理锁内 `UsageCallIdentity(model_type="image_tool")` + `check_image_budget(count=1)`）。
+- 迁移 `0097`：rate_shape 的图片子句改为 `((model_type = 'image' OR model_type = 'image_tool') AND image_price_nano IS NOT NULL AND input_price_nano IS NULL AND output_price_nano IS NULL)`；`ck_ai_usage_calls_model_type` 增加 `'image_tool'`。ORM `models/ai_usage.py` 两条 CHECK 与迁移逐字一致。
+
+### 3. 契约
+
+- 一次专有处理对应一条 `AiUsageCall(model_type="image_tool")`，费用 = `image_count × price_image_nano`。2x 与 4x 不分档，倍率不进入价格；分时定价、币种和价格快照沿用图片规则。
+- `image_count` 语义：发送前被端点或能力校验拒绝时不建尝试；服务返回非 2xx 时为 `0`；已取得结果（同步图片、内联、结果地址或成功状态）时为 `1`，即使随后下载、解码、尺寸或透明通道校验失败也计 1 次；异步任务报告失败且没有结果时保持未知（费用缺口，不臆测）；Stability `CONTENT_FILTERED` 计 1 次。
+- 预算：按一次图片单价预估，账号预算与作者承担的作品预算都检查，超限时零出站拒绝。协作者使用作者授权的图像后处理模型时付费人为作者，并计入该作品。
+- 生成模型引擎（画布 `engine="model"`）仍记 `model_type="image"`，与图像后处理分开计价、分开汇总。
+- 前端：`UsagePriceModal.priceFields.image_tool = [{ name: 'per_image', label: '每次处理' }]`；明细行 `imageToolUsageLabel` 显示「处理 N 次」或「处理次数未知」，单价标签显示「每次处理」；汇总 `imageSummaryLabel` 显示「已记录图片 N 张，图像后处理 M 次」，旧后端缺少 `image_tool_count` 时按 0 处理。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| `image_tool` 价格缺 `per_image`，或同时填写输入、输出、视频、音频单价 | `_validate_rates` 请求校验错误；绕过服务层时数据库 CHECK 拒绝 |
+| 预计费用超过账号或作品预算 | 发送前拒绝，不出站，不留发送记录 |
+| 服务返回 4xx/5xx | 失败调用，`image_count=0`，已计价为 0 |
+| 已取得结果后校验或下载失败 | 失败调用，`image_count=1`，按单价计费 |
+| 异步任务报告失败且无结果 | `image_count` 未知，计入用量缺口 |
+| SQLite 快照 `revision >= 97` 但 rate_shape 无 `model_type = 'image_tool'` 或用量 CHECK 不含 `'image_tool'`；`< 97` 却含有 | `_snapshot_revision` 拒绝恢复「图像后处理模型计费约束和迁移版本不一致」 |
+
+### 5. 正例、基准与反例
+
+- 正例：单价 0.04 元/次，执行一次专有抠图，账本新增 1 条 `image_tool` 记录，金额 0.04，行显示「处理 1 次」，汇总图片张数不变。
+- 基准：未设单价时仍记录处理次数，费用显示缺口；生成模型重绘的超分照常计入图片张数。
+- 反例：把 `image_tool` 的 `image_count` 并入 `total_image_count`，汇总会把「次」算成「张」。
+
+### 6. 必需测试
+
+- `test_image_tool_config_and_pricing.py::test_image_tool_price_shape`（单价形状与 `_validate_rates`）、`test_image_tool_metered_call_budget_and_ledger`（预算拒绝零出站、计量 1 次、`image_tool_count` 与 `image_count` 分开）。
+- `test_image_tool_providers.py`：0 次、1 次与未知三种计量结果。
+- `test_image_tool_migration.py::test_rate_shape_or_form_keeps_lip_sync_literal_check`、`test_sqlite_restore_rejects_revision_mismatch_both_ways`。
+- 前端 `UsageLedgerViews.test.ts`：行级「处理 N 次」、汇总分开、旧后端缺字段兼容。
+
+### 7. 错误写法与正确方式
+
+```sql
+-- 错误：整库恢复的 _check_allows_literal 只解析 CHECK 中第一个 model_type IN (...)。
+-- 图片子句排在视频子句之前，lip_sync 字面量检查会读到这里而判定失败，拒绝所有 >=0095 的快照。
+(model_type IN ('image', 'image_tool') AND image_price_nano IS NOT NULL ...)
+
+-- 正确：用 OR 等式，让第一个 IN 仍是 model_type IN ('video', 'lip_sync')；
+-- 恢复校验另用 _check_has_image_tool_rate_shape 匹配 model_type = 'image_tool'。
+((model_type = 'image' OR model_type = 'image_tool') AND image_price_nano IS NOT NULL ...)
+```

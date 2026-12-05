@@ -90,7 +90,7 @@ class NewThing(TimestampMixin, Base):        # 新表引用 projects / character
 
 - `GET /projects/{pid}/backup?versions=1&snapshots=0&logs=0&inspiration=0` → `application/json` 附件，
   `书名-备份-YYYYMMDD.ainovel.json`（RFC 5987）。他人项目 404。
-- 结构：`{format: "ainovel.project", version: 24（当前最新；v24 引入作品级社区插件 KV，v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0092"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
+- 结构：`{format: "ainovel.project", version: 27（当前最新；v25–v27 见文末「备份版本演进补充」，v24 引入作品级社区插件 KV，v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0097"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
   options, styles: [{ref, preset_key, name, 全部风格字段}], pen_name: string|null, project: {…, default_style_ref}, thumbnails: [{ref, mime_type, data}], tables: {表名: [行]}}`。
   `kb_settings` 也是数组（0 或 1 行）；行里保留原 `id` 与外键原值，`project_id` / `user_id` 不导出，`created_at` / `updated_at` 原样导出。
 - v19 的核心组包含短剧的 13 张文字资料表。已登记插件处于停用状态时，导出、导入和估算仍遍历它贡献的规则。导入为剧、集、素材和分镜分配新的 ID，同时重映射来源章节、小说角色、地点和剧内素材引用。同一集的非空来源章节 ID 必须唯一，多个已删除章节各自保留标题和顺序。小说地点在建联后重新分类时仍保留原关联。
@@ -127,7 +127,7 @@ class NewThing(TimestampMixin, Base):        # 新表引用 projects / character
 |---|---|
 | 非 UTF-8 / 非 JSON / 非对象 | `备份文件不是 UTF-8 编码的 JSON` / `备份文件不是合法的 JSON：…` / `备份文件格式不正确：应为 JSON 对象` |
 | format 不符 | `不是有效的项目备份文件（format 应为 ainovel.project）` |
-| version 非整数或 < 1 / 大于当前 | `不支持的备份版本：N` / `备份来自更新的版本（vN，当前支持 v24），请升级后再导入` |
+| version 非整数或 < 1 / 大于当前 | `不支持的备份版本：N` / `备份来自更新的版本（vN，当前支持 v27），请升级后再导入` |
 | 嵌套 > 40 层 | `备份文件嵌套层级过深（上限 40 层）` |
 | 缺少 project / tables | `备份文件格式不正确：缺少 project` / `…缺少 tables` |
 | 行字段缺失（NOT NULL 且无默认）/ 类型不符 / 超长 / id 重复 | `备份文件校验失败：…`，errors 如 `角色第 1 行缺少字段 name`、`角色第 1 行字段 name 超过长度上限 100` |
@@ -252,8 +252,54 @@ target / before / after / field_key；快照自洽且可恢复）、可选项、
 
 `media_objects` 有作品外键，必须登记在 `NOT_EXPORTED`。单书 JSON 的封面与设定缩略图继续使用原导出格式。保存在媒体目录或 S3 的图片、视频及其派生文件由部署者另行备份。[媒体文件存储](./media-storage.md)
 
-## 备份版本演进补充（v25–v27 / `0094`–`0096`）
+## 备份版本演进补充（v25–v27 / `0094`–`0097`）
 
 - v25 / `0094`：支持 `stage3d` 节点及 `settings.stage3d`（含 `animation` 轨道与同剧 `character_id` 重映射）；v1–v24 夹带 `stage3d` 节点或 `rendered` 结果拒绝导入。
 - v26 / `0095`：支持视频节点 `video_mode`/`lip_sync` 参数与普通 `video -> video (ref_type is None)` 对口型源视频连线；v1–v25 夹带上述结构拒绝导入。
-- v27 / `0096`（当前最新，`exporter.VERSION = 27`，`APP_SCHEMA = "0096"`）：支持画布音频节点三模式扩展参数（`audio_mode`/`instrumental`/`style_tags`/`prompt_influence`/`loop` 及 `bgm`/`sfx` 小数 `duration_seconds`），导出剥离 `ai_config_id`；`drama_canvas_model_preferences`（含 `audio_bgm_config_id`/`audio_sfx_config_id`）及音频计价/用量表仍排除单书备份。`_migrate_v26_to_v27` 显式拒绝 v1–v26 旧版备份在节点 `settings` 中夹带任何新音频模式键。
+- v27 / `0096`（当前最新格式，`exporter.VERSION = 27`；`APP_SCHEMA` 自 `0097` 起为 `"0097"`，格式不变，见下节）：支持画布音频节点三模式扩展参数（`audio_mode`/`instrumental`/`style_tags`/`prompt_influence`/`loop` 及 `bgm`/`sfx` 小数 `duration_seconds`），导出剥离 `ai_config_id`；`drama_canvas_model_preferences`（含 `audio_bgm_config_id`/`audio_sfx_config_id`）及音频计价/用量表仍排除单书备份。`_migrate_v26_to_v27` 显式拒绝 v1–v26 旧版备份在节点 `settings` 中夹带任何新音频模式键。
+
+## 场景：`0097` 只升 `APP_SCHEMA`，单书备份保持 v27
+
+### 1. 范围 / 触发条件
+
+迁移 `0097`（`0097_image_tool_model_type.py`，父版本 `0096`）新增 `image_tool` 模型类型的计价与用量约束，并在 `drama_canvas_model_preferences` 增加 `image_remove_bg_config_id`、`image_upscale_config_id` 两列（业务契约见 [短剧图像工坊](./drama.md#场景图像工坊专有抠图ai-超分蒙版羽化与分屏对比0097) 与 [AI 用量](./ai-usage.md#场景图像后处理按次计价迁移-0097)）。新增迁移但不改变单书格式时，按本节判断是否提升 `exporter.VERSION`，并同步整库恢复校验与降级守卫。
+
+### 2. 签名
+
+- `exporter.VERSION = 27`（不变），`exporter.APP_SCHEMA = "0097"`（仅供参考）；26 个测试文件的 `"0096"` 断言同步为 `"0097"`。
+- `sqlite_restore._snapshot_revision`：新增 `_check_has_image_tool_rate_shape(ddl)` 与 `_preference_columns_linked(db, columns) -> (has_fks, has_indexes)`。
+- `0097.downgrade()`：PostgreSQL 先 `LOCK TABLE ai_configs, ai_model_prices, ai_usage_calls, drama_canvas_model_preferences, tasks IN ACCESS EXCLUSIVE MODE`；SQLite 先 `UPDATE alembic_version SET version_num=version_num` 取得写锁；其他方言直接拒绝。
+
+### 3. 契约
+
+- **VERSION 保持 27 的依据**：`engine`、`scale`、`fidelity`、`feather_px` 只是单次请求参数，冻结在 `tasks.input.edit_spec` 与图片结果 `params`；`tasks` 属于 `NOT_EXPORTED`，`drama_canvas_results` 只导出 `kind IN ('text', 'script') AND status = 'ready'` 的行，图片结果及其 params 不进入单书备份；节点 `settings` 白名单不新增键；`drama_canvas_model_preferences` 登记在插件清单 `not_exported`；`ai_configs`、`ai_model_prices`、`ai_usage_calls` 属于账号或实例数据，本就不进单书备份。备份文件的结构没有变化，因此不提升 `VERSION`，也不在 `importer.migrate` 新增升级步骤；`APP_SCHEMA` 只同步为 `"0097"`。
+- **整库 SQLite 恢复**：`revision >= 97` 时偏好表必须同时具有两列，每列有指向 `ai_configs.id`、`ON DELETE SET NULL` 的外键和单列索引；`ck_ai_model_prices_rate_shape` 含 `model_type = 'image_tool'` 等式子句；`ck_ai_usage_calls_model_type` 允许 `'image_tool'`。`revision < 97` 时上述两列都不能存在、两条约束都不能包含 `image_tool`。任何一侧不一致都拒绝恢复。
+- **降级守卫**（取得写锁后再扫描）：存在 `ai_configs.model_type = 'image_tool'` 或 `provider IN ('self_hosted_image', 'stability')`、`ai_model_prices.model_type = 'image_tool'`、`ai_usage_calls.model_type = 'image_tool'`、偏好表两列任一非空，或 `tasks` 中 `kind = 'drama.canvas'`、状态为 `queued/running/paused` 且 `input.edit_spec.engine = 'tool'` 的任务时，抛 `RuntimeError` 拒绝降级。已完成任务与图片结果 params 中的新键对旧代码无害，不拦截。
+- 降级成功时按反向顺序删除两列、索引与外键，再把两条 CHECK 恢复为 `0096` 原文；SQLite 重建通过 `_sqlite_fk_guard` 保留 `sqlite_sequence` 高水位并执行 `PRAGMA foreign_key_check`。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 结果 |
+| --- | --- |
+| 0097 快照缺任一偏好列、外键不是 `SET NULL` 或缺单列索引 | `ValueError`：抠图/超分模型偏好列、外键或索引与迁移版本不一致 |
+| 0096 快照却带有偏好列或 `image_tool` 约束 | `ValueError` 拒绝恢复 |
+| 0097 快照的 rate_shape 或用量 CHECK 不含 `image_tool` | `ValueError`：图像后处理模型计费约束和迁移版本不一致 |
+| 存在 image_tool 配置、单价、用量、非空偏好 | 降级 `RuntimeError`，提示先清理或备份 |
+| 存在未结束的专有引擎精修任务 | 降级 `RuntimeError`，提示等待完成或取消 |
+| 单书 v27 备份（0096 或 0097 实例导出） | 按 v27 导入；`app_schema` 只在预览中展示，不参与格式校验 |
+
+### 5. 正例 / 基线 / 反例
+
+- 正例：空库 `upgrade 0097 → downgrade 0096` 往返成功；只有生成模型引擎任务或已结束的专有任务时降级不受阻。
+- 基线：0097 实例导出的单书备份为 `version=27`、`app_schema="0097"`，结构与 0096 导出相同，图片精修结果和画布模型选择都不随书迁移。
+- 反例：只因新增迁移就把 `VERSION` 提到 28，会让同为 v27 结构的文件无法导入旧实例，而文件内容并无差异。
+
+### 6. 必需测试
+
+`tests/test_image_tool_migration.py`：升级形状与 ORM、`sqlite_restore` 一致（`test_migration_0097_upgrade_shape_matches_orm_and_restore`）、配置 / 单价 / 用量 / 偏好 / 活跃专有任务的降级守卫、已结束或生成模型引擎任务不拦截、`sqlite_restore` 版本双向不一致拒绝、OR 写法不影响 `lip_sync` 字面量检查。`tests/test_project_transfer.py` 等版本断言测试验证 `APP_SCHEMA = "0097"`、`VERSION = 27`。隔离 PostgreSQL 的迁移与锁表复核须配置 `AINOVEL_POSTGRES_TEST_URL` 后另行执行。
+
+### 7. 错误与正确写法
+
+错误：0097 只改 ORM 与迁移，不更新 `sqlite_restore`；0097 快照恢复后偏好列缺外键或 CHECK 仍是旧文本，运行时才出错。或者降级前不加锁就扫描证据，扫描与删列之间仍可能写入新数据。
+
+正确：每次迁移改动约束或列时，`_snapshot_revision` 同步正反两向校验；降级先取得 PostgreSQL `ACCESS EXCLUSIVE` 或 SQLite 写锁，再扫描配置、单价、用量、偏好和活跃任务，全部为空才改表。

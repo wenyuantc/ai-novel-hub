@@ -523,3 +523,81 @@
 
 - 后端：`test_audio_providers_contract.py`、`test_ai_usage_audio_pricing.py`、`test_drama_canvas_audio_music_sfx.py`（严格模式校验、Gemini schema、三模式生成与 `audio_bgm`/`audio_sfx` 路由回退、冻结模式与 `is_stale`、字幕/对口型隔离、自动时间线、单书 v27 往返与 v26 夹带拒绝、迁移 `0095 <-> 0096` 8 表降级守卫与 `sqlite_restore` 双向校验）。
 - 前端：`AIConfigPage.test.ts`、`UsageLedgerViews.test.ts`、`canvasModels.test.ts`、`CanvasModelBar.test.ts`、`subtitles.test.ts`、`model.test.ts`（含冻结入轨、深拷贝 `style_tags`、工作流导出与 409 `set_timeline` 并发矩阵）与 `noHardcodedColors.test.ts`。
+
+## 场景：图像工坊专有抠图、AI 超分、蒙版羽化与分屏对比（`0097`）
+
+### 1. 范围与触发
+
+迁移 `0097` 在 `drama_canvas_model_preferences` 新增 `image_remove_bg_config_id`、`image_upscale_config_id`（`ai_configs.id ON DELETE SET NULL` + 单列索引），`CanvasImageEditRequest` 新增单次请求参数 `engine`、`scale`、`fidelity`、`feather_px`。任务 KIND 仍为 `drama.canvas`，节点类型仍为 `image`，结果仍为 `source="edited"`；输出方式、忙碌与引用保护、节点 settings 白名单不变，单书备份保持 v27（见[项目备份](./project-transfer.md#场景0097-只升-app_schema单书备份保持-v27)）。模型类型、适配器与通用协议见[媒体模型契约](./ai-media-models.md#场景图像后处理模型model_typeimage_tool专有抠图--ai-超分)，按次计价见[AI 用量](./ai-usage.md#场景图像后处理按次计价迁移-0097)。修改精修引擎分叉、超分倍率与保真度、羽化合成、抠图 / 超分子槽位、工坊等待与对比交互时检查本节。
+
+### 2. 接口与签名
+
+| 操作 | 契约 |
+| --- | --- |
+| 精修请求 | `POST /canvases/{cid}/nodes/{nid}/edit-image` 新增 `engine: "model"\|"tool" = "model"`、`scale: 2\|4 = 2`、`fidelity: float \| null = null`（0–1，`strict`、拒绝 NaN/Inf 与布尔）、`feather_px: int = 0`（0–64，`strict`）；响应仍为 202 `CanvasImageEditOut` |
+| 画布模型偏好 | `GET/PATCH /canvases/{cid}/models` 新增 `image_remove_bg`、`image_upscale`，只接受 `model_type="image_tool"` 配置；`instances` / `expected_instances` 实例键守卫照旧。`CanvasModelKind` 增加两项，但前端不把 `image_tool` 放入 `CANVAS_MODEL_TYPES` 主列表 |
+| 模型解析 | `canvas_models.resolve_canvas_model_id(db, canvas_id, actor_id, model_type, *, audio_mode=None, edit_mode=None)`；`model_type="image_tool"` 时按 `IMAGE_TOOL_SLOTS = {"remove_bg": "image_remove_bg", "upscale": "image_upscale"}` 只读对应子槽位，`SLOT_MODEL_TYPE` 两项映射到 `image_tool` |
+| 精修服务（`services/canvas_image_edit.py`） | `TOOL_ENGINE_MODES = {"upscale", "remove_bg"}`；`edit_engine(edit_spec)`、`upscale_options(edit_spec) -> (scale, fidelity)`、`feather_radius(edit_spec)`、`source_size(edit_spec, *, required)`、`tool_plan(provider, model, edit_spec) -> ImageToolPlan`、`edit_result_params(edit_spec, plan)`、`postprocess_upscale(source, ai, scale=2) -> (bytes, mime)`（替代 `postprocess_upscale_2x`）、`verify_tool_output(image, mode, target_size) -> (bytes, mime, extra)`、`composite_feathered_inpaint(source, mask, output, feather_px) -> (bytes, mime, radius) \| None` |
+| 任务处理器（`canvas_handler.py`） | `_expected_model_type(node_type, edit_spec)` 供 `admission_model_type_for`、`validate_and_claim`、`build_job` 共用；`_edit_job_options`、`_finish_image`；`CanvasJob` 新增 `engine`、`upscale_scale`、`upscale_fidelity`、`tool_prompt`、`tool_target_size`、`feather_px`、`result_params` |
+| 前端 | `imageStudio.ts`（能力矩阵、请求字段、`studioReducer`、对比几何、`historyEditInfo`）、`ImageCompareSlider.tsx`、`CanvasImageCompareModal.tsx`；`useCanvasTasks.trackSubmittedTask(task, nodeId, aliases?) -> Promise<CanvasTaskOutcome>`；`CanvasPage.handleSubmitImageEdit -> {out, completion}` |
+
+### 3. 数据、权限与执行契约
+
+- **请求校验（`check_mode_options`，422）**：`engine="tool"` 只允许 `upscale` / `remove_bg`；专有抠图带非空 `prompt` 拒收「专有抠图不使用描述词，请清空后再提交」；非 `upscale` 携带 `scale != 2` 或非空 `fidelity` 拒收；非 `inpaint` 携带 `feather_px != 0` 拒收。各字段默认值对所有模式合法，旧客户端无需改动。
+- **受理冻结（`start_image_edit`）**：`edit_spec` 只写适用键——`inpaint` 且 `feather_px > 0` 写 `feather_px`；`upscale` / `remove_bg` 写 `engine`；`upscale` 或专有引擎时从源图文件头读取并写 `source_width`、`source_height`；`upscale` 写 `scale` 与非空 `fidelity`；专有引擎且描述非空时写 `tool_prompt`（只发送用户补充描述，不发送重绘提示词）。锁内另写 `target_node_id` 与 `tool_target_size=[w, h]`。`build_edit_prompt` 仍产出非空描述（`validate_and_claim` 要求），生成模型引擎的超分措辞随 `scale` 与 `fidelity` 变化（≥0.7 或空为严格忠实，0.3–0.7 适度补充，<0.3 允许大胆重绘）。
+- **4096 上限**：两种引擎的超分在受理时都计算 `upscale_target_size(src_w, src_h, scale)`；目标长边不大于源长边（源图长边已达 4096）时 400「源图长边已达 4096 像素上限，无法继续放大」。
+- **专有引擎模型解析**：显式整数 `ai_config_id` → 画布对应子槽位（显式 `null` 与省略都走子槽位）→ `preflight_project_model(..., "image_tool")` 的账号默认或作者授权回退。全无时 400「尚未配置图像后处理模型，请先在「模型配置」中添加并设为默认」；指向非 `image_tool` 配置时 400「所选配置不是图像后处理模型」；`expected_config_instance_key` 不符时 409 `drama_model_changed`。不读取节点 `settings.ai_config_id`，不回退图片主槽位，也不写回 `apply_node_settings.ai_config_id`（只有 `engine="model"` 且显式选模时才写回）。
+- **前端作者授权回退**：`canvasModels.resolveImageToolModel(..., ownerFallback)` 的顺序为显式 → 子槽位 → 本人默认 → 作者授权；仅当本人没有任何 `image_tool` 配置且 `useAIModelSource('image_tool') === 'owner'` 时返回 `aiConfigId: null`，由服务端解析作者授权模型并按作者计费。工坊此时提供「专有后处理模型（作者授权）」引擎，但默认仍为 `engine="model"`（作者可能未配置 image_tool，且费用归作者，需主动切换）；前端不知作者模型型号，能力按 `AUTHOR_DEFAULT_TOOL_CAPABILITY` 放开，不支持的组合由服务端以 `image_tool_capability` 拒收。
+- **能力与描述词**：专有引擎在受理前与 `validate_and_claim` 锁内各调用一次 `tool_plan`，不满足即 400 `code="image_tool_capability"`；生成模型引擎仍用 `canvas_run.validate_image_model_capability`。描述词不能静默丢弃：专有抠图非空即拒收；超分只有通用协议（`openai_compat` / `self_hosted_image`，作为可选 `prompt` 发送）和 Stability `conservative` / `creative` 接收，其余模型（如 Stability `fast`）400「所选超分模型不支持补充描述」。前端 `imageStudio.ts` 的能力矩阵以 `supportsPrompt` 与服务端 `_tool_accepts_prompt` 对齐，`toolPromptAllowed` 为假时（专有抠图恒为假）禁用描述输入并提交空串（`studioRequestPrompt`），对不支持保真度的模型禁用保真度开关。
+- **执行分叉**：
+  1. `admission_model_type_for`：`edit_spec.engine == "tool"` 返回 `image_tool`，否则按节点类型；重试受理据此一致，否则会 409 `task_admission_changed`。
+  2. `validate_and_claim`：类型等式、能力复核、`UsageCallIdentity(model_type="image_tool")` + `check_image_budget(count=1)`，并把 `edit_result_params` 写入结果 params。
+  3. `build_job`：`_edit_job_options` 解析冻结参数，结构异常 409「图像精修参数已变化，请重新发起」；专有引擎缺 `tool_target_size` 同样 409。
+  4. `run._gen_one`：专有引擎调用 `provider.remove_background(source, model, options=RemoveBgOptions())` 或 `provider.upscale_image(source, model, options=UpscaleOptions(scale, fidelity, prompt=tool_prompt))`，单次受 `AI_REQUEST_TIMEOUT` 约束，适配器已脱敏的错误文案直接作为结果失败原因；生成模型引擎调用 `generate_image` 后经 `_finish_image` 后处理。
+  5. 存储、终态载荷与失败收尾复用原链路，运行期 `job.result_params[rid]` 在终态事务并入结果行 params。
+  `character_sheet`、`camera_angle`、`lighting`、`inpaint`、`outpaint` 恒走生成模型引擎。
+- **结果处理（`_finish_image`）**：专有引擎 → `verify_tool_output` 只复核不再规整（≤10MB、按文件头确定 MIME、抠图须有 Alpha、尺寸须等于 `tool_target_size`）；生成模型 + 超分 → `postprocess_upscale`（Lanczos 补足或收敛到目标；带 Alpha 存 PNG，否则 PNG 超 10MB 改 WebP，仍超限失败「超分结果超过 10MB，请改用 2x」）；生成模型 + 抠图 → 原泛洪抠图；`inpaint` 且 `feather_px > 0` → 羽化合成；其余原样。
+- **结果 params 键**：受理快照原有 `edit_mode`、`from_object_id`、`from_result_id` 之外，`upscale` / `remove_bg` 写 `engine`；`upscale` 写 `scale`、非空 `fidelity`、`effective_scale`（专有引擎取规划，生成模型按源图尺寸计算）；羽化写 `feather_px`。运行期追加：专有引擎 `native_size: [w, h]`、`input_downscaled: bool`；羽化 `feather_applied: bool`，半径被收窄时 `feather_effective_px`。缺这些键的历史结果按 `engine="model"`、`scale=2` 理解。
+- **羽化合成**：发给模型的仍是硬边蒙版（涂抹区 alpha=0）。服务端反相取涂抹强度并最近邻缩放到源图尺寸，权重 = `clip(2·(GaussianBlur(painted, r/2) − 127))` 再乘硬涂抹区：区外恒为 0，边界约为 0，向内约 `feather_px` 处达到 255；`Image.composite(output, source, weight)`。保留的重绘权重低于涂抹面积 25% 时（细笔触遇大半径）逐级减半半径。模型输出与源图宽高比偏差超过 4% 时返回 `None`，保留模型输出并记 `feather_applied=false`；`feather_px=0` 不合成，输出与旧版逐字节一致。
+- **前端等待与对比**：工坊状态机 `editing → running → compare | failed`（`studioReducer`），迟到或过期轮次的完成事件忽略，卸载后不更新状态；运行中关闭即「后台运行并关闭」，只断开弹窗不取消任务。`trackSubmittedTask` 返回 `Promise<CanvasTaskOutcome{status, result, detail}>`：同一任务已被 `syncActiveTasks` 接续时复用其登记的 `outcome`，不能返回 `detached`；响应时已终态则 `result=null`，调用方按 `findTaskImageResult(results, task.id)` 从节点历史找回结果图。导演机位台与重打光调用方忽略 `handleSubmitImageEdit` 的返回值。
+- **对比组件**：`ImageCompareSlider` 两层同框、顶层按 `splitClipPath` 裁切；分割线 `role="slider"`，←/→ 每步 2%（Shift 10%）、PageUp/PageDown 10%、Home/End 到两端；适应 / 100% / 200% 以结果图像素为基准并同步平移两层；透明结果棋盘格、分割线、手柄与标签颜色只取 `palette.canvasCompare`。历史入口 `CanvasImageCompareModal` 放在 `capabilities.canEdit` 之外，查看者可用；显示条件为 `historyEditInfo(item).canCompare`（`kind="image"`、`ready`、有 `media_object_id` 与字符串 `params.from_object_id`），标签显示模式、倍率、「专有引擎」与「未羽化」；源图媒体 404 显示「源图已删除，无法对比」。
+- **顶栏子槽位**：`CanvasModelBar` 在图片槽位旁渲染 `ImageToolSubTrigger`（`data-subslot-trigger="image_tool"`），复用 `SubSlotSelector`，`configs` 只取本人 `model_type === 'image_tool'` 配置；失配态沿用「待确认 / 重读 / 清除」。工坊只有在本人有 `image_tool` 配置时显示「处理引擎」切换并默认专有引擎，否则只提供生成模型重绘。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| 非抠图 / 超分使用 `engine="tool"`、专有抠图带描述、非超分带倍率或保真度、非局部重绘带羽化、倍率不是 2/4、保真度或羽化越界 | 422，受理前拒绝 |
+| 源图长边已达 4096 | 400，两种引擎都拒收 |
+| 没有图像后处理配置、所选配置不是 `image_tool` | 400，不回退图片主槽位或节点图片模型 |
+| 配置被删除或替换（实例键不符） | 409 `drama_model_changed` |
+| 不支持的倍率 / 保真度 / 描述、原生输出不足或过大、宽高比或输入超限 | 400 `code="image_tool_capability"`，受理与锁内复核一致 |
+| 预算不足 / 查看者发起 / 运行中删除源节点或源历史结果 | 400 且零出站 / 403 / 409，与画布精修原规则一致 |
+| 冻结参数结构异常或缺 `tool_target_size` | 409，提示重新发起 |
+| 专有结果缺 Alpha、尺寸与目标不符、超过 10MB | 结果 failed 并保存安全原因，不回退泛洪抠图或插值 |
+| 羽化时模型输出宽高比偏差超过 4% | 成功，保留模型输出，`feather_applied=false` |
+| 重试专有引擎任务 | 按 `image_tool` 受理，沿用原模型绑定 |
+
+### 5. 正常、基本与异常示例
+
+- 正常：画布顶栏为「抠图」「超分」分别指定配置后，对 720p 首帧图发起专有 2x 超分，结果 2560×1440；4x 得到长边 4096 并记录 `effective_scale≈3.2`。弹窗完成后自动进入分屏，切到 100% 拖动分割线对比。
+- 基本：账号没有图像后处理配置时，工坊只显示生成模型重绘，`engine` 默认 `model`，请求与结果和升级前一致；羽化 0 的局部重绘逐字节一致。
+- 异常：Stability `fast` 带非默认保真度或补充描述在受理时拒收；专有抠图服务返回不透明 PNG 时任务失败并提示透明通道缺失；专有引擎执行后图片节点 `settings.ai_config_id` 保持原值。
+
+### 6. 必需测试
+
+- 后端 `test_drama_canvas_image_tool.py`：请求字段矩阵与默认值、专有抠图端到端且不写节点 settings、超分 `effective_scale` 与描述词规则、子槽位解析 / 缺配置 / 错类型 / 实例键 409 / 删除配置后不回退主槽位、重试按 `image_tool` 受理、预算拒绝、查看者 403、忙碌保护、协作者使用作者授权模型时作者付费、生成模型引擎超分提示词与 WebP 降级、4x `effective_scale`、羽化区外逐像素不变与边界平滑、羽化 0 一致、宽高比偏差跳过、三视图等模式恒走生成模型。回归 `test_drama_canvas_m3.py`（`postprocess_upscale` 新签名、默认行为不变）、`test_drama_canvas_photo_studio.py`、`test_drama_canvas_models.py`、`test_drama_canvas_transfer.py`。
+- 前端 `imageStudio.test.ts`（目标尺寸与 4096、能力矩阵、请求字段、终态结果读取、状态机与迟到事件、对比缩放 / 平移 / 分割线 / 棋盘格、羽化预览、历史对比入口）、`canvasModels.test.ts`、`CanvasModelBar.test.ts`、`UsageLedgerViews.test.ts`、`noHardcodedColors.test.ts` 零豁免；构建后确认工坊与对比弹窗仍在画布懒加载分包内。真实浏览器手工走查与真实服务视觉效果须另行验收。
+
+### 7. 错误写法与正确方式
+
+```python
+# 错误：对称高斯模糊整张蒙版再合成。涂抹区外的权重也会大于 0，区外像素被模型输出污染（违反「区外逐像素不变」）。
+weight = painted.filter(ImageFilter.GaussianBlur(feather_px))
+
+# 正确：只在涂抹区内侧过渡，再乘硬涂抹区，保证区外权重恒为 0。
+blurred = painted.filter(ImageFilter.GaussianBlur(radius / 2))
+weight = ImageChops.multiply(ImageChops.subtract(blurred, Image.new("L", painted.size, 127), scale=0.5), painted)
+```
+
+另一类错误：专有引擎读取或写回图片节点 `settings.ai_config_id`，或子槽位为空时回退图片主槽位，会把后续普通生图请求发给抠图服务或把图片配置发给后处理协议；重试时 `admission_model_type_for` 按节点类型返回 `image`，会被中央受理判为 409。正确做法是专有引擎只读子槽位与 `image_tool` 默认配置，并让受理、重试、锁内复核共用 `_expected_model_type`。

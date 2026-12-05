@@ -57,3 +57,140 @@
 - 统一防 OOM 与安全边界：`read_stream_limited` 强制流式分块限额（音频二进制 50 MiB、hex JSON 104 MiB、base64 JSON 70 MiB），无视缺失或伪造的 `Content-Length`；遵守 `follow_redirects` 防 SSRF 跳转；不静默截断输入文本，使出站文本与 `AudioCallContext.chars` 完全一致；时长探测优先纯内存 WAV/MP3 头解析，缺失时以受控超时 `ffprobe` 兜底。
 - 零高成本连通性测试（`POST /api/v1/ai-configs/{id}/test`）：`elevenlabs` 仅调用 `GET /v1/models`；`minimax` 的 `music*` 模型仅本地校验配置、不触发计费生成；`openai_compat` 优先 `GET /models`，仅在 404/405/501（`ModelListUnsupportedError`）且非 `music`/`sfx`/`sound` 模型时回退单次极短 TTS，401/403/429/500 永不回退。
 - 验证：`test_audio_providers_contract.py` 使用真实 `httpx.MockTransport` / `httpx2.MockTransport` 覆盖三供应商协议、dispatch hooks、协作者撤权前零发送、流式超限防 OOM、PCM→WAV 封装与 `test_config` 请求计数策略。
+
+## 场景：图像后处理模型（`model_type="image_tool"`：专有抠图 / AI 超分）
+
+### 1. 范围与触发
+
+修改图像后处理配置白名单、`LLMProvider` 的后处理方法、协作 / 发送 / 计量三层包装、`app/ai/providers/image_tool/` 适配器、通用图像后处理协议 v1 或 Stability AI 映射时检查本节。迁移 `0097` 引入该类型；计价与汇总见 [AI 用量与费用](./ai-usage.md#场景图像后处理按次计价迁移-0097)，画布精修分叉见 [短剧](./drama.md#场景图像工坊专有抠图ai-超分蒙版羽化与分屏对比0097)，备份边界见 [项目备份](./project-transfer.md#场景0097-只升-app_schema单书备份保持-v27)。
+
+抠图与超分是同步 HTTP 调用（或单次调用内的短轮询），执行与计量沿用音频的「提供方方法」形态：不写 `ai_external_jobs` 台账，`collaboration_ai_guard.prepare_provider` 不把 `image_tool` 列入拒绝集合（只拒 `video` / `lip_sync`），`task_engine/admission.py` 默认分支 `build_provider` 即可构造。配置白名单、画布槽位和迁移守卫则参照对口型。
+
+### 2. 签名
+
+```python
+# app/schemas/ai_config.py
+ModelType = Literal["text", "image", "embedding", "video", "audio", "lip_sync", "image_tool"]
+IMAGE_TOOL_ONLY_PROVIDERS = frozenset({"self_hosted_image", "stability"})
+IMAGE_TOOL_PROVIDERS = frozenset({"openai_compat", "self_hosted_image", "stability"})
+# MANUAL_MODEL_PROVIDERS 增加 self_hosted_image、stability；EMPTY_KEY_ALLOWED_PROVIDERS 增加 self_hosted_image
+# ai_config_service.MODEL_TYPE_LABELS["image_tool"] = "图像后处理"
+
+# app/ai/providers/base.py
+ImageToolOperation = Literal["remove_bg", "upscale"]
+@dataclass(frozen=True)
+class RemoveBgOptions: output_format: Literal["png"] = "png"
+@dataclass(frozen=True)
+class UpscaleOptions: scale: Literal[2, 4] = 2; fidelity: float | None = None; prompt: str = ""
+@dataclass(frozen=True)
+class ImageToolCapabilities:  # operations, scales, supports_fidelity, max_input_pixels, max_input_side,
+    ...                       # min_input_side/pixels, oversize_input("downscale"|"reject"), max_aspect_ratio,
+                              # remove_bg_max_input_pixels, remove_bg_min_input_side/pixels, native_scale,
+                              # max_native_output_pixels, exact_output, max_output_long_edge=4096
+@dataclass(frozen=True)
+class ProcessedImage(GeneratedImage): width; height; native_width; native_height; input_downscaled
+
+class LLMProvider:  # 两个默认实现均抛 AIProviderError（「该提供方不支持专有抠图／超分…」）
+    async def remove_background(self, image: ImageInput, model: str, *, options: RemoveBgOptions | None = None) -> GeneratedImage
+    async def upscale_image(self, image: ImageInput, model: str, *, options: UpscaleOptions) -> GeneratedImage
+
+# app/ai/providers/image_tool/__init__.py
+def validate_image_tool_capability(provider, model, operation, *, width, height, scale=None, fidelity=None) -> ImageToolPlan
+    # 失败：BadRequestError(可读原因, extra={"code": "image_tool_capability"})
+```
+
+- `image_tool/capabilities.py`：`GENERIC_CAPABILITIES = ImageToolCapabilities()`、`STABILITY_UPSCALE_MODELS = ("fast", "conservative", "creative")`、`image_tool_capabilities(provider, model)`、`image_tool_plan(...)`。
+- `image_tool/base.py`：`plan_image_tool`、`ImageToolPlan`（`effective_scale`、`input_downscaled`）、`upscale_target_size`、`finalize_remove_bg` / `finalize_upscale`、`encode_output_image`、`ImageToolHttp`；常量 `MAX_OUTPUT_LONG_EDGE=4096`、`MAX_RESULT_BYTES=MAX_COVER_BYTES`（10MB）、`MAX_DOWNLOAD_BYTES=64MiB`、`MAX_DECODE_PIXELS=80_000_000`、`MAX_SOURCE_SIDE=16384`、`NATIVE_OUTPUT_TOLERANCE=0.9`。
+- `image_tool/generic.py`：`GenericImageToolClient`（通用协议 v1 与零成本 `probe_capabilities()`）；`image_tool/self_hosted.py`：`SelfHostedImageToolProvider` 与 `generic_client(provider, name)`；`image_tool/stability.py`：`StabilityImageToolProvider`。`OpenAICompatProvider.remove_background/upscale_image` 委托 `generic_client(self, "openai_compat")`。
+- `app/ai/providers/private_http.py`：视频擦除与图像后处理共用的 `RUNNING/SUCCESS/FAILURE_STATES`、`private_http_logging()`、`versioned_base_url(base, *, version="/v1")`、`same_origin()`、`guard_target()`。
+- 新厂商须同时登记在 `ai/providers/__init__._PROVIDERS`、`collaboration_ai_guard._PROVIDER_TYPES`、`ai_dispatch._chapter_provider_allowed` 三处。
+
+### 3. 契约
+
+**厂商规则**
+
+| provider | 模型类型 | Base URL | API Key | 模型名 |
+| --- | --- | --- | --- | --- |
+| `openai_compat` | 也可用于其他类型 | `image_tool` 时必填（「请填写兼容图像后处理接口的 Base URL」） | 可空 | 可列模型或手填 |
+| `self_hosted_image` | 仅 `image_tool` | 必填 | 可空、可 `none`（均不发送鉴权头），允许 `clear_api_key=True` | 手填 |
+| `stability` | 仅 `image_tool` | 可空，默认 `https://api.stability.ai`，`versioned_base_url(..., version="/v2beta")` | 创建时必填（「请输入 API Key」），不能清空 | 手填；`fast/conservative/creative` 决定超分端点，抠图忽略模型名 |
+
+**三层包装（新增提供方方法必须三层都加）**
+
+1. `collaboration_ai_guard._BoundModelProvider`：`_check(model, "image_tool")` 核对绑定模型与类型，数据库故障按原规则映射；`_checked_binding` 允许 `image_tool`。
+2. `ai_dispatch._GuardedProvider`：经 `self._call(..., model=model)` 取得可见性与发送租约、协作撤权围栏。
+3. `ai_usage_recording._MeteredProvider`：`record_operation` 对 `("image", "image_tool")` 发送前调用 `check_image_budget`；`observed_call` 对不自报用量的替身按 `GeneratedImage` 兜底 `image_count=1`，真实适配器 `reports_model_usage=True` 自行 `set_usage`。
+
+三个包装类都继承 `LLMProvider`。任一层漏写同名方法时，调用会落到基类默认实现并抛「该提供方不支持专有抠图／超分」，表现为功能不可用而不是绕过围栏；新增方法后须用协作与计量用例确认三层均生效。
+
+**能力规划（`plan_image_tool`，受理与执行共用，不探测网络）**
+
+- 源图每边 1–16384 像素且不超过 80MP。
+- 抠图：不接受 `scale` / `fidelity`；检查最小边与最小像素；超过 `remove_bg_max_input_pixels` 先等比缩小输入；目标尺寸等于源图。
+- 超分：`scale ∈ {2, 4}` 且在 `capabilities.scales` 内；`fidelity` 为 0–1 有限数且 `supports_fidelity`；检查宽高比上限；超输入上限时按 `oversize_input` 缩小或拒收；目标尺寸 = `upscale_target_size(w, h, scale)`（长边不超过 4096，超限等比收敛），目标长边不大于源长边时拒收「源图长边已达 4096 像素上限」。
+- 原生输出估算：`native_scale` → 输入 × 固定倍数；`max_native_output_pixels` → 按面积估算；否则输入 × `scale`。原生输出超过 80MP 解码上限时拒收（「请改用 2x」），低于目标像素 90% 时拒收，专有路径不做向上插值。
+- 静态能力：通用协议默认「抠图 + 2/4 倍 + 保真度」，`exact_output=True`；Stability 按模型名取能力，其他模型名只能抠图。服务实际不支持时依赖其 `422`。
+
+**通用图像后处理协议 v1（`openai_compat` / `self_hosted_image`）**
+
+- 地址：`versioned_base_url` 路径不以 `/v1` 结尾时追加 `/v1`，以 `/v1` 结尾时直接拼资源路径，拒绝查询参数。`Authorization: Bearer <key>`，Key 为空或 `none` 时不发送；`Accept: image/png, image/webp, image/jpeg, application/json`。
+- `POST {base}/images/remove-background`：`image` 文件、可选 `model`、固定 `output_format=png`、`output=rgba`。
+- `POST {base}/images/upscale`：`image`、`scale`、可选 `model`、`fidelity`（非空时发送，格式化为最多 4 位小数）、`prompt`（非空时发送）、`output_format`（源图无 Alpha 时 `webp`，有 Alpha 时 `png`；服务可忽略，平台仍按嗅探结果处理）。
+- 预留 `POST {base}/images/segment`，本期不调用。
+- 响应：图片二进制；JSON `data[0]`、`result`、`output` 中的 `b64_json` / `image_base64` / `image`（可为 data URL 或结果地址）或 `url` / `image_url`。异步：`202` 或带运行中状态，首份收据的 `status_url` 或 `id/task_id` 决定轮询地址 `GET {base}/images/tasks/{id}`；间隔取 `Retry-After` 头与 `retry_after` 字段较大值，下限 1 秒、上限 30 秒；成功但无内联结果时读 `…/tasks/{id}/content`。失败状态的 `error.code` 含 `unsupported` 时提示「该服务不支持所选超分选项」。
+- 结果复核：抠图须带 Alpha；`exact_output` 时尺寸必须等于输入（超分允许 ±1 像素），Stability 等非精确服务抠图宽高比偏差不超过 2%、超分不足目标 90% 像素即失败。规整用 Lanczos（带 Alpha 先预乘），编码规则：带 Alpha → PNG；否则 PNG，超过 10MB 改 WebP（quality 92），仍超限失败。
+
+**Stability AI 映射**
+
+| 模型名 | 端点 | 能力声明 | 请求要点 |
+| --- | --- | --- | --- |
+| 任意 | `stable-image/edit/remove-background` | 输入 ≤4,194,304 像素（超出先缩小，结果放回源尺寸），每边 ≥64 | `output_format=png` |
+| `fast` | `stable-image/upscale/fast` | `native_scale=4`，输入 ≤1,048,576 像素且单边 ≤1536（超出先缩小），每边 ≥32，`supports_fidelity=False` | 不发送 `prompt`、`creativity`；画布受理阶段已对非空补充描述 400 拒收（`_tool_accepts_prompt`，见 [drama.md](./drama.md)），适配器层不会静默丢弃用户输入 |
+| `conservative` | `stable-image/upscale/conservative` | 输入 ≤9,437,184 像素超出拒收，宽高比 ≤2.5，原生约 4,194,304 像素 | 必发 `prompt`（固定 `high quality, detailed, faithful to the original` + 用户补充），`creativity = 0.5 − 0.3 × fidelity`（空按 1.0） |
+| `creative` | `stable-image/upscale/creative`（异步） | 输入 ≤1,048,576 像素（超出先缩小），原生输出按约 4MP 估算（未经真实账号核实） | 同上，`creativity = 0.5 − 0.4 × fidelity`；`Accept: application/json` 提交，`GET /v2beta/results/{id}` 每 10 秒轮询，`202` 继续等待 |
+
+请求体上限 10MiB（预留 256KiB 给 multipart），超出先改 WebP，仍超限失败。同步请求 `Accept: image/*`，从响应头 `finish-reason` 读取过滤结果。平台 2x 由原生输出 Lanczos 下采样得到，仍计一次。
+
+**计量**
+
+端点校验在 `model_attempt()` 之前，被拒绝的地址不留下发送记录。服务返回非 2xx 时 `image_count=0`。已取得结果（同步图片、内联、URL 或成功状态）即 `image_count=1`，之后的下载、解码、尺寸或 Alpha 校验失败仍计 1 次。异步任务报告失败且没有结果时不写用量（保持未知，不臆测 0 或 1）。Stability `CONTENT_FILTERED` 计 1 次并失败。
+
+**连通测试（`_test_image_tool_config`）**
+
+只做解密、`ensure_endpoint_allowed`（未开私网时）、`image_tool_capabilities` 与适配器构造：Stability 调 `ensure_configured()` 不发请求；通用协议仅读取 `GET {base}/images/capabilities`，`404/405/501` 视为未声明，声明结构不符按未声明处理，不能导致 500。全程不上传图片、不产生用量记录。
+
+**安全**
+
+`httpx.AsyncClient(follow_redirects=False, trust_env=False)`；提交、轮询、`/content` 与结果地址每次都经 `guard_target`：私网开关（`ALLOW_PRIVATE_AI_ENDPOINTS`，由 `build_provider` 写入 `follow_redirects`）只放行已配置服务及其同源地址，第三方地址始终校验。轮询非同源时不带鉴权头，结果地址下载 `headers={}`。所有响应流式限额：原生图片 64MiB，JSON 约 4/3 倍加 1MiB，错误体 64KiB，`Content-Length` 超限提前拒绝。`open_image` 先按文件头确认 PNG / JPEG / WebP，再检查 80MP 上限后才解码；HTML、未知类型、深层嵌套 JSON（`RecursionError`）一律拒收。`httpx.RequestError` 不透传，错误文案只用分类码生成，不含密钥、签名地址或厂商原文；执行期间 `private_http_logging()` 屏蔽 httpx/httpcore 日志。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 行为 |
+| --- | --- |
+| `self_hosted_image` / `stability` 用于非 `image_tool`，或其他厂商用于 `image_tool` | 请求校验拒绝（400/422）：「该提供方仅支持图像后处理模型」/「该提供方不支持图像后处理模型」 |
+| 通用协议缺 Base URL；创建 Stability 配置未填 Key；清空 Stability 密钥 | 400/422，不保存；清空提示「仅 OpenAI 兼容接口或自托管服务支持清空密钥」 |
+| 非 `{2,4}` 倍率、保真度越界、模型不支持保真度或倍率、源图过小、宽高比超限、`conservative` 输入超限、原生输出不足 90% 或超 80MP | 400 `code="image_tool_capability"`，零出站 |
+| `3xx` | 「发生重定向，已拒绝」 |
+| `401/403`、`402`、`413`、`429/5xx` | 鉴权失败、额度不足、图片过大、暂时不可用；Stability 的 403 为内容审核拒绝 |
+| `404/405/501` | 「该服务未实现抠图／超分接口」 |
+| `400/422` | 超分：「该服务不支持所选超分选项」；抠图：拒绝请求；Stability `public_figure`：「服务拒绝处理疑似公众人物图片」 |
+| 抠图无 Alpha、尺寸不符、结果非图片、超限 | 任务失败并显示安全原因，不回退泛洪抠图或插值 |
+| 结果 URL 指向内网或发生重定向 | 拒绝下载，不发送服务鉴权头，按 1 次计量 |
+
+### 5. 正常、基本与异常示例
+
+- 正常：自托管 rembg 薄代理同步返回与输入同尺寸的 RGBA PNG，平台复核后保存 PNG，记 1 次用量。
+- 基本：通用协议服务未实现 `/v1/images/capabilities`，连通测试提示「未提供能力声明，按默认能力处理」；Stability `fast` 对 600×400 做 2x，原生 2400×1600 规整为 1200×800，`effective_scale=2.0`。
+- 异常：服务把 4x 请求静默按 2x 输出，尺寸校验失败且计 1 次；`conservative` 对 1024×1024 做 4x，受理时拒收「最多输出约 4.2MP」，不发送请求。
+
+### 6. 必需测试
+
+- `test_image_tool_providers.py`：真实 `httpx.MockTransport` 覆盖通用协议三种响应、异步轮询与 `/content`、`output_format` 随源图 Alpha、状态码映射与 0 次计量、尺寸不符与缺 Alpha、下载重定向与超限、私网开关、已给出结果后下载失败仍计 1 次、任务失败保持未知、深层嵌套 JSON、HTML 拒收、4096 收敛、能力探测；Stability 各端点请求形态、`fast` 降采样与规整、`creativity` 映射、`creative` 轮询、`CONTENT_FILTERED` 与 `public_figure`、缺 Key 和未知模型名零出站；`validate_image_tool_capability` 的拒收与规划矩阵。
+- `test_image_tool_config_and_pricing.py`：类型 × 厂商白名单、空 Key 规则与标签、连通测试零处理请求及畸形能力声明、三处注册表。
+- `tests/helpers.py` 的 `FakeLLM` 提供 `remove_background` / `upscale_image` 替身（`image_tool_results`、`image_tool_calls`、`image_tool_after_gates`）。真实 Stability 与自托管服务的视觉效果、`fast` / `creative` 的实际输出尺寸须用真实账号另行验收。
+
+### 7. 错误写法与正确方式
+
+错误：只在 `OpenAICompatProvider` 上实现 `upscale_image`，三层包装不加同名方法（调用落到基类默认实现报不支持）；下载结果 URL 时复用带 `Authorization` 的请求头；原生结果不足目标尺寸时用 Lanczos 放大冒充 AI 超分；在受理时访问 `/capabilities` 决定能否提交。
+
+正确：基类、三层包装和适配器同时提供方法；结果地址经 SSRF 校验且不带鉴权头；不足目标即在受理阶段拒收或运行时失败；受理只用静态能力矩阵，服务不支持时由其 `422` 失败。

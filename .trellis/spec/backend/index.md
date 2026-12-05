@@ -20,9 +20,9 @@
 
 | 规范 | 说明 | 状态 |
 |-------|-------------|--------|
-| [图片参考图与视频生成](./ai-media-models.md) | 生图画幅、视频厂商、后台任务续等与按秒计费 | 已填写 |
+| [图片参考图与视频生成](./ai-media-models.md) | 生图画幅、视频厂商、后台任务续等与按秒计费；对口型与音频模型；图像后处理（`image_tool` 专有抠图 / AI 超分、三层包装、通用协议 v1、Stability 映射与下载安全） | 已填写 |
 | [媒体文件存储](./media-storage.md) | 图片和视频存储、鉴权、分段读取、配额、清理、FFmpeg 与播放器 | 已填写 |
-| [短剧剧本与分镜](./drama.md) | 章节快照、素材图片、参考图、分镜视频版本、成片、任务与备份 | 已填写 |
+| [短剧剧本与分镜](./drama.md) | 章节快照、素材图片、参考图、分镜视频版本、成片、任务与备份；无限画布（含图像工坊专有引擎分叉、超分倍率与保真度、蒙版羽化、抠图 / 超分子槽位与分屏对比） | 已填写 |
 | [功能插件](./feature-plugins.md) | 内置清单、声明式设置（`0091`）、社区迁移（`0092`）与 GitHub 安装、签名 Bundle、Host 读写／AI／KV、审计及活样本门禁 | 已填写 |
 | [目录结构](./directory-structure.md) | `app/` 分层（api/v1 → services → models、ai/providers、ai/prompts）；路由绝不直接接触 ORM | 已填写 |
 | [数据库规范](./database-guidelines.md) | 异步 engine/session、Alembic `0001`、外键 CASCADE 与 `outline_id` SET NULL、user_id 归属校验 → 404、长度限制、字数统计 | 已填写 |
@@ -47,7 +47,7 @@
 | [实例内提示词工坊](./workshop.md) | 风格 / 单 key 模板共享（含组件引用的模板展开后写入快照）、审核快照、404/403 权限、匿名与删号署名、原子计数、导入前版本与恢复 | 已填写 |
 | [灵感模式](./inspiration.md) | 立项结构化字段与【作品信息】、灵感会话 `state` 结构、步骤与 stale 规则、生成选项同步 SSE、跨进程占用与状态修订、转为项目与应用到已有项目 | 已填写 |
 | [检索基建](./retrieval.md) | 统一检索单元 `retrieval_chunks`、BM25 + 向量混合打分（有界、阈值、旧向量不用）、向量模型（embedding）、知识库解析 / 分块 / `kb.index` 任务、剧情记忆抽取 / 召回、注入点接入方法 | 已填写 |
-| [项目备份与 EPUB](./project-transfer.md) | `ainovel.project` v24 格式（兼容 v1–v23；短剧、画布便签与审片批注见 `drama.md`）、表规则注册表、引用重映射、受限暂存导出、预览令牌与单事务导入、EPUB 3 + NCX | 已填写 |
+| [项目备份与 EPUB](./project-transfer.md) | `ainovel.project` v27 格式（`APP_SCHEMA` 为 `0097`，兼容 v1–v26；短剧、画布便签与审片批注见 `drama.md`）、表规则注册表、引用重映射、受限暂存导出、预览令牌与单事务导入、EPUB 3 + NCX | 已填写 |
 | [作者私人笔名与作品署名](./pen-names.md) | 私库／单作品关联、协作者只读、User屏障、书架筛选、备份及双EPUB署名 | 已填写 |
 | [设定缩略图](./setting-thumbnails.md) | 四类主体、系列共享、权限和版本、标准图、备份／卡片／撤销 | 已填写 |
 | [个人小说模板](./novel-templates.md) | 私人快照、显式依赖、空正文建书、幂等收据与事务锁序 | 已填写 |
@@ -58,7 +58,7 @@
 | [项目封面](./project-cover.md) | 人工与协作 AI 权限、本人模型优先及作者授权、受控发送和预览、魔数校验、微秒版本 URL、备份与 EPUB | 已填写 |
 | [阅读器](./reader.md) | `projects.reading_progress`、`PUT /reading-progress`、`ProjectOut.last_edited_chapter_id` / `reading`（批量查询、删章兜底）、`/reader/toc` | 已填写 |
 | [批量生成](./batch-generate.md) | `chapter.batch` 单任务逐章生成 + 任务内分析、断点（`step_cursor` / `checkpoint`）、待审核（`paused`）继续 / 结束、范围锁、失败重试与续跑 | 已填写 |
-| [AI 用量与费用](./ai-usage.md) | 真实调用、定价快照、双预算、授权模型投影、批量预估及全站读取 | 已填写 |
+| [AI 用量与费用](./ai-usage.md) | 真实调用、定价快照、双预算、授权模型投影、批量预估及全站读取；音频三单位与图像后处理按次计价（`0096`、`0097`） | 已填写 |
 | [拆书导入](./book-import.md) | `book_imports` 解析记录（切章强规则、序章 / 目录区 / 兜底、docx / epub、子进程正则）、7 种校正与提示、修订号 409 `code = stale_revision`、单事务开始导入、`book.import` 断点 / 暂停 / 跳过 / 只写空字段 | 已填写 |
 | [项目智能体](./agent.md) | Provider 工具调用协议（`chat_tools_stream`、`TOOLS_UNSUPPORTED`、三家差异、`provider_metadata` 重放）、工具层与新增工具检查清单（kind 分级、`validate_references`、`id_model`）、提案 / 自动执行（首批 ≤3 项）/ 确认时预览比较 409、效果快照与撤销（`EFFECT_TABLES`、冲突检测、外键顺序）、`agent.turn` 断点续跑、安全规则；`external` kind、动态 MCP 工具、Skill 读工具与强制启用 | 已填写 |
 | [Skill 与 MCP 插件](./skills-mcp.md) | Skill 两级归属（不可见 404 / 可见不可写 403）、复制与上限、SKILL.md / zip 格式与安全限制、触发词前缀匹配、生成任务 Skill 快照与 `validate_retry`、正文组件引用（保存严格 / 运行时宽松展开）；MCP 适配层（SDK 1.30、逐请求 SSRF、`max_redirects=0`、超时、脱敏、`to_text`）、请求头加密与整体替换、`mcpServers` 导入、本轮映射表（命名 / 64 字 / 30 项 / checkpoint）、`external` 提案、中断回收 `recover_external`、`MCP_ENABLED` | 已填写 |
