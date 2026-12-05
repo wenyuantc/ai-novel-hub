@@ -1,7 +1,7 @@
-import { AppstoreOutlined, ArrowLeftOutlined, AuditOutlined, BookOutlined, CloudDownloadOutlined, DashboardOutlined, DatabaseOutlined, DeleteOutlined, KeyOutlined, LineChartOutlined, LogoutOutlined, MenuOutlined, PlusOutlined, RightOutlined, SettingOutlined, ShopOutlined, TeamOutlined, UnorderedListOutlined } from '@ant-design/icons'
+import { AppstoreOutlined, ArrowLeftOutlined, AuditOutlined, BookOutlined, CloudDownloadOutlined, DashboardOutlined, DatabaseOutlined, DeleteOutlined, EyeInvisibleOutlined, EyeOutlined, KeyOutlined, LineChartOutlined, LogoutOutlined, MenuOutlined, PlusOutlined, RightOutlined, SettingOutlined, ShopOutlined, TeamOutlined, UnorderedListOutlined } from '@ant-design/icons'
 import { Button, Drawer, Dropdown } from 'antd'
 import type { MenuProps } from 'antd'
-import { useState, useSyncExternalStore } from 'react'
+import { useId, useState, useSyncExternalStore } from 'react'
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { currentRequestGeneration, watchRequestGeneration } from '../api/client'
 import { useIsMobile } from '../hooks/useIsMobile'
@@ -11,6 +11,7 @@ import { useTasksStore } from '../stores/tasks'
 import ThemeSwitch from '../theme/ThemeSwitch'
 import { projectAccess, showsTaskPanel } from '../utils/projectAccess'
 import { can, isSuperAdmin, firstAdminPath } from '../utils/permissions'
+import { readAdminMenuHidden, resolveAdminMenuHidden, writeAdminMenuHidden, type AdminMenuPageToggle } from '../utils/preferences'
 import NotificationInbox from './notifications/NotificationInbox'
 import ChangePasswordModal from './ChangePasswordModal'
 import { navigationItem, studioNavigation } from './StudioNavigation'
@@ -53,6 +54,34 @@ export default function AppLayout() {
   const current = navigationItem(groups, location.pathname)
   const adminSection = location.pathname.startsWith('/admin/')
   const pluginSettingsSection = /^\/admin\/plugins\/[^/]+\/settings\/?$/.test(location.pathname)
+  const adminMenuId = useId()
+  const adminHeadingId = useId()
+  const adminToggleLabelId = useId()
+  const [adminMenuHiddenPref, setAdminMenuHiddenPref] = useState(readAdminMenuHidden)
+  const [adminPageToggle, setAdminPageToggle] = useState<AdminMenuPageToggle | null>(null)
+  const adminPageKey = `${location.pathname}:${location.key ?? ''}`
+  const adminMenuHidden = resolveAdminMenuHidden(adminSection, adminPageKey, adminMenuHiddenPref, adminPageToggle)
+  const adminNavItems = projectId === null ? [
+    ...(can(user, 'dashboard.read') ? [{ to: '/admin/dashboard', icon: <DashboardOutlined aria-hidden />, label: '管理员首页', active: location.pathname.startsWith('/admin/dashboard') }] : []),
+    ...(can(user, 'tasks.read') ? [{ to: '/admin/tasks', icon: <UnorderedListOutlined aria-hidden />, label: '全站任务监控', active: location.pathname.startsWith('/admin/tasks') }] : []),
+    ...(can(user, 'ai_usage.read') ? [{ to: '/admin/ai-usage', icon: <LineChartOutlined aria-hidden />, label: '全站 AI 用量与费用', active: location.pathname.startsWith('/admin/ai-usage') }] : []),
+    ...(can(user, 'users.read') ? [{ to: '/admin/users', icon: <TeamOutlined aria-hidden />, label: '用户管理', active: location.pathname.startsWith('/admin/users') }] : []),
+    ...(can(user, 'projects.read') ? [{ to: '/admin/projects', icon: <BookOutlined aria-hidden />, label: '作品管理', active: location.pathname.startsWith('/admin/projects') }] : []),
+    ...(can(user, 'recycle_bin.read') ? [{ to: '/admin/recycle-bin', icon: <DeleteOutlined aria-hidden />, label: '作品回收站', active: location.pathname.startsWith('/admin/recycle-bin') }] : []),
+    ...(can(user, 'audit.read') ? [{ to: '/admin/audit-logs', icon: <AuditOutlined aria-hidden />, label: '操作日志', active: location.pathname.startsWith('/admin/audit-logs') }] : []),
+    ...(can(user, 'backups.read') ? [{ to: '/admin/backups', icon: <CloudDownloadOutlined aria-hidden />, label: '整库备份', active: location.pathname.startsWith('/admin/backups') }] : []),
+    ...(can(user, 'publication_terms.read') ? [{ to: '/admin/publication-terms', icon: <BookOutlined aria-hidden />, label: '全站发布词表', active: location.pathname === '/admin/publication-terms' }] : []),
+    ...(can(user, 'plugins.read') ? [{ to: '/admin/plugins', icon: <AppstoreOutlined aria-hidden />, label: '功能插件', active: location.pathname === '/admin/plugins' || pluginSettingsSection }] : []),
+    ...(can(user, 'media_storage.read') ? [{ to: '/admin/media-storage', icon: <DatabaseOutlined aria-hidden />, label: '媒体存储', active: location.pathname === '/admin/media-storage' }] : []),
+    ...(can(user, 'settings.read') ? [{ to: '/admin/system-settings', icon: <SettingOutlined aria-hidden />, label: '系统设置', active: location.pathname.startsWith('/admin/system-settings') }] : []),
+    ...(isSuperAdmin(user) ? [{ to: '/admin/roles', icon: <TeamOutlined aria-hidden />, label: '角色与权限', active: location.pathname.startsWith('/admin/roles') }] : []),
+  ] : []
+  const toggleAdminMenu = () => {
+    const nextHidden = !adminMenuHidden
+    setAdminMenuHiddenPref(nextHidden)
+    writeAdminMenuHidden(nextHidden)
+    setAdminPageToggle(adminSection ? { key: adminPageKey, hidden: nextHidden } : null)
+  }
   const pageName = location.pathname === '/admin/media-storage' ? '媒体存储' : location.pathname === '/admin/plugins' ? '功能插件' : location.pathname === '/settings/security' ? '账号安全' : location.pathname === '/admin/publication-terms' ? '全站发布词表' : location.pathname.startsWith('/admin/ai-usage') ? '全站 AI 用量与费用' : location.pathname.startsWith('/admin/backups') ? '整库备份' : location.pathname.startsWith('/admin/roles') ? '角色与权限' : location.pathname.startsWith('/admin/system-settings') ? '系统设置' : location.pathname.startsWith('/admin/tasks') ? '全站任务监控' : location.pathname.startsWith('/admin/dashboard') ? '管理员首页' : location.pathname.startsWith('/admin/recycle-bin') ? '作品回收站' : location.pathname.startsWith('/admin/audit-logs') ? '操作日志' : location.pathname.startsWith('/admin/projects') ? '作品管理' : location.pathname.startsWith('/admin/users') ? '用户管理' : current?.label ?? '创作空间'
   const initial = Array.from(user?.username ?? '').at(0) ?? '我'
 
@@ -136,19 +165,40 @@ export default function AppLayout() {
       <div className="studio-sidebar-footer">
         {projectId !== null && !administeringOther && <Link to="/settings/ai" className="studio-nav-action" onClick={() => setNavOpenAt(null)}><SettingOutlined />模型与创作资源</Link>}
         {showTaskPanel && <button type="button" className="studio-nav-action" onClick={() => { setNavOpenAt(null); setTasksOpenAt(taskScope) }}><UnorderedListOutlined />后台任务{tasksLoaded && <span className="studio-task-count">{activeCount}</span>}</button>}
-        {can(user, 'dashboard.read') && projectId === null && <Link className="studio-nav-action" to="/admin/dashboard" aria-current={location.pathname.startsWith('/admin/dashboard') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><DashboardOutlined />管理员首页</Link>}
-        {can(user, 'tasks.read') && projectId === null && <Link className="studio-nav-action" to="/admin/tasks" aria-current={location.pathname.startsWith('/admin/tasks') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><UnorderedListOutlined />全站任务监控</Link>}
-        {can(user, 'ai_usage.read') && projectId === null && <Link className="studio-nav-action" to="/admin/ai-usage" aria-current={location.pathname.startsWith('/admin/ai-usage') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><LineChartOutlined aria-hidden />全站 AI 用量与费用</Link>}
-        {can(user, 'users.read') && projectId === null && <Link className="studio-nav-action" to="/admin/users" aria-current={location.pathname.startsWith('/admin/users') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><TeamOutlined />用户管理</Link>}
-        {can(user, 'projects.read') && projectId === null && <Link className="studio-nav-action" to="/admin/projects" aria-current={location.pathname.startsWith('/admin/projects') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><BookOutlined />作品管理</Link>}
-        {can(user, 'recycle_bin.read') && projectId === null && <Link className="studio-nav-action" to="/admin/recycle-bin" aria-current={location.pathname.startsWith('/admin/recycle-bin') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><DeleteOutlined />作品回收站</Link>}
-        {can(user, 'audit.read') && projectId === null && <Link className="studio-nav-action" to="/admin/audit-logs" aria-current={location.pathname.startsWith('/admin/audit-logs') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><AuditOutlined />操作日志</Link>}
-        {can(user, 'backups.read') && projectId === null && <Link className="studio-nav-action" to="/admin/backups" aria-current={location.pathname.startsWith('/admin/backups') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><CloudDownloadOutlined />整库备份</Link>}
-        {can(user, 'publication_terms.read') && projectId === null && <Link className="studio-nav-action" to="/admin/publication-terms" aria-current={location.pathname === '/admin/publication-terms' ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><BookOutlined />全站发布词表</Link>}
-        {can(user, 'plugins.read') && projectId === null && <Link className="studio-nav-action" to="/admin/plugins" aria-current={location.pathname === '/admin/plugins' || pluginSettingsSection ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><AppstoreOutlined />功能插件</Link>}
-        {can(user, 'media_storage.read') && projectId === null && <Link className="studio-nav-action" to="/admin/media-storage" aria-current={location.pathname === '/admin/media-storage' ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><DatabaseOutlined />媒体存储</Link>}
-        {can(user, 'settings.read') && projectId === null && <Link className="studio-nav-action" to="/admin/system-settings" aria-current={location.pathname.startsWith('/admin/system-settings') ? 'page' : undefined} onClick={() => setNavOpenAt(null)}><SettingOutlined />系统设置</Link>}
-        {isSuperAdmin(user) && projectId === null && <Link className="studio-nav-action" to="/admin/roles" onClick={() => setNavOpenAt(null)}><TeamOutlined />角色与权限</Link>}
+        {adminNavItems.length > 0 && (
+          <div className="studio-admin-section">
+            <div className="studio-admin-header">
+              <span id={adminHeadingId} className="studio-admin-title">管理后台</span>
+              <button
+                type="button"
+                className="studio-admin-toggle"
+                aria-expanded={!adminMenuHidden}
+                aria-controls={adminMenuId}
+                aria-labelledby={`${adminHeadingId} ${adminToggleLabelId}`}
+                onClick={toggleAdminMenu}
+              >
+                {adminMenuHidden ? <EyeOutlined aria-hidden /> : <EyeInvisibleOutlined aria-hidden />}
+                <span id={adminToggleLabelId}>{adminMenuHidden ? '显示菜单' : '隐藏菜单'}</span>
+              </button>
+            </div>
+            {!adminMenuHidden && (
+              <div id={adminMenuId} className="studio-admin-links">
+                {adminNavItems.map((item) => (
+                  <Link
+                    key={item.to}
+                    className="studio-nav-action"
+                    to={item.to}
+                    aria-current={item.active ? 'page' : undefined}
+                    onClick={() => setNavOpenAt(null)}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         <div className="studio-sidebar-account">{account()}<ThemeSwitch compact /></div>
       </div>
     </>
