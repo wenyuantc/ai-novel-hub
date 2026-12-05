@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "ruff + pytest 门禁、README 同步、迁移冻结结构契约、SSRF 防护与密钥场景"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "eslint/build/vitest 门禁、懒加载包体积与禁止模式（含 palette 零硬编码颜色）"}
+{"file": ".trellis/spec/backend/ai-usage.md", "reason": "核对新类型计价单位、计量记录与预算预检是否闭环"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "核对备份版本号、旧版本兼容与高版本字段拒收"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "核对画布结果参数、过期指纹、忙碌保护与权限契约未被破坏"}
+{"file": ".trellis/spec/guides/code-reuse-thinking-guide.md", "reason": "检查适配器/对比组件是否复用现有模式而非重复实现"}
+{"file": ".trellis/tasks/12-05-image-studio-pro-models/research/model-type-wiring.md", "reason": "逐项核对模型类型接线清单无遗漏"}

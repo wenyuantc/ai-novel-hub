@@ -1,0 +1,14 @@
+{"file": ".trellis/spec/backend/ai-media-models.md", "reason": "图片模型能力校验、厂商适配器与外部调用约定，新增 image_tool 适配器须遵循"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧画布节点/结果/任务/备份契约，图像工坊精修链路所在模块"}
+{"file": ".trellis/spec/backend/ai-usage.md", "reason": "真实调用计量、定价快照与预算预检，新类型按次计价须接入"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "新增迁移 0097 的约束、外键与归属校验约定"}
+{"file": ".trellis/spec/backend/deployment-migrations.md", "reason": "迁移互斥、SQLite 配对与降级守卫要求"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "单书备份版本升级与高版本字段拒收规则"}
+{"file": ".trellis/spec/backend/media-storage.md", "reason": "媒体存储、流式限额下载与清理，专有引擎结果落库须遵循"}
+{"file": ".trellis/spec/backend/error-handling.md", "reason": "AppError 层级与对外错误文案约定"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "AI 配置页、弹窗与组件复用约定"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "types.ts 镜像后端 schema 与枚举同步"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "本任务横跨迁移/服务/任务/前端多层，需按跨层清单核对数据流"}
+{"file": ".trellis/tasks/12-05-image-studio-pro-models/research/model-type-wiring.md", "reason": "新增 image_tool 模型类型的完整改动清单（以 lip_sync 为样本）"}
+{"file": ".trellis/tasks/12-05-image-studio-pro-models/research/image-edit-pipeline.md", "reason": "精修执行链路、分叉点、备份与指纹兼容结论"}
+{"file": ".trellis/tasks/12-05-image-studio-pro-models/research/vendor-protocols.md", "reason": "抠图/超分厂商接口与通用协议草案"}
