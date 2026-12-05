@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,7 +22,9 @@ from app.ai.providers.base import (
     ImageInput,
     ImageOptions,
     MusicOptions,
+    RemoveBgOptions,
     SfxOptions,
+    UpscaleOptions,
 )
 from app.ai.providers.video import build_video_provider
 from app.ai.video_job_inputs import VideoInputs
@@ -97,6 +99,15 @@ class CanvasJob:
     mask: ImageInput | None = None
     edit_mode: str = "generate"
     edit_source_bytes: bytes | None = None
+    # 抠图/超分处理引擎（model=图片生成模型重绘，tool=专有图像后处理模型）与单次请求参数
+    engine: Literal["model", "tool"] = "model"
+    upscale_scale: int = 2
+    upscale_fidelity: float | None = None
+    tool_prompt: str = ""
+    tool_target_size: tuple[int, int] | None = None
+    feather_px: int = 0
+    # 运行期才能确定的结果 params（原生尺寸、输入缩小、羽化是否生效），在终态事务并入结果行
+    result_params: dict[int, dict[str, Any]] = field(default_factory=dict)
     audio_mode: Literal["tts", "bgm", "sfx"] = "tts"
     audio_options: AudioOptions | None = None
     music_options: MusicOptions | None = None
@@ -282,6 +293,63 @@ async def _verify_edit_source_in_lock(
     return source_oid
 
 
+def _expected_model_type(node_type: str, edit_spec: Any) -> str:
+    """受理、重试与执行共用的模型类型：专有引擎精修为 image_tool，其余按节点类型。"""
+    if node_type == "image" and isinstance(edit_spec, dict) and edit_spec.get("engine") == "tool":
+        return "image_tool"
+    return canvas_run.model_type_for_node(node_type)
+
+
+def _edit_job_options(edit_spec: dict[str, Any], edit_mode: str) -> dict[str, Any]:
+    """从冻结 edit_spec 解析执行期单次请求参数；结构异常视为预留已变化。"""
+    try:
+        engine_kind = canvas_image_edit.edit_engine(edit_spec)
+        options: dict[str, Any] = {"engine": engine_kind}
+        if edit_mode == "upscale":
+            options["upscale_scale"], options["upscale_fidelity"] = canvas_image_edit.upscale_options(edit_spec)
+        if edit_mode == "inpaint":
+            options["feather_px"] = canvas_image_edit.feather_radius(edit_spec)
+    except BadRequestError:
+        raise ConflictError("图像精修参数已变化，请重新发起") from None
+    if engine_kind == "tool":
+        target = edit_spec.get("tool_target_size")
+        if (
+            not isinstance(target, list)
+            or len(target) != 2
+            or any(type(value) is not int or value < 1 for value in target)
+        ):
+            raise ConflictError("图像后处理参数已变化，请重新发起")
+        options["tool_target_size"] = (target[0], target[1])
+        prompt = edit_spec.get("tool_prompt", "")
+        options["tool_prompt"] = prompt.strip()[:4000] if isinstance(prompt, str) else ""
+    return options
+
+
+def _finish_image(job: "CanvasJob", edit_mode: str, image) -> tuple[bytes, str, dict[str, Any]]:
+    """按引擎与精修模式完成结果图片：专有引擎只复核，生成模型引擎做倍率规整、泛洪抠图或羽化合成。"""
+    if job.engine == "tool":
+        if job.tool_target_size is None:
+            raise AIProviderError("图像后处理任务缺少目标尺寸")
+        return canvas_image_edit.verify_tool_output(image, edit_mode, job.tool_target_size)
+    if edit_mode == "upscale" and job.edit_source_bytes is not None:
+        data, mime = canvas_image_edit.postprocess_upscale(job.edit_source_bytes, image.data, job.upscale_scale)
+        return data, mime, {}
+    if edit_mode == "remove_bg":
+        return canvas_image_edit.postprocess_remove_bg_alpha(image.data), "image/png", {}
+    if edit_mode == "inpaint" and job.feather_px > 0 and job.edit_source_bytes is not None and job.mask is not None:
+        merged = canvas_image_edit.composite_feathered_inpaint(
+            job.edit_source_bytes, job.mask.data, image.data, job.feather_px
+        )
+        if merged is None:
+            return image.data, image.mime_type, {"feather_applied": False}
+        data, mime, radius = merged
+        extra: dict[str, Any] = {"feather_applied": True}
+        if radius != job.feather_px:
+            extra["feather_effective_px"] = radius
+        return data, mime, extra
+    return image.data, image.mime_type, {}
+
+
 class CanvasHandler:
     scope_out = staticmethod(scope_out)
     kinds = (KIND,)
@@ -294,7 +362,7 @@ class CanvasHandler:
     def admission_model_type_for(self, payload: dict) -> str:
         node_type = payload.get("node_type")
         if isinstance(node_type, str):
-            return canvas_run.model_type_for_node(node_type)
+            return _expected_model_type(node_type, payload.get("edit_spec"))
         return "text"
 
     def should_resume_after_interrupt(self, task_or_execution) -> bool:
@@ -318,7 +386,7 @@ class CanvasHandler:
         _retry_target_node_id: str | None = None,
     ):
         request = CanvasTaskParams.model_validate(params)
-        expected_model_type = canvas_run.model_type_for_node(request.node_type)
+        expected_model_type = _expected_model_type(request.node_type, request.edit_spec)
         if (
             kind != KIND
             or type(admission) is not project_ai_config.ProjectModelPreflight
@@ -360,13 +428,19 @@ class CanvasHandler:
                 raise BadRequestError("图像精修参数不完整")
 
             resolved_aspect_ratio = edit_spec.get("aspect_ratio")
-            canvas_run.validate_image_model_capability(
-                cfg.provider,
-                cfg.model,
-                has_references=True,
-                has_mask=edit_mode in ("inpaint", "outpaint"),
-                aspect_ratio=resolved_aspect_ratio,
-            )
+            engine_kind = canvas_image_edit.edit_engine(edit_spec)
+            tool_plan = None
+            if engine_kind == "tool":
+                tool_plan = canvas_image_edit.tool_plan(cfg.provider, cfg.model, edit_spec)
+            else:
+                canvas_run.validate_image_model_capability(
+                    cfg.provider,
+                    cfg.model,
+                    has_references=True,
+                    has_mask=edit_mode in ("inpaint", "outpaint"),
+                    aspect_ratio=resolved_aspect_ratio,
+                )
+            result_params = canvas_image_edit.edit_result_params(edit_spec, tool_plan)
             identity = UsageCallIdentity(
                 actor_id=user_id,
                 payer_id=cfg.user_id,
@@ -374,7 +448,7 @@ class CanvasHandler:
                 config_instance_key=cfg.instance_key,
                 provider=cfg.provider,
                 model=cfg.model,
-                model_type="image",
+                model_type="image_tool" if engine_kind == "tool" else "image",
                 kind=KIND,
                 author_paid=project.user_id == cfg.user_id,
             )
@@ -522,6 +596,7 @@ class CanvasHandler:
             }
             if resolved_aspect_ratio:
                 snapshot["aspect_ratio"] = resolved_aspect_ratio
+            snapshot.update(result_params)
             if isinstance(edit_spec.get("lighting"), dict):
                 lighting_dict = edit_spec["lighting"]
                 snapshot["lighting"] = lighting_dict
@@ -541,6 +616,8 @@ class CanvasHandler:
                 snapshot["input_fingerprint"] = canvas_fingerprint.compute_character_sheet_fingerprint(source_oid)
 
             frozen_edit_spec = {**edit_spec, "target_node_id": target.id}
+            if tool_plan is not None:
+                frozen_edit_spec["tool_target_size"] = [tool_plan.target_width, tool_plan.target_height]
             req_dump = request.model_dump()
             req_dump["node_id"] = target.id
             req_dump["edit_spec"] = frozen_edit_spec
@@ -958,7 +1035,7 @@ class CanvasHandler:
                 project_id=project.id,
                 project_owner_id=project.user_id,
             )
-            expected_model_type = canvas_run.model_type_for_node(request.node_type)
+            expected_model_type = _expected_model_type(request.node_type, original.get("edit_spec"))
             if (
                 not binding
                 or binding.model_type != expected_model_type
@@ -988,6 +1065,7 @@ class CanvasHandler:
             mask_input: ImageInput | None = None
             edit_source_bytes: bytes | None = None
             edit_mode = "generate"
+            edit_options: dict[str, Any] = {}
             if request.node_type == "image":
                 references = await _load_reference_images(
                     db, list(original.get("reference_object_ids", [])), binding
@@ -995,6 +1073,7 @@ class CanvasHandler:
                 if isinstance(original.get("edit_spec"), dict) and references:
                     edit_spec = original["edit_spec"]
                     edit_mode = str(edit_spec.get("mode") or "generate")
+                    edit_options = _edit_job_options(edit_spec, edit_mode)
                     edit_source_bytes = references[0].data
                     source_mime = references[0].mime_type or "image/png"
                     references, mask_input = await asyncio.to_thread(
@@ -1115,6 +1194,7 @@ class CanvasHandler:
                 mask=mask_input,
                 edit_mode=edit_mode,
                 edit_source_bytes=edit_source_bytes,
+                **edit_options,
             )
 
         return CanvasJob(
@@ -1297,12 +1377,30 @@ class CanvasHandler:
                 edit_mode=edit_mode,
             )
 
+            async def _call_tool():
+                # 专有图像后处理模型：经协作围栏与计量包装的同步提供方方法，源图为冻结的原始字节。
+                source = job.references[0]
+                if edit_mode == "remove_bg":
+                    return await job.provider.provider.remove_background(
+                        source, job.provider.model, options=RemoveBgOptions()
+                    )
+                return await job.provider.provider.upscale_image(
+                    source,
+                    job.provider.model,
+                    options=UpscaleOptions(
+                        scale=job.upscale_scale, fidelity=job.upscale_fidelity, prompt=job.tool_prompt
+                    ),
+                )
+
             async def _gen_one(rid: int, oid: str) -> tuple[int, str, str | None]:
                 try:
                     async with asyncio.timeout(ctx.settings.ai_request_timeout):
-                        image = await job.provider.provider.generate_image(
-                            job.prompt, job.provider.model, options=options
-                        )
+                        if job.engine == "tool":
+                            image = await _call_tool()
+                        else:
+                            image = await job.provider.provider.generate_image(
+                                job.prompt, job.provider.model, options=options
+                            )
                     if options.aspect_ratio and edit_mode in (
                         "generate",
                         "camera_angle",
@@ -1316,21 +1414,19 @@ class CanvasHandler:
                     raise
                 except (ImageCapabilityError, AppError) as exc:
                     return rid, oid, (exc.detail if isinstance(exc, AppError) else str(exc))
-                except (AIProviderError, TimeoutError):
+                except (AIProviderError, TimeoutError) as exc:
+                    if job.engine == "tool":
+                        # 适配器错误文案已脱敏（不含密钥、完整地址或厂商原始响应），可直接展示原因。
+                        detail = str(exc) if isinstance(exc, AIProviderError) else "图像后处理服务处理超时，请稍后重试"
+                        return rid, oid, detail
                     return rid, oid, "图片模型生成失败或超时，请核对图片模型配置后重试"
 
-                final_data = image.data
-                final_mime = image.mime_type
-                if edit_mode == "upscale" and job.edit_source_bytes is not None:
-                    final_data = await asyncio.to_thread(
-                        canvas_image_edit.postprocess_upscale_2x, job.edit_source_bytes, final_data
+                try:
+                    final_data, final_mime, extra_params = await asyncio.to_thread(
+                        _finish_image, job, edit_mode, image
                     )
-                    final_mime = "image/png"
-                elif edit_mode == "remove_bg":
-                    final_data = await asyncio.to_thread(
-                        canvas_image_edit.postprocess_remove_bg_alpha, final_data
-                    )
-                    final_mime = "image/png"
+                except AIProviderError as exc:
+                    return rid, oid, str(exc)
 
                 async def chunks():
                     yield final_data
@@ -1350,11 +1446,15 @@ class CanvasHandler:
                         object_id=oid,
                         write_guard=job.guard.require_task_write,
                     )
+                if extra_params:
+                    job.result_params[rid] = extra_params
                 return rid, oid, None
 
             if total == 1:
                 stage_text = (
-                    "正在执行电影级重打光"
+                    "正在调用图像后处理服务"
+                    if job.engine == "tool"
+                    else "正在执行电影级重打光"
                     if edit_mode == "lighting"
                     else "正在生成角色设定表"
                     if edit_mode == "character_sheet"
@@ -1556,6 +1656,9 @@ class CanvasHandler:
         elif job.node_type == "image":
             await videos.require_object(db, task.project_id, job.object_id, "image")
             row.media_object_id = job.object_id
+            extra_params = job.result_params.get(row.id)
+            if extra_params:
+                row.params = {**(row.params or {}), **extra_params}
             row.status = "ready"
             row.error_message = ""
         else:

@@ -35,6 +35,8 @@ EMPTY = {
     "audio_bgm": None,
     "audio_sfx": None,
     "lip_sync": None,
+    "image_remove_bg": None,
+    "image_upscale": None,
 }
 
 
@@ -168,11 +170,14 @@ async def test_canvas_models_migration_0093_and_snapshot_restore(migration_db, t
         def _check_shape(conn):
             view = inspect(conn)
             assert view.get_pk_constraint(table.name)["constrained_columns"] == ["canvas_id", "user_id"]
-            # 0093 冻结 4 类模型偏好外键（lip_sync 由 0095 新增，audio_bgm/audio_sfx 由 0096 新增）
+            # 0093 冻结 4 类模型偏好外键（lip_sync 由 0095 新增，audio_bgm/audio_sfx 由 0096 新增，
+            # image_remove_bg/image_upscale 由 0097 新增）
             later_fks = {
                 "fk_drama_canvas_model_preferences_lip_sync_config_id_ai_configs",
                 "fk_drama_canvas_model_preferences_audio_bgm_config_id_ai_configs",
                 "fk_drama_canvas_model_preferences_audio_sfx_config_id_ai_configs",
+                "fk_drama_canvas_model_preferences_image_remove_bg_config_id_ai_configs",
+                "fk_drama_canvas_model_preferences_image_upscale_config_id_ai_configs",
             }
             expected_0093_fks = {
                 k.name: k.ondelete

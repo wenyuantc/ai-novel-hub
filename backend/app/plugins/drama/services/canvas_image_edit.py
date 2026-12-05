@@ -1,17 +1,33 @@
-"""画布图像精修工坊、3D 导演机位台与电影重打光服务：Inpaint/Outpaint/3D 机位/电影布光/2x 放大/透明抠图。"""
+"""画布图像精修工坊、3D 导演机位台与电影重打光服务：Inpaint（含羽化）/Outpaint/3D 机位/电影布光/AI 超分/透明抠图。
+
+抠图与超分可选两种引擎：``model`` 由图片生成模型重绘后做 Pillow 后处理（历史行为），``tool`` 调用专有图像后处理
+模型（``model_type="image_tool"``）；引擎只作为单次请求参数冻结在任务 ``edit_spec`` 与结果 params 中。
+"""
 
 import asyncio
 import base64
+import math
 from collections import deque
 from contextlib import aclosing
 from io import BytesIO
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.images import MAX_COVER_BYTES
-from app.ai.providers.base import ImageInput
+from app.ai.images import MAX_COVER_BYTES, sniff_image
+from app.ai.providers.base import AIProviderError, GeneratedImage, ImageCapabilityError, ImageInput
+from app.ai.providers.image_tool import (
+    ImageToolPlan,
+    encode_output_image,
+    has_alpha,
+    image_size,
+    open_image,
+    resize_lanczos,
+    upscale_target_size,
+    validate_image_tool_capability,
+)
+from app.ai.providers.image_tool.capabilities import GENERIC_PROVIDERS, stability_model
 from app.core.errors import BadRequestError, ConflictError
 from app.media import service
 from app.models import Task
@@ -24,6 +40,13 @@ from app.services import project_access, project_ai_config, task_service
 from app.services.task_engine.admission import prepare_task_admission
 
 _MAX_MASK_BYTES = 2 * 1024 * 1024
+# 可切换专有图像后处理引擎的精修模式；其余模式（含角色设定表）恒走图片生成模型。
+TOOL_ENGINE_MODES = frozenset({"upscale", "remove_bg"})
+MAX_FEATHER_PX = 64
+# 羽化合成要求模型输出与源图宽高比偏差不超过 4%，否则跳过合成并保留模型输出。
+FEATHER_RATIO_TOLERANCE = 0.04
+# 向内羽化后保留的重绘权重低于涂抹面积此比例时（细笔触遇大半径），逐级减半羽化半径，避免静默丢失重绘内容。
+_FEATHER_MIN_COVERAGE = 0.25
 
 SUPPORTED_ASPECT_RATIOS: dict[str, float] = {
     "1:1": 1.0,
@@ -271,8 +294,9 @@ def build_edit_prompt(mode: str, user_prompt: str, params: dict[str, Any]) -> st
         return canvas_lighting.build_lighting_prompt(lighting, relight=True, extra_prompt=cleaned)
     if mode == "upscale":
         extra = f"额外增强要求：{cleaned}" if cleaned else ""
+        scale = params.get("scale", 2)
         return (
-            "请对参考图片进行 2 倍超清画质重绘放大，严格忠实保留原图构图、人物面容、服饰与光影，"
+            f"请对参考图片进行 {scale} 倍超清画质重绘放大，{_upscale_fidelity_text(params.get('fidelity'))}，"
             f"显著提升发丝、布料纹理、材质与边缘锐度，消除模糊与压缩伪影。{extra}"
         )
     if mode == "remove_bg":
@@ -284,23 +308,182 @@ def build_edit_prompt(mode: str, user_prompt: str, params: dict[str, Any]) -> st
     raise BadRequestError("不支持的图像精修模式")
 
 
-def postprocess_upscale_2x(source_bytes: bytes, ai_bytes: bytes) -> bytes:
-    """确保 2x 放大输出分辨率达到原图 2 倍目标（上限 4096px），不足时采用 Lanczos 保真升采样。"""
-    with Image.open(BytesIO(source_bytes)) as src_open:
-        sw, sh = src_open.size
-    target_w = min(sw * 2, 4096)
-    target_h = min(sh * 2, 4096)
-    scale = min(target_w / max(1, sw), target_h / max(1, sh))
-    target_w = max(16, int(round(sw * scale)))
-    target_h = max(16, int(round(sh * scale)))
+def _upscale_fidelity_text(fidelity: Any) -> str:
+    """生成模型引擎的保真度措辞：高保真（含默认）严格忠实原图，低保真允许重绘补充纹理细节。"""
+    if fidelity is None or float(fidelity) >= 0.7:
+        return "严格忠实保留原图构图、人物面容、服饰与光影"
+    if float(fidelity) >= 0.3:
+        return "忠实保留原图构图、人物面容与服饰，可适度重绘补充纹理与材质细节"
+    return "保留原图构图与主体身份，允许大胆重绘并补充丰富的纹理与细节"
 
-    with Image.open(BytesIO(ai_bytes)) as ai_open:
-        img = ai_open.convert("RGBA" if ai_open.mode == "RGBA" else "RGB")
-        if img.width < target_w or img.height < target_h:
-            img = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
-        buf = BytesIO()
-        img.save(buf, format="PNG")
-        return buf.getvalue()
+
+def edit_engine(edit_spec: Any) -> str:
+    """读取冻结精修参数中的处理引擎；历史任务缺省为 model。非法组合显式拒收。"""
+    if not isinstance(edit_spec, dict):
+        return "model"
+    engine = edit_spec.get("engine", "model")
+    if engine not in ("model", "tool"):
+        raise BadRequestError("图像精修处理引擎无效")
+    if engine == "tool" and edit_spec.get("mode") not in TOOL_ENGINE_MODES:
+        raise BadRequestError("仅超清放大与透明抠图支持图像后处理引擎")
+    return engine
+
+
+def upscale_options(edit_spec: dict[str, Any]) -> tuple[int, float | None]:
+    """读取冻结的超分倍率与保真度；历史任务缺省 2 倍、服务默认保真度。"""
+    scale = edit_spec.get("scale", 2)
+    fidelity = edit_spec.get("fidelity")
+    if type(scale) is not int or scale not in (2, 4):
+        raise BadRequestError("超分倍率须为 2 或 4")
+    if fidelity is not None and (
+        type(fidelity) not in (int, float) or not math.isfinite(fidelity) or not 0.0 <= fidelity <= 1.0
+    ):
+        raise BadRequestError("超分保真度须为 0 至 1 之间的数值")
+    return scale, (float(fidelity) if fidelity is not None else None)
+
+
+def feather_radius(edit_spec: dict[str, Any]) -> int:
+    value = edit_spec.get("feather_px", 0)
+    if type(value) is not int or not 0 <= value <= MAX_FEATHER_PX:
+        raise BadRequestError(f"蒙版羽化半径须为 0 至 {MAX_FEATHER_PX} 像素")
+    return value
+
+
+def source_size(edit_spec: dict[str, Any], *, required: bool) -> tuple[int, int] | None:
+    """受理时从源图文件头读取并冻结的宽高；专有引擎必需，生成模型引擎的历史任务可缺省。"""
+    width, height = edit_spec.get("source_width"), edit_spec.get("source_height")
+    if type(width) is int and type(height) is int and width > 0 and height > 0:
+        return width, height
+    if required or width is not None or height is not None:
+        raise BadRequestError("图像精修参数缺少有效的源图尺寸")
+    return None
+
+
+def _tool_accepts_prompt(provider: str, model: str) -> bool:
+    """超分服务是否接收补充描述：通用协议 v1 的 prompt 为可选字段（按协议发送）；Stability 仅 conservative/creative。"""
+    if provider in GENERIC_PROVIDERS:
+        return True
+    return provider == "stability" and stability_model(model) in ("conservative", "creative")
+
+
+def tool_plan(provider: str, model: str, edit_spec: dict[str, Any]) -> ImageToolPlan:
+    """按冻结参数对专有图像后处理模型做显式能力校验（不满足即 400），返回含目标尺寸的规划。
+
+    补充描述同样不允许静默丢弃：抠图不接收描述，不接收描述的超分模型（如 Stability fast）显式拒收。
+    """
+    mode = str(edit_spec.get("mode") or "")
+    width, height = source_size(edit_spec, required=True)
+    scale, fidelity = upscale_options(edit_spec) if mode == "upscale" else (None, None)
+    plan = validate_image_tool_capability(
+        provider, model, mode, width=width, height=height, scale=scale, fidelity=fidelity
+    )
+    tool_prompt = edit_spec.get("tool_prompt")
+    if isinstance(tool_prompt, str) and tool_prompt.strip():
+        if mode == "remove_bg":
+            raise BadRequestError("专有抠图不使用描述词，请清空后再提交", extra={"code": "image_tool_capability"})
+        if not _tool_accepts_prompt(provider, model):
+            raise BadRequestError("所选超分模型不支持补充描述", extra={"code": "image_tool_capability"})
+    return plan
+
+
+def edit_result_params(edit_spec: dict[str, Any], plan: ImageToolPlan | None) -> dict[str, Any]:
+    """精修结果 params 中的单次请求参数快照（引擎、倍率、保真度、实际倍率、羽化半径），供历史标签与对比使用。"""
+    mode = edit_spec.get("mode")
+    params: dict[str, Any] = {}
+    if mode in TOOL_ENGINE_MODES:
+        params["engine"] = edit_engine(edit_spec)
+    if mode == "upscale":
+        scale, fidelity = upscale_options(edit_spec)
+        params["scale"] = scale
+        if fidelity is not None:
+            params["fidelity"] = fidelity
+        if plan is not None:
+            params["effective_scale"] = plan.effective_scale
+        elif (size := source_size(edit_spec, required=False)) is not None:
+            target_w, target_h = upscale_target_size(*size, scale)
+            params["effective_scale"] = round(max(target_w / size[0], target_h / size[1]), 4)
+    if mode == "inpaint" and (feather := feather_radius(edit_spec)):
+        params["feather_px"] = feather
+    return params
+
+
+def postprocess_upscale(source_bytes: bytes, ai_bytes: bytes, scale: int = 2) -> tuple[bytes, str]:
+    """生成模型引擎：把重绘输出规整到「源图 × 倍率」（长边 ≤4096），不足 Lanczos 补足、超出收敛。
+
+    带透明通道输出 PNG；否则先 PNG，超过 10MB 改 WebP，仍超限明确失败（AIProviderError）。
+    """
+    width, height = image_size(source_bytes)
+    target = upscale_target_size(width, height, scale)
+    with open_image(ai_bytes, label="图片模型返回的放大结果") as result:
+        return encode_output_image(resize_lanczos(result, target), too_large="超分结果超过 10MB，请改用 2x")
+
+
+def verify_tool_output(
+    image: GeneratedImage, mode: str, target_size: tuple[int, int]
+) -> tuple[bytes, str, dict[str, Any]]:
+    """专有引擎结果只复核、不再规整：抠图须带透明通道且与源图同尺寸，超分须等于受理时规划的目标尺寸。"""
+    data = bytes(image.data)
+    if len(data) > MAX_COVER_BYTES:
+        raise AIProviderError("图像后处理结果超过 10MB，无法保存")
+    with open_image(data, label="图像后处理服务返回的图片") as result:
+        if mode == "remove_bg" and not has_alpha(result):
+            raise AIProviderError("抠图服务未返回透明通道，请检查服务的输出格式（须为 RGBA PNG/WebP）")
+        size = result.size
+    # open_image 已按文件头校验真实格式，此处以嗅探结果为准，不信任服务声明的 MIME。
+    mime = sniff_image(data[:16]) or image.mime_type
+    if size != tuple(target_size):
+        raise AIProviderError(
+            f"图像后处理结果尺寸 {size[0]}×{size[1]} 与预期 {target_size[0]}×{target_size[1]} 不一致"
+        )
+    native_w, native_h = getattr(image, "native_width", None), getattr(image, "native_height", None)
+    native = [native_w, native_h] if type(native_w) is int and type(native_h) is int else list(size)
+    return data, mime, {"native_size": native, "input_downscaled": bool(getattr(image, "input_downscaled", False))}
+
+
+def _inward_feather_weight(painted: Image.Image, feather_px: int) -> tuple[Image.Image, int]:
+    """向涂抹区内部羽化的合成权重：涂抹区外恒为 0，边界处≈0，向内约 feather_px 处达到 255。
+
+    细笔触遇大半径时向内羽化会吃掉整段笔触；此时逐级减半半径，返回实际生效的半径。
+    """
+    total = ImageStat.Stat(painted).sum[0]
+    half = Image.new("L", painted.size, 127)
+    radius = float(feather_px)
+    while True:
+        blurred = painted.filter(ImageFilter.GaussianBlur(radius / 2))
+        # 2·(g − 127) 截断到 [0, 255]：边界（g≈128）≈0，深处（g=255）为 255；再与硬涂抹区相乘保证区外为 0。
+        weight = ImageChops.multiply(ImageChops.subtract(blurred, half, scale=0.5), painted)
+        if radius <= 1 or ImageStat.Stat(weight).sum[0] >= total * _FEATHER_MIN_COVERAGE:
+            return weight, max(1, round(radius))
+        radius /= 2
+
+
+def composite_feathered_inpaint(
+    source_bytes: bytes, mask_bytes: bytes, output_bytes: bytes, feather_px: int
+) -> tuple[bytes, str, int] | None:
+    """局部重绘羽化合成：模型仍收到硬蒙版；返回后按源图尺寸合成，涂抹区外像素与源图逐像素一致。
+
+    返回 ``(图片, MIME, 实际羽化半径)``；模型输出与源图宽高比偏差超过 4% 时返回 None（跳过合成）。
+    """
+    with open_image(source_bytes, label="源图") as src_open, open_image(
+        output_bytes, label="局部重绘结果"
+    ) as out_open:
+        src_w, src_h = src_open.size
+        out_w, out_h = out_open.size
+        if abs(out_w / out_h - src_w / src_h) / (src_w / src_h) > FEATHER_RATIO_TOLERANCE:
+            return None
+        mode = "RGBA" if has_alpha(src_open) else "RGB"
+        source = src_open.convert(mode)
+        output = resize_lanczos(out_open, (src_w, src_h)).convert(mode)
+    with Image.open(BytesIO(mask_bytes)) as mask_open:
+        # 前端蒙版涂抹区 alpha=0：反相得到涂抹强度（255=重绘）。最近邻缩放保持与发给模型的蒙版同一涂抹区。
+        painted = ImageChops.invert(mask_open.convert("RGBA").getchannel("A"))
+    if painted.size != (src_w, src_h):
+        painted = painted.resize((src_w, src_h), Image.Resampling.NEAREST)
+    weight, radius = _inward_feather_weight(painted, feather_px)
+    data, mime = encode_output_image(
+        Image.composite(output, source, weight), too_large="局部重绘结果超过 10MB，无法保存"
+    )
+    return data, mime, radius
 
 
 def postprocess_remove_bg_alpha(ai_bytes: bytes, *, tolerance: int = 44) -> bytes:
@@ -445,6 +628,7 @@ async def start_image_edit(
 
     output_mode = "new_node" if src.ref_type is not None else body.output_mode
     lighting_dict = body.lighting.model_dump(mode="json") if body.lighting is not None else None
+    use_tool = body.engine == "tool"
     edit_spec: dict[str, Any] = {
         "mode": body.mode,
         "source_object_id": source_object_id,
@@ -490,6 +674,26 @@ async def start_image_edit(
         if lighting_dict is None:
             raise BadRequestError("电影重打光必须提供布光参数")
         edit_spec["lighting"] = lighting_dict
+    if body.mode == "inpaint" and body.feather_px > 0:
+        edit_spec["feather_px"] = body.feather_px
+    if body.mode in TOOL_ENGINE_MODES:
+        edit_spec["engine"] = body.engine
+    if body.mode == "upscale" or use_tool:
+        try:
+            src_w, src_h = await asyncio.to_thread(image_size, bytes(src_bytes))
+        except ImageCapabilityError as exc:
+            raise BadRequestError(str(exc)) from None
+        edit_spec.update(source_width=src_w, source_height=src_h)
+    if body.mode == "upscale":
+        edit_spec["scale"] = body.scale
+        if body.fidelity is not None:
+            edit_spec["fidelity"] = body.fidelity
+        target_w, target_h = upscale_target_size(src_w, src_h, body.scale)
+        if max(target_w, target_h) <= max(src_w, src_h):
+            raise BadRequestError("源图长边已达 4096 像素上限，无法继续放大")
+    if use_tool and body.prompt.strip():
+        # 专有服务只接收用户补充描述（如 Stability conservative/creative 的 prompt），不发送模型重绘提示词。
+        edit_spec["tool_prompt"] = body.prompt.strip()
 
     resolved_aspect_ratio: str | None = body.aspect_ratio
     if body.mode == "lighting" and resolved_aspect_ratio is None:
@@ -506,11 +710,21 @@ async def start_image_edit(
         edit_spec["aspect_ratio"] = resolved_aspect_ratio
 
     has_explicit_model = "ai_config_id" in body.model_fields_set
-    pinned_ai_config_id = body.ai_config_id if has_explicit_model else (src.settings or {}).get("ai_config_id")
-    ai_config_id = pinned_ai_config_id
-    if ai_config_id is None:
-        ai_config_id = await canvas_models.resolve_canvas_model_id(db, canvas.id, actor_id, "image")
-    mode_label = _MODE_LABELS.get(body.mode, "图像精修")
+    if use_tool:
+        # 专有图像后处理模型：显式选择 → 画布抠图/超分子槽位 → 账号默认（协作者可回退作者授权模型）。
+        # 绝不读取或写回图片节点 settings.ai_config_id，避免把 image_tool 配置固化到图片节点、污染后续普通生成。
+        pinned_ai_config_id = None
+        ai_config_id = body.ai_config_id if has_explicit_model else None
+        if ai_config_id is None:
+            ai_config_id = await canvas_models.resolve_canvas_model_id(
+                db, canvas.id, actor_id, "image_tool", edit_mode=body.mode
+            )
+    else:
+        pinned_ai_config_id = body.ai_config_id if has_explicit_model else (src.settings or {}).get("ai_config_id")
+        ai_config_id = pinned_ai_config_id
+        if ai_config_id is None:
+            ai_config_id = await canvas_models.resolve_canvas_model_id(db, canvas.id, actor_id, "image")
+    mode_label = f"{body.scale}x超清放大" if body.mode == "upscale" else _MODE_LABELS.get(body.mode, "图像精修")
     if body.mode == "lighting" and not body.prompt.strip() and lighting_dict is not None:
         node_summary = canvas_lighting.describe_lighting(lighting_dict)
         edit_spec["new_node_text"] = f"【{mode_label}】{node_summary}"[:4000]
@@ -528,7 +742,7 @@ async def start_image_edit(
     apply_node_settings: dict[str, Any] = {}
     if lighting_dict is not None:
         apply_node_settings["lighting"] = lighting_dict
-    if has_explicit_model:
+    if has_explicit_model and not use_tool:
         apply_node_settings["ai_config_id"] = body.ai_config_id
     if apply_node_settings:
         edit_spec["apply_node_settings"] = apply_node_settings
@@ -555,7 +769,7 @@ async def start_image_edit(
         ctx.sessionmaker,
         actor,
         project_id,
-        "image",
+        "image_tool" if use_tool else "image",
         config_id=ai_config_id,
         cipher=ctx.cipher,
         allow_private=ctx.settings.allow_private_ai_endpoints,
@@ -566,13 +780,16 @@ async def start_image_edit(
         and model.binding.config_instance_key != body.expected_config_instance_key
     ):
         raise ConflictError("所选模型已删除或替换，请刷新后重新选择", extra={"code": "drama_model_changed"})
-    canvas_run.validate_image_model_capability(
-        model.config.provider,
-        model.config.model,
-        has_references=True,
-        has_mask=body.mode in ("inpaint", "outpaint"),
-        aspect_ratio=resolved_aspect_ratio,
-    )
+    if use_tool:
+        tool_plan(model.config.provider, model.config.model, edit_spec)
+    else:
+        canvas_run.validate_image_model_capability(
+            model.config.provider,
+            model.config.model,
+            has_references=True,
+            has_mask=body.mode in ("inpaint", "outpaint"),
+            aspect_ratio=resolved_aspect_ratio,
+        )
     proof = await prepare_task_admission(ctx, actor, canvas_run.KIND, params, model_preflight=model)
 
     # 阶段 3：中央单一受理事务原子创建派生节点/写节点参数并入队

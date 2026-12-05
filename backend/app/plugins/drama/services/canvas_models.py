@@ -19,7 +19,11 @@ SLOT_MODEL_TYPE: dict[str, str] = {
     "audio_bgm": "audio",
     "audio_sfx": "audio",
     "lip_sync": "lip_sync",
+    "image_remove_bg": "image_tool",
+    "image_upscale": "image_tool",
 }
+# 图像后处理（image_tool）按精修模式选择子槽位；类型不同，绝不回退图片主槽位。
+IMAGE_TOOL_SLOTS: dict[str, str] = {"remove_bg": "image_remove_bg", "upscale": "image_upscale"}
 
 
 def _values(row: DramaCanvasModelPreference | None) -> dict[str, int | None]:
@@ -96,24 +100,32 @@ async def resolve_canvas_model_id(
     model_type: str,
     *,
     audio_mode: str | None = None,
+    edit_mode: str | None = None,
 ) -> int | None:
-    """读取操作账号在当前画布保存的有效配置 ID；音频按模式优先 audio_bgm/audio_sfx 并回退 audio。"""
-    if model_type not in SLOT_MODEL_TYPE:
+    """读取操作账号在当前画布保存的有效配置 ID。
+
+    音频按模式优先 audio_bgm/audio_sfx 并回退 audio；图像后处理（image_tool）只按精修模式读取
+    image_remove_bg / image_upscale 子槽位，不回退图片主槽位。
+    """
+    if model_type == "image_tool":
+        slot = IMAGE_TOOL_SLOTS.get(edit_mode or "")
+        candidate_slots: list[str] = [slot] if slot is not None else []
+    elif model_type not in SLOT_MODEL_TYPE:
         return None
-    row = await db.get(DramaCanvasModelPreference, (canvas_id, actor_id))
-    if row is None:
-        return None
-    candidate_slots: list[str] = []
-    if model_type == "audio":
+    elif model_type == "audio":
+        candidate_slots = []
         if audio_mode == "bgm":
             candidate_slots.append("audio_bgm")
         elif audio_mode == "sfx":
             candidate_slots.append("audio_sfx")
         candidate_slots.append("audio")
     else:
-        candidate_slots.append(model_type)
-
-    expected_type = SLOT_MODEL_TYPE[model_type]
+        candidate_slots = [model_type]
+    if not candidate_slots:
+        return None
+    row = await db.get(DramaCanvasModelPreference, (canvas_id, actor_id))
+    if row is None:
+        return None
     for slot in candidate_slots:
         config_id = getattr(row, f"{slot}_config_id", None)
         if config_id is None:
@@ -122,7 +134,7 @@ async def resolve_canvas_model_id(
             select(AIConfig.id).where(
                 AIConfig.id == config_id,
                 AIConfig.user_id == actor_id,
-                AIConfig.model_type == expected_type,
+                AIConfig.model_type == SLOT_MODEL_TYPE[slot],
             )
         )
         if matched is not None:

@@ -12,7 +12,7 @@ from app.core.errors import BadRequestError
 from app.plugins.drama.services.canvas_image_edit import (
     build_camera_angle_prompt,
     postprocess_remove_bg_alpha,
-    postprocess_upscale_2x,
+    postprocess_upscale,
     prepare_outpaint_canvas,
     validate_and_align_mask,
 )
@@ -67,10 +67,14 @@ def test_m3_pure_pillow_helpers_and_camera_prompt():
     assert "85mm" in cam_prompt
     assert "逆光轮廓光" in cam_prompt
 
-    # 5. Upscale 2x 保证输出分辨率达到原图 2 倍
-    upscaled = postprocess_upscale_2x(src, src)
+    # 5. Upscale 默认 2x 保证输出分辨率达到原图 2 倍（PNG），4x 达到 4 倍
+    upscaled, upscaled_mime = postprocess_upscale(src, src)
+    assert upscaled_mime == "image/png"
     with Image.open(BytesIO(upscaled)) as up_im:
         assert up_im.size == (320, 180)
+    upscaled4, _ = postprocess_upscale(src, src, 4)
+    with Image.open(BytesIO(upscaled4)) as up_im:
+        assert up_im.size == (640, 360)
 
     # 6. Remove BG 对纯白底主体自动泛洪抠出 Alpha 透明通道
     subject_im = Image.new("RGB", (100, 100), (255, 255, 255))

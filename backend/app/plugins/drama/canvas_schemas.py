@@ -34,6 +34,8 @@ VideoResolution = Literal["480p", "720p", "1080p"]
 CandidateCount = Literal[1, 2, 4]
 ShotCount = Literal[4, 6, 9, 12]
 ImageEditMode = Literal["inpaint", "outpaint", "upscale", "remove_bg", "camera_angle", "lighting"]
+ImageEditEngine = Literal["model", "tool"]
+UpscaleScale = Literal[2, 4]
 CharacterSheetMode = Literal["turnaround_3view", "expression_2x2"]
 LightingPresetKey = Literal["custom", "rembrandt", "butterfly", "cyber_neon", "golden_hour", "low_key"]
 LightingContrastRatio = Literal["1:1", "2:1", "4:1", "8:1", "16:1"]
@@ -1013,6 +1015,13 @@ class CanvasImageEditRequest(StrictModel):
     keep_subject: bool = True
     # 电影布光结构化参数（lighting 必填，camera_angle 可选组合）
     lighting: CanvasLightingSettings | None = None
+    # 抠图/超分处理引擎：model=图片生成模型重绘（默认），tool=专有图像后处理模型（ai_config_id 指向 image_tool 配置）
+    engine: ImageEditEngine = "model"
+    # AI 超分倍率与保真度（仅 upscale；fidelity=None 表示服务或模型默认）
+    scale: UpscaleScale = 2
+    fidelity: Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False, strict=True)] | None = None
+    # 局部重绘蒙版羽化半径（仅 inpaint；0 表示不羽化，结果与模型输出一致）
+    feather_px: Annotated[int, Field(ge=0, le=64, strict=True)] = 0
 
     @model_validator(mode="after")
     def check_lighting_mode(self):
@@ -1020,6 +1029,19 @@ class CanvasImageEditRequest(StrictModel):
             raise ValueError("电影重打光模式必须提供结构化布光参数")
         if self.mode not in ("lighting", "camera_angle") and self.lighting is not None:
             raise ValueError("仅电影布光或导演机位模式支持附加布光参数")
+        return self
+
+    @model_validator(mode="after")
+    def check_mode_options(self):
+        # 单次请求参数只对适用模式生效；非适用模式携带非默认值显式拒收，禁止静默丢弃。
+        if self.engine == "tool" and self.mode not in ("upscale", "remove_bg"):
+            raise ValueError("仅超清放大与透明抠图支持图像后处理引擎")
+        if self.engine == "tool" and self.mode == "remove_bg" and self.prompt.strip():
+            raise ValueError("专有抠图不使用描述词，请清空后再提交")
+        if self.mode != "upscale" and (self.scale != 2 or self.fidelity is not None):
+            raise ValueError("仅 AI 超分支持倍率与保真度参数")
+        if self.mode != "inpaint" and self.feather_px != 0:
+            raise ValueError("仅局部重绘支持蒙版羽化")
         return self
 
 
@@ -1379,7 +1401,9 @@ class CanvasVideoLipSyncCapabilitiesOut(StrictModel):
     has_public_media_url: bool = False
 
 
-CanvasModelKind = Literal["text", "image", "video", "audio", "audio_bgm", "audio_sfx", "lip_sync"]
+CanvasModelKind = Literal[
+    "text", "image", "video", "audio", "audio_bgm", "audio_sfx", "lip_sync", "image_remove_bg", "image_upscale"
+]
 
 
 class CanvasModels(StrictModel):
@@ -1390,6 +1414,9 @@ class CanvasModels(StrictModel):
     audio_bgm: ConfigId | None = None
     audio_sfx: ConfigId | None = None
     lip_sync: ConfigId | None = None
+    # 图片槽位下的图像后处理（image_tool）子槽位：抠图 / 超分各自选择，不回退图片主槽位
+    image_remove_bg: ConfigId | None = None
+    image_upscale: ConfigId | None = None
 
 
 class CanvasModelsPatch(CanvasModels):
