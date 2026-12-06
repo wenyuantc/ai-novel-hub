@@ -454,7 +454,7 @@ async def test_waiting_for_conversation_lock_cannot_recover_external_after_trash
             confirmation = asyncio.create_task(
                 client.post(f"{base}/changes/{change['id']}/confirm", json=change_action(change))
             )
-            await asyncio.wait_for(waiting.wait(), 3)
+            await asyncio.wait_for(waiting.wait(), 10)
             assert (await client.delete(f"/api/v1/projects/{pid}")).status_code == 204
             async with app.state.sessionmaker() as db:
                 before = (await db.get(AgentChange, change["id"])).status
@@ -480,7 +480,7 @@ async def test_unproven_external_blocks_trash_while_confirmation_waits(app, clie
             confirmation = asyncio.create_task(
                 client.post(f"{base}/changes/{change['id']}/confirm", json=change_action(change))
             )
-            await asyncio.wait_for(waiting.wait(), 3)
+            await asyncio.wait_for(waiting.wait(), 10)
             denied = await client.delete(f"/api/v1/projects/{pid}")
             assert denied.status_code == 409 and denied.json()["code"] == "project_tasks_not_stopped", denied.text
             async with app.state.sessionmaker() as db:

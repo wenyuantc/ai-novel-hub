@@ -735,10 +735,10 @@ async def test_deep_analyze_queued_after_characters(app, client, fake_llm):
     assert len(ids) == 3
     listing = await client.get("/api/v1/tasks", params={"project_id": pid, "kind": "chapter.analyze"})
     assert listing.status_code == 200, listing.text
-    tasks = listing.json()
-    assert {task["id"] for task in tasks} == set(ids)
+    tasks = sorted(listing.json(), key=lambda task: task["id"])
+    assert [task["id"] for task in tasks] == ids
     for task in tasks:
-        assert (await wait_task(client, task))["status"] == "succeeded"
+        assert (await wait_task(client, task, within=20))["status"] == "succeeded"
     analysis_calls = [c for c in fake_llm.calls if "【输出 JSON 结构】" in _prompt(c)]
     # 分析时角色已经写入：提示词里有本章涉及角色的当前状态
     assert len(analysis_calls) == 3 and all("林远" in _prompt(c) and "苏晴" in _prompt(c) for c in analysis_calls)

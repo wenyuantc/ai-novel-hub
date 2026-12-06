@@ -237,7 +237,8 @@ async def test_agent_build_preview_checks_dynamic_node_group_and_duration_limits
                 project = await db.get(Project, series.project_id)
                 ctx = ToolCtx(db, project, project.user_id, app.state.task_engine.ctx)
                 args = agent_tools.CanvasBuildGraphArgs(canvas_id=cid, **kwargs)
-                return await agent_tools._build_graph_ops(ctx, args, deterministic_ids=True)
+                graph = agent_tools._args_to_resolved_graph(args)
+                return await agent_tools._build_graph_ops_from_resolved(ctx, graph, deterministic_ids=True)
 
     with pytest.raises(BadRequestError, match="10"):
         await preview(nodes=[{"key": "new", "type": "text"}])

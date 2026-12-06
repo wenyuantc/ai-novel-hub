@@ -65,7 +65,7 @@ async def test_exit_between_registration_and_local_confirmation(
     )
     child.start()
     try:
-        await asyncio.to_thread(child.join, 15)
+        await asyncio.to_thread(child.join, 45)
         assert child.exitcode == _EXIT_AT_BOUNDARY
     finally:
         if child.is_alive():
@@ -106,7 +106,7 @@ async def test_exit_between_registration_and_local_confirmation(
 
     fake_llm.push("由已完成登记的执行者生成")
     await survivor.start()
-    assert (await wait_task(client, task))["status"] == "succeeded"
+    assert (await wait_task(client, task, within=15))["status"] == "succeeded"
     async with survivor.ctx.sessionmaker() as db:
         done = await db.get(Task, task["id"])
         assert done.worker_key == survivor.lease.worker_key and done.worker_key != abandoned

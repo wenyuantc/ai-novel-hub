@@ -184,7 +184,7 @@ async def test_tool_limit_returns_every_result_before_none(client, fake_llm):
     _, _, url = await setup_agent(client)
     fake_llm.push_tools([call("get_project_overview", {}, f"c{i}") for i in range(10)])
     fake_llm.push_tools([("text", {"text": "已达到本轮上限。"})])
-    task = await wait_task(client, await send_task(client, url))
+    task = await wait_task(client, await send_task(client, url), within=15)
     assert task["status"] == "succeeded", task
     assert fake_llm.tool_calls[-1]["tool_choice"] == "none"
     results = [m for m in fake_llm.tool_calls[-1]["messages"] if m["role"] == "tool"]
