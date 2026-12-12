@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 104
-- **Last Active**: 2026-12-06
+- **Total Sessions**: 105
+- **Last Active**: 2026-12-12
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1166 | Active |
+| `journal-2.md` | ~1189 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 105 | 2026-12-12 | 视频到视频（V2V）动作迁移、运镜笔刷、可灵原生接入与画质增强 (TODO 43) | `3edf389`, `3d038f3` | `main` |
 | 104 | 2026-12-06 | 图像工坊专业模型升级（专有抠图、AI 超分与分屏对比） | `ef0d577`, `262cbd9`, `89672f0`, `b91ddfe` | `main` |
 | 103 | 2026-12-04 | AI 音乐与环境音效生成及音频三单位计价 (TODO 41) | `cde8239`, `4a83ee8`, `e127fd4`, `8f673e2` | `main` |
 | 102 | 2026-12-04 | 完成画布独立对口型（Lip-sync）与后配音口型同步 | `75f2abf`, `deabbdf`, `161c415`, `8c19511`, `666522c` | `main` |

@@ -1164,3 +1164,26 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 105: 视频到视频（V2V）动作迁移、运镜笔刷、可灵原生接入与画质增强 (TODO 43)
+<!-- trellis-session: v=2 fp=64ad5fec87defbec -->
+
+**Date**: 2026-12-12
+**Task**: 视频到视频（V2V）动作迁移、运镜笔刷、可灵原生接入与画质增强 (TODO 43)
+**Branch**: `main`
+
+### Summary
+
+完成 TODO #43 全三阶段：新增可灵原生视频适配器（T2V/I2V/Motion Control/Omni 四路由）与动态能力矩阵、迁移 0098 扩展画布 V2V 边角色（motion_ref/style_ref）及单书备份 v28；新增独立懒加载首帧运动轨迹笔刷弹窗（15.2 KB chunk）与 Python/TS 黄金向量零漂移三阶贝塞尔采样及 Pillow 掩膜光栅化；新增独立 video_tool 模型类型（通用协议 v1 + self_hosted_video）、迁移 0099（APP_SCHEMA 0099）与按秒计费/独立 video_tool_seconds 汇总、FFmpeg minterpolate 本地免费 60fps 插帧与 AI 超分 1080p/4K（422 硬拒伪超分 + FFprobe 实测验收）、懒加载画质增强弹窗（9.0 KB chunk）及画布视频超分/插帧子槽位；同步规范/README/TODOS。门禁：ruff 0 告警，免代理核心回归 49 套 611 passed + ai/agent 158 passed，前端 lint/build 与 Vitest 341 文件 2587 passed。未验证：真实可灵商业账号与外部 video_tool 在线画质、隔离 PostgreSQL 迁移复核及真实浏览器手工走查。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `3edf389` | feat(drama): 支持 V2V 动作迁移、可灵原生接入、运动笔刷与视频画质增强 |
+| `3d038f3` | docs: 同步 V2V、可灵原生、运动笔刷与 video_tool 规范及 README/TODOS |
+
+### Status
+
+[OK] **Completed**
