@@ -1,0 +1,30 @@
+{
+  "id": "drama-canvas-v2v-motion-kling",
+  "name": "drama-canvas-v2v-motion-kling",
+  "title": "视频到视频（V2V）动作迁移、运镜笔刷与可灵原生接入",
+  "description": "为短剧无限画布补齐 V2V 动作迁移/重绘连线（motion_ref/style_ref）、可灵原生视频厂商接入与能力表驱动参数、首帧运动轨迹笔刷弹窗，以及视频超分与插帧后期增强",
+  "status": "completed",
+  "dev_type": null,
+  "scope": null,
+  "package": null,
+  "priority": "P3",
+  "creator": "aiNovel",
+  "assignee": "aiNovel",
+  "createdAt": "2026-12-12",
+  "completedAt": "2026-12-12",
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "12-12-drama-v2v-kling-native",
+    "12-12-drama-motion-brush-modal",
+    "12-12-drama-video-enhance-upscale-interpolate"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

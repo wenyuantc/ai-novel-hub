@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/ai-media-models.md", "reason": "视频生成、外部台账、对口型与图像后处理协议规范"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧无限画布连线、指纹、任务处理器与前端契约"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端门禁、懒加载分包与零硬编码色规范"}
+{"file": ".trellis/tasks/12-12-drama-canvas-v2v-motion-kling/research/codebase-and-kling-api.md", "reason": "代码库现状与可灵原生视频 API 调研"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "单书备份版本升级与 APP_SCHEMA 契约"}
+{"file": ".trellis/spec/backend/ai-usage.md", "reason": "AI 单价、按秒计费、预算预检与用量汇总契约"}
+{"file": ".trellis/spec/backend/media-storage.md", "reason": "媒体存储、FFmpeg 与暂存回收契约"}

@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端测试、SSRF、迁移冻结与安全核查规范"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端 lint/build/test 与主题配色守卫规范"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧画布全链路回归与并发不变量核查"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "单书备份与迁移一致性检查"}
+{"file": ".trellis/spec/backend/ai-usage.md", "reason": "计价约束与用量计量核查"}
