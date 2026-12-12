@@ -7,7 +7,7 @@
 ## 接口和归属
 
 - 生图协议为 `generate_image(prompt, model, *, options=None)`。显式画幅或参考图封装在 `ImageOptions`。封面和缩略图省略选项时须维持原来的请求。核心存储入口按作品权限解析模型，记录发起人和付费人，结果归作品。
-- 视频配置归用户，`model_type="video"`。厂商为 `volcengine`、`openai_compat`、`minimax` 或 `aliyun_wan`。OpenAI 兼容和 Wan 3.0 需显式填写接口地址。作品内调用须绑定当前协作授权和原配置实例。
+- 视频配置归用户，`model_type="video"`。厂商为 `volcengine`、`openai_compat`、`minimax`、`aliyun_wan` 或 `kling`（可灵原生）。OpenAI 兼容和 Wan 3.0 需显式填写接口地址；可灵使用 `AccessKey:SecretKey` 生成 JWT 鉴权（默认 `https://api-beijing.klingai.com`）。作品内调用须绑定当前协作授权和原配置实例。
 - `POST /api/v1/ai-configs/{id}/video-probe/reference` 接受 multipart 的 `file`，返回 201 和 `object_id`。`POST /api/v1/ai-configs/{id}/video-probe` 接受 `{"image_ids":[...]}`，返回 202 和任务。`GET` 同路径读取本人最近一次测试。成功任务的 `video_object_id` 交给鉴权媒体读取接口。探针参考图和结果按 24 小时清理。
 - 后台请求保存素材 UUID。提交前按发起人和作品重新校验归属，图片可内联，视频和音频从媒体服务取得限时外链。PCM WAV 可作参考音频。密钥和包含签名的 URL 均不写入外部任务台账。
 - `0082` 新增 `ai_external_jobs`。作品备份排除该表，整库备份保留任务与其厂商编号。运行中任务恢复还需原媒体卷或存储桶。
@@ -194,3 +194,68 @@ def validate_image_tool_capability(provider, model, operation, *, width, height,
 错误：只在 `OpenAICompatProvider` 上实现 `upscale_image`，三层包装不加同名方法（调用落到基类默认实现报不支持）；下载结果 URL 时复用带 `Authorization` 的请求头；原生结果不足目标尺寸时用 Lanczos 放大冒充 AI 超分；在受理时访问 `/capabilities` 决定能否提交。
 
 正确：基类、三层包装和适配器同时提供方法；结果地址经 SSRF 校验且不带鉴权头；不足目标即在受理阶段拒收或运行时失败；受理只用静态能力矩阵，服务不支持时由其 `422` 失败。
+
+## 场景：可灵（Kling）原生视频驱动、V2V 与运动笔刷（`0098`）
+
+### 1. 范围与触发
+
+修改 `app/ai/providers/video/kling.py`、`app/ai/providers/kling_auth.py`、`app/ai/providers/video/motion_brush.py`、`VideoCapabilities` 动态能力矩阵、`video_job_inputs.py` V2V/笔刷输入解析，或扩展视频厂商原生命名参数时检查本节。
+
+### 2. 签名与路由
+
+- `kling_auth.py`：复用可灵 AK/SK HS256 JWT 签发工具，同时服务 `video` 与 `lip_sync` 两类配置（`kling` 登记于 `VIDEO_PROVIDERS` 与 `LIP_SYNC_PROVIDERS`，强制要求 API Key，不允许清空）。
+- `VideoCapabilities`（`providers/video/base.py`）：按 `provider + model` 声明 `supports_first_frame`、`supports_last_frame`、`supports_reference_images`、`supports_audio_ref`、`supports_motion_ref`、`supports_style_ref`、`supports_camera_control`、`supports_motion_strength`、`supports_motion_brush`、`supports_subject_refs`、`max_motion_brush_tracks`、`supported_durations`、`supported_aspect_ratios`、`supported_resolutions`。
+- `KlingVideoProvider` 四路自动分流：
+  1. **动作迁移（`motion_ref`）**：`POST /v1/videos/motion-control`（源参考视频 + 首帧角色图 + `character_orientation` / `mode`）。
+  2. **视频重绘 / 多参考主体（`style_ref` 或 `subject_refs`）**：`POST /v1/videos/omni-video`（参考视频与多参考图通过 `image_list` / `video_list` / `<<<image_N>>>` 绑定）。
+  3. **图生视频（`first_frame` 含可选 `last_frame` / `camera_control` / `motion_brush`）**：`POST /v1/videos/image2video`。
+  4. **文生视频（默认）**：`POST /v1/videos/text2video`（含 `camera_control` 预设与 6 轴分量）。
+- `motion_brush.py`：`sample_cubic_bezier_arc_length(points, width, height, count)` 以统一 IEEE-754 弧长参数化采样归一化三阶贝塞尔轨迹到整数像素坐标（与前端 `motionBrush.ts` 黄金向量逐像素完全一致），`rasterize_polygon_mask_png(polygons, width, height)` 用 Pillow `L` 模式生成二值掩膜，输出 Kling `dynamic_masks`（最多 6 条轨迹）与 `static_mask`。
+
+### 3. 契约与错误矩阵
+
+- **Fail-Closed 能力拒绝**：提交前由 `validate_video_request` 校验 `motion_ref`、`style_ref`、`camera_control`、`motion_brush`、`subject_refs`、`motion_strength`；模型不支持任一能力时返回可读 400 错误，严禁静默丢弃用户参数。
+- **互斥规则**：同一请求中 `motion_brush` 与 `camera_control`、`last_frame`、`motion_ref`、`style_ref` 互斥；`motion_ref` 与 `style_ref` 不可同时指定；`motion_brush` 必须绑定就绪首帧图。
+- **安全与外部台账**：沿用 `ai_external_jobs(kind="video")` 生命周期与 `video_job_inputs.py` 归属校验；密钥、JWT 与临时签名地址严禁写入台账或错误日志。
+
+### 4. 必需测试
+
+- `test_kling_video_adapter_contract.py`：4 路由载荷结构、JWT 鉴权、状态映射、能力硬拒与错误脱敏。
+- `test_video_motion_brush.py`：直线与 9 点 S 形三阶贝塞尔黄金向量与前端逐像素一致、Pillow `L` 通道掩膜栅格化、Kling `dynamic_masks`/`static_mask` 序列化与互斥校验。
+- `test_drama_canvas_v2v_kling.py`：画布 V2V 连线、能力接口与异步端到端回归。
+
+## 场景：视频后处理模型（`model_type="video_tool"`：AI 超分 / 60fps 插帧，`0099`）
+
+### 1. 范围与触发
+
+修改 `AIConfig.model_type = "video_tool"`、`self_hosted_video`、`app/ai/providers/video_tool/`、`app/ai/video_tool_job_inputs.py`、`ai_external_jobs.kind = "video_tool"` 或通用视频后处理协议 v1 时检查本节。计价见 [AI 用量与费用](./ai-usage.md#场景视频后处理按秒计价迁移-0099)，画布任务流见 [短剧](./drama.md#场景v2v-动作迁移运镜笔刷与视频画质增强00980099)，迁移与备份见 [项目备份](./project-transfer.md#场景v280098与-0099-只升-app_schema)。
+
+### 2. 签名与结构
+
+```python
+# app/schemas/ai_config.py
+ModelType = Literal["text", "image", "embedding", "video", "audio", "lip_sync", "image_tool", "video_tool"]
+VIDEO_TOOL_ONLY_PROVIDERS = frozenset({"self_hosted_video"})
+VIDEO_TOOL_PROVIDERS = frozenset({"openai_compat", "self_hosted_video"})
+# MANUAL_MODEL_PROVIDERS 与 EMPTY_KEY_ALLOWED_PROVIDERS 均包含 self_hosted_video
+
+# app/ai/external_jobs.py
+ExternalJobKind = Literal["video", "lip_sync", "video_tool"]
+```
+
+- `providers/video_tool/base.py`：`VideoToolOperation = Literal["upscale", "interpolate"]`、`VideoToolRequest`、`VideoToolCapabilities`、`VideoToolSubmitResult`、`VideoToolStatusResult`、`verify_enhanced_video_metrics(path, operation, target_resolution, target_fps, source_meta)`。
+- `providers/video_tool/generic.py`：`GenericVideoToolClient` 实现通用视频后处理协议 v1 及零成本 `probe_capabilities()`；`self_hosted.py` 复用通用协议并支持本地 multipart 流式直传（免 `PUBLIC_BASE_URL`）。
+- `app/ai/video_tool_job_inputs.py`：受控暂存目录 `<media_dir>/.tmp/video_tool_staging/`，与 `media/cleanup.py` 的 `sweep_orphan_video_tool_staging` 联动回收硬杀残留文件。
+
+### 3. 通用视频后处理协议 v1 与安全契约
+
+- **端点**：`versioned_base_url(..., version="/v1")` 下 `POST /v1/videos/upscale`（`target_resolution: "1080p"|"4k"`、`fidelity`、视频 URL 或 multipart 文件）、`POST /v1/videos/interpolate`（`target_fps: 60`）、`GET /v1/videos/tasks/{id}`、`GET /v1/videos/tasks/{id}/content`、`DELETE /v1/videos/tasks/{id}`、`GET /v1/videos/capabilities`。
+- **同步 / 异步兼容**：服务可返回 `202` 异步任务 ID 由 `ai_external_jobs` 轮询，也可同步直接返回结果 URL（以无状态 `sync:<url>` 占位写入收据，轮询阶段直接安全下载，兼容多实例中断接管）。
+- **防伪超分 / 防伪插帧（FFprobe 实测红线）**：下载产出视频后，必须以 `ffprobe` 校验真实像素尺寸与帧率——`1080p` 短边 ≥1080 或长边 ≥1920、`4k` 短边 ≥2160 或长边 ≥3840、`60fps` 实测帧率 ≥55fps；不达标即任务失败，严禁静默发布假超分或未插帧视频。
+- **零成本连通测试（`_test_video_tool_config`）**：仅校验密钥解密、私网地址守卫与 `GET /v1/videos/capabilities`（404/405/501 视作按默认能力处理），不上传视频、不触发计费。
+- **SSRF 与隐私边界**：`httpx.AsyncClient(follow_redirects=False, trust_env=False)`，每次提交、轮询与下载均执行 `guard_target`；跨源下载剥离 `Authorization` 头；所有错误文案脱敏。
+
+### 4. 必需测试
+
+- `test_video_tool_providers.py`：通用协议 v1 超分/插帧异步轮询、`sync:` 同步结果、取消 DELETE、能力探测、SSRF 与跨源剥离鉴权头、FFprobe 防伪核验拒绝不达标输出。
+- `test_video_tool_migration.py` 与 `test_drama_canvas_video_enhance.py`：迁移 `0099`、双引擎画布端到端、计费预算、忙碌保护、协作者授权回退与孤儿暂存清理。真实外部 `video_tool` 服务画质与真实可灵账号效果须另行实测验收。

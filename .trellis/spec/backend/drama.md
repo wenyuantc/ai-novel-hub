@@ -601,3 +601,36 @@ weight = ImageChops.multiply(ImageChops.subtract(blurred, Image.new("L", painted
 ```
 
 另一类错误：专有引擎读取或写回图片节点 `settings.ai_config_id`，或子槽位为空时回退图片主槽位，会把后续普通生图请求发给抠图服务或把图片配置发给后处理协议；重试时 `admission_model_type_for` 按节点类型返回 `image`，会被中央受理判为 409。正确做法是专有引擎只读子槽位与 `image_tool` 默认配置，并让受理、重试、锁内复核共用 `_expected_model_type`。
+
+## 场景：V2V 动作迁移、运镜笔刷与视频画质增强（`0098`–`0099`）
+
+### 1. 范围与触发
+
+- **迁移 `0098`（`0098_drama_canvas_v2v_roles.py`）**：扩展 `drama_canvas_edges.role` CHECK 约束，新增 `motion_ref`（动作迁移参考视频）与 `style_ref`（视频重绘源视频），单书备份升级至 v28（详见 [project-transfer.md](./project-transfer.md#场景v280098与-0099-只升-app_schema)）。
+- **迁移 `0099`（`0099_ai_config_video_tool.py`）**：在 `drama_canvas_model_preferences` 新增 `video_upscale_config_id` 与 `video_interpolate_config_id` 两列（`ON DELETE SET NULL` + 单列索引），同时扩展 `video_tool` 计费与外部任务台账约束（单书备份保持 v28，`APP_SCHEMA = "0099"`）。
+
+### 2. 接口与签名
+
+| 操作 | 契约 |
+| --- | --- |
+| V2V 连线角色 | `drama_canvas_edges.role` 支持 `default\|first_frame\|last_frame\|reference\|audio\|motion_ref\|style_ref`；前后端共享 `connectionCases.json` 校验同一目标视频节点至多 1 条 `motion_ref` 与 1 条 `style_ref`，且与 `lip_sync` 模式互斥 |
+| 视频能力探测 | `GET /canvases/{cid}/nodes/{nid}/video-capabilities?ai_config_id=...` → 动态返回当前视频模型支持的 V2V、运镜预设、运动强度、主体绑定与运动笔刷能力（查看者或未选模型时返回安全默认值） |
+| 节点原生视频参数 | `CanvasNodeSettings` / `AgentNodeSettings` 新增 `camera_control`（预设 + 6 轴分量）、`motion_strength`、`subject_refs`、`motion_brush`（`static_masks` + 至多 6 条 `dynamic_masks` 贝塞尔轨迹） |
+| 画布视频工具子槽位 | `GET/PATCH /canvases/{cid}/models` 新增 `video_upscale`、`video_interpolate`（仅接受 `model_type="video_tool"`，`expected_instances` 守卫照旧）；前端顶栏保持 5 主槽位，在「视频模型」旁通过 Popover 展开「超分/插帧」配置 |
+| 画质增强能力探测 | `GET /canvases/{cid}/video-enhance/capabilities` → `{local_ffmpeg_available, local_ffmpeg_max_duration_seconds, max_source_video_mb, has_public_media_url, upscale_tool, interpolate_tool}`，需 `content.read` |
+| 发起画质增强 | `POST /canvases/{cid}/nodes/{nid}/enhance-video` → 202 `CanvasVideoEnhanceOut`（`{canvas, task, node, result}`），`kind="drama.canvas_video_enhance"`；请求 `{operation: "upscale"\|"interpolate", engine: "video_tool"\|"local_ffmpeg", target_resolution?: "1080p"\|"4k", target_fps?: 60, fidelity?, result_id?, output_mode?, ai_config_id?, expected_config_instance_key?}` |
+
+### 3. 数据、权限与执行契约
+
+- **运镜笔刷双端零漂移**：`CanvasMotionBrushModal` 独立按需懒加载（`CanvasMotionBrushModal-*.js`，不进主包与画布静态依赖），支持自由多边形主体涂抹与三阶贝塞尔运动路径编辑及静态锁定区域；双端共用弧长重采样算法并由黄金向量单测锁死逐像素一致；打开弹窗时在 `CanvasPage` 全局 `keydown` 与 `CanvasGraph.shortcutsBlocked` 双层屏蔽画布快捷键。
+- **反伪 AI 缩放红线**：`operation="upscale"` 时禁止 `engine="local_ffmpeg"`（前后端均硬拒绝，后端 422），绝不用 FFmpeg resize 冒充 AI 视频超分。
+- **双引擎与权限隔离（`CanvasVideoEnhanceHandler`）**：
+  - `engine="local_ffmpeg"`（仅 60fps 插帧）：只需 `content.edit`，零 AI 权限与零模型配置即可使用；使用 FFmpeg `minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1`，强制源时长 ≤60 秒、源帧率 <58fps（已接近 60fps 明确拒绝避免白跑），无音轨自动 `-an`、有音轨原样复制。
+  - `engine="video_tool"`（1080p/4K 超分或云端 60fps 插帧）：需 `content.edit` + `ai.use`；模型按「显式选择 > 对应子槽位（`video_upscale`/`video_interpolate`） > 账号/作者默认 `video_tool`」独立解析，绝不回退 `video` 主槽位；受理前释放只读事务再做预算/能力/DNS 预检，锁内绑定 `ai_external_jobs(kind="video_tool")`；处理器设置 `non_ai_admission=True`、`abort_status_aware=True`，`should_resume_after_interrupt` 仅在存在 `external_job_id` 时返回 `True`；运行中取消通过 `on_abort` 通知远端 `DELETE` 取消。
+- **FFprobe 真实产出验收与历史保留**：两种引擎生成结果在发布前均经 `verify_enhanced_video_metrics` 核验真实分辨率与帧率，不合格即失败不污染历史；合格后将 `output_resolution` 与 `output_fps` 写入 `DramaCanvasResult.params`，普通节点默认生成 `source="edited"` 新版本并保留原历史随时可回切，分镜引用节点强制派生新节点；运行期间同时锁定源与派生目标节点及源历史结果（删除返回 409）。
+- **前端懒加载与体验**：`CanvasVideoEnhanceModal` 独立按需懒加载（`CanvasVideoEnhanceModal-*.js`），无硬编码颜色，双层屏蔽画布快捷键；节点卡片、右键菜单与右侧详情均提供「画质增强」入口，历史版本以金色标签展示 `1080p 超分` / `4K 超分` / `60fps 本地插帧` / `60fps 云端插帧` 及真实规格 Tooltip。
+
+### 4. 必需测试
+
+- 后端：`test_kling_video_adapter_contract.py`、`test_drama_canvas_v2v_kling.py`、`test_video_motion_brush.py`、`test_video_tool_providers.py`、`test_video_tool_migration.py`、`test_drama_canvas_video_enhance.py`（覆盖真实 FFmpeg `minterpolate` 24→60fps、422 硬拒 `upscale+local_ffmpeg`、`video_tool` 超分计费与预算、FFprobe 拒收假 720p 超分、409 忙碌保护、`on_abort` 远端取消、孤儿暂存回收与协作者 `allow_owner_ai` 回退脱敏）。
+- 前端：`videoCapabilities.test.ts`、`motionBrush.test.ts`、`videoEnhance.test.ts`、`canvasModels.test.ts`、`CanvasModelBar.test.ts`、`UsageLedgerViews.test.ts`、`taskState.test.ts`、`model.test.ts`、`aiConfigs.test.ts`、`kb.test.ts`、`noHardcodedColors.test.ts`，以及构建产物双弹窗独立懒加载分包审计。

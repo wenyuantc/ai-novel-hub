@@ -490,12 +490,12 @@ Linux DO、GitHub 登录、验证器动态码、一次性恢复码和带审计�
 
 ### 43. 视频到视频（V2V）动作迁移、运镜笔刷与可灵原生接入（P3）
 
-当前状态：未开始。当前视频生成已适配火山引擎 Seedance、OpenAI 兼容、MiniMax、阿里云百炼 Wan 4 家厂商（支持文生、首尾帧、参考图与音频参考），尚不支持参考视频驱动动作、手绘运动轨迹笔刷、视频超分插帧及可灵原生驱动。
+当前状态：已完成（数据库迁移 `0098`、`0099`；单书备份格式升级至 v28，`APP_SCHEMA` 升至 `0099`）。分三阶段完整交付可灵（Kling）原生视频驱动与 V2V 动作迁移/重绘连线、首帧画面运动轨迹笔刷弹窗，以及独立 `AIConfig.model_type = "video_tool"` 视频后处理底座与画布视频 AI 超分（1080p/4K）/ 60fps 插帧（本地 FFmpeg `minterpolate` 免费引擎 + 云端双引擎）。
 
-- [ ] 扩展画布连线规则与前后端共享契约 `connectionCases.json`，允许已有 `video` 节点连入下游 `video` 节点并指定 `motion_ref`（动作迁移参考）或 `style_ref`（视频重绘源）角色。
-- [ ] 在 `backend/app/ai/providers/video/` 新增 **可灵（Kling）** 等原生视频厂商适配器并纳入 `AIConfig` 视频供应商列表，按厂商能力表动态开放原生参数（运镜预设、运动幅度、主体一致性绑定等）。
-- [ ] 为支持运动笔刷的视频模型提供首帧画面轨迹绘制弹窗（在首帧图上绘制主体选区 + 贝塞尔运动路径点，序列化为归一化坐标提交给模型）。
-- [ ] 在视频节点增加后期增强动作：视频 AI 超分（720p → 1080p/4K）与插帧提帧率（24/30fps → 60fps，支持 FFmpeg `minterpolate` 本地轻量兜底与专有云端插帧接口）。
+- [x] 扩展画布连线规则与前后端共享契约 `connectionCases.json`（迁移 `0098_drama_canvas_v2v_roles.py` + `sqlite_restore` 双向校验 + 单书备份 v28 与 `_migrate_v27_to_v28` 夹带拒收），允许已有 `video` 节点连入下游 `video` 节点并指定 `motion_ref`（动作迁移参考）或 `style_ref`（视频重绘源）角色，强制单目标至多 1 条 `motion_ref` 与 1 条 `style_ref` 且与 `lip_sync` 互斥。
+- [x] 在 `backend/app/ai/providers/video/kling.py` 新增 **可灵（Kling）** 原生视频适配器（复用 `kling_auth.py` AK/SK HS256 JWT，自动路由 `text2video` / `image2video` / `motion-control` / `omni-video` 四路接口）并纳入 `AIConfig` 视频供应商列表；落地统一 `VideoCapabilities` 动态能力矩阵与 `GET /canvases/{cid}/nodes/{nid}/video-capabilities` 接口，前后端按能力表动态开放原生参数（运镜预设与 6 轴分量、运动强度、主体一致性绑定），严格 fail-closed 禁止静默丢弃不支持参数。
+- [x] 为支持运动笔刷的视频模型实现独立懒加载弹窗 `CanvasMotionBrushModal`（`15.2 KB` 独立按需 chunk，不进主包与画布静态导入，双层屏蔽画布快捷键），支持静态锁定区域与最多 6 条主体多边形选区 + 三阶贝塞尔运动轨迹路径；双端共享等弧长重采样算法并由直线与 9 点 S 形曲线黄金向量单测锁死逐像素一致，后端经 Pillow `L` 模式光栅化二值掩膜并映射至可灵 `dynamic_masks` / `static_mask`（含与 `camera_control` / `last_frame` / V2V 互斥校验）。
+- [x] 新增 `AIConfig.model_type = "video_tool"`（`openai_compat` 通用视频后处理协议 v1 + `self_hosted_video` 免 Key/直传服务）、迁移 `0099_ai_config_video_tool.py`（扩展 `ai_external_jobs.kind`、`ai_model_prices.rate_shape` 保留 `0097` OR 写法、`ai_usage_calls` 与 `drama_canvas_model_preferences` 的 `video_upscale_config_id`/`video_interpolate_config_id` 两列及全表加锁降级守卫）、按秒计价与独立 `video_tool_seconds` 汇总、`media/cleanup.py` 孤儿暂存清理；画布新增 `drama.canvas_video_enhance` 任务与独立懒加载弹窗 `CanvasVideoEnhanceModal`（`9.0 KB` 独立 chunk），实现 AI 超分（1080p/4K，422 硬拒 `local_ffmpeg` 杜绝伪超分）与 60fps 插帧（本地 FFmpeg `minterpolate` 免费兜底 ≤60s / <58fps + 云端 `video_tool`）、FFprobe 真实分辨率与帧率验收、409 忙碌保护、`on_abort` 远端取消与历史版本金色规格标签回切。验证边界：后端 `uv run ruff check .` 零告警；免代理环境下新增 6 套测试（`test_kling_video_adapter_contract.py`、`test_drama_canvas_v2v_kling.py`、`test_video_motion_brush.py`、`test_video_tool_providers.py`、`test_video_tool_migration.py`、`test_drama_canvas_video_enhance.py`）与 43 套受影响关联回归测试共 49 套 **611 passed / 10 PG-only skipped / 0 failed**，另加 `test_ai_config*`、`test_ai_external_jobs_migration`、`test_ai_usage_*`、`test_ai_video_probe`、`test_agent_e2e_e4ig`、`test_agent_effects` 共 **158 passed / 2 skipped / 0 failed**（注：未清理代理变量 `http_proxy` 时本地 `127.0.0.1` 回环 stub 测试会受代理拦截返回 400；本机 macOS FFmpeg 未编译 `libass` 导致既有的 `test_drama_canvas_subtitles_and_erase.py` 3 例字幕烧录测试缺 `subtitles` filter，与本次改动无关）；前端 `npm run lint`（0 warning）、`npm run build`（双弹窗均为独立懒加载 chunk，`index` 主包零引入两弹窗与 `@xyflow/react`）与全量 Vitest **341 文件 / 2,587 passed**（含 `noHardcodedColors` 零豁免）。以下均未验证：真实可灵商业账号实测调用与运动笔刷视觉效果、真实外部 `video_tool`（Real-ESRGAN / RIFE / Topaz 等）服务在线超分插帧画质、隔离 PostgreSQL 迁移与锁表复核（未配置 `AINOVEL_POSTGRES_TEST_URL`），以及真实浏览器手工交互走查。
 
 验收示例：拖入一段真实人物挥手参考视频连入目标角色首帧图下游视频节点（角色 `motion_ref`），生成的角色视频准确复刻参考视频的动作节奏与手势轨迹。
 

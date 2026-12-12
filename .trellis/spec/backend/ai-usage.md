@@ -61,9 +61,9 @@
 - 错误：读取 `GenerationLog` 中最新模型名再联表取当前单价，并按发起人汇总费用。
 - 正确：从发送时的可信模型配置绑定写入独立 `AiUsageCall`，使用调用中保存的定价快照，按 `payer_id` 汇总账号金额，按 `project_id` 与 `author_paid` 汇总作品预算。
 
-## 视频与对口型模型
+## 视频、对口型与视频后处理模型
 
-视频（`model_type="video"`）与对口型（`model_type="lip_sync"`）模型均按秒定价。价格接口复用 `per_video_second`（落库 `video_price_nano`），明细和汇总复用 `video_seconds`。图片、视频与对口型发送前按相应价格检查账号预算，作者承担的作品调用也检查作品预算。收尾在台账成功的事务中写入用量，重入使用相同的调用 UUID。详见[媒体模型契约](./ai-media-models.md)。
+视频（`model_type="video"`）、对口型（`model_type="lip_sync"`）与视频后处理（`model_type="video_tool"`）模型均按秒定价。价格接口复用 `per_video_second`（落库 `video_price_nano`），明细复用 `video_seconds`。图片、视频、对口型与视频后处理发送前均按相应价格检查账号预算，作者承担的作品调用也检查作品预算。收尾在台账成功的事务中写入用量，重入使用相同的调用 UUID。详见[媒体模型契约](./ai-media-models.md)。
 
 ## 音频模型三单位计价与毫秒精度结算（迁移 `0096`）
 
@@ -130,3 +130,17 @@
 -- 恢复校验另用 _check_has_image_tool_rate_shape 匹配 model_type = 'image_tool'。
 ((model_type = 'image' OR model_type = 'image_tool') AND image_price_nano IS NOT NULL ...)
 ```
+
+## 场景：视频后处理按秒计价（迁移 `0099`）
+
+### 1. 范围与触发
+
+为 `model_type="video_tool"`（视频 AI 超分 / 云端 60fps 插帧）设置单价、记录用量、预检预算、汇总展示，或修改 `0099_ai_config_video_tool.py` 中的 `ck_ai_model_prices_rate_shape`、`ck_ai_usage_calls_model_type` 时检查本节。
+
+### 2. 签名与契约
+
+- **价格与用量列**：复用 `ai_model_prices.video_price_nano`（接口字段 `per_video_second`，前端文案「每秒视频后处理」）与 `ai_usage_calls.video_seconds`；支持固定价与分时定价。
+- **独立汇总字段**：`UsageSummary.video_tool_seconds: int = 0` 仅累计 `model_type="video_tool"` 的秒数，`video_seconds` 仅累计 `model_type IN ('video', 'lip_sync')`，前端汇总通过 `videoSummaryLabel` 分开展示（「已记录视频 N 秒，视频后处理 M 秒」），兼容旧后端省略 `video_tool_seconds`。
+- **免费本地路径**：本地 FFmpeg 60fps 插帧（`engine="local_ffmpeg"`）免费执行，不创建 `AiUsageCall`，不触发预算预检。
+- **CHECK 约束兼容**：`0099` 保留 `0097` 图片子句的 `OR` 等式写法，仅将视频子句扩为 `model_type IN ('video', 'lip_sync', 'video_tool')`，确保 `sqlite_restore` 的所有版本约束检测互不干扰。
+- **验证**：`test_video_tool_migration.py`、`test_drama_canvas_video_enhance.py`（预算拒绝、按秒入账、`video_tool_seconds` 独立汇总、协作者作者代付脱敏）与前端 `UsageLedgerViews.test.ts`。

@@ -90,7 +90,7 @@ class NewThing(TimestampMixin, Base):        # 新表引用 projects / character
 
 - `GET /projects/{pid}/backup?versions=1&snapshots=0&logs=0&inspiration=0` → `application/json` 附件，
   `书名-备份-YYYYMMDD.ainovel.json`（RFC 5987）。他人项目 404。
-- 结构：`{format: "ainovel.project", version: 27（当前最新；v25–v27 见文末「备份版本演进补充」，v24 引入作品级社区插件 KV，v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0097"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
+- 结构：`{format: "ainovel.project", version: 28（当前最新；v25–v28 见文末「备份版本演进补充」，v24 引入作品级社区插件 KV，v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0099"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
   options, styles: [{ref, preset_key, name, 全部风格字段}], pen_name: string|null, project: {…, default_style_ref}, thumbnails: [{ref, mime_type, data}], tables: {表名: [行]}}`。
   `kb_settings` 也是数组（0 或 1 行）；行里保留原 `id` 与外键原值，`project_id` / `user_id` 不导出，`created_at` / `updated_at` 原样导出。
 - v19 的核心组包含短剧的 13 张文字资料表。已登记插件处于停用状态时，导出、导入和估算仍遍历它贡献的规则。导入为剧、集、素材和分镜分配新的 ID，同时重映射来源章节、小说角色、地点和剧内素材引用。同一集的非空来源章节 ID 必须唯一，多个已删除章节各自保留标题和顺序。小说地点在建联后重新分类时仍保留原关联。
@@ -303,3 +303,10 @@ target / before / after / field_key；快照自洽且可恢复）、可选项、
 错误：0097 只改 ORM 与迁移，不更新 `sqlite_restore`；0097 快照恢复后偏好列缺外键或 CHECK 仍是旧文本，运行时才出错。或者降级前不加锁就扫描证据，扫描与删列之间仍可能写入新数据。
 
 正确：每次迁移改动约束或列时，`_snapshot_revision` 同步正反两向校验；降级先取得 PostgreSQL `ACCESS EXCLUSIVE` 或 SQLite 写锁，再扫描配置、单价、用量、偏好和活跃任务，全部为空才改表。
+
+## 场景：v28（`0098`）与 `0099` 只升 `APP_SCHEMA`
+
+- **v28 / `0098`（`0098_drama_canvas_v2v_roles.py`）**：`drama_canvas_edges.role` 扩展允许 `motion_ref` 与 `style_ref`，节点 `settings` 扩展支持 `camera_control`、`motion_strength`、`subject_refs`、`motion_brush`（单书导出剔除 `ai_config_id`）。提升 `exporter.VERSION = 28`，新增 `_migrate_v27_to_v28` 显式拒绝 v1–v27 备份夹带 V2V 边角色或新视频原生参数字段；`sqlite_restore._snapshot_revision` 双向校验 `revision >= 98` 的边角色 CHECK 约束。
+- **`0099`（`0099_ai_config_video_tool.py`）保持 v28、升 `APP_SCHEMA = "0099"`**：`0099` 仅修改账号/实例/运行态表（`ai_external_jobs.kind` 增 `video_tool`、`ai_model_prices` 与 `ai_usage_calls` 计费约束、`drama_canvas_model_preferences` 增 `video_upscale_config_id` 与 `video_interpolate_config_id`），不改变任何单书备份表结构，故沿用 `VERSION = 28` 仅更新 `APP_SCHEMA = "0099"`。
+- **`0099` 整库恢复与降级守卫**：`sqlite_restore._snapshot_revision` 在 `revision >= 99` 时校验两偏好列 + `SET NULL` 外键 + 单列索引、`ai_external_jobs.kind` 含 `'video_tool'`、`ck_ai_model_prices_rate_shape` 与 `ck_ai_usage_calls_model_type` 含 `'video_tool'`，`revision < 99` 反向拒绝；降级回 `0098` 前在 PG `ACCESS EXCLUSIVE` / SQLite 写锁内扫描 `ai_configs`、`ai_model_prices`、`ai_usage_calls`、`ai_external_jobs`、`drama_canvas_model_preferences` 与活跃 `drama.canvas_video_enhance` 任务，任一非空即抛出 `RuntimeError` 拒绝有损降级。
+- **必需测试**：`test_drama_canvas_v2v_kling.py`（v28 往返、v27 拒绝与 `0098` 迁移）、`test_video_tool_migration.py`（`0099` 升级形状、全表降级守卫与 `sqlite_restore` 双向校验）、`test_project_transfer.py`（`VERSION = 28`、`APP_SCHEMA = "0099"`）。
