@@ -6,10 +6,9 @@ from pathlib import Path
 
 import pytest
 from alembic import command
-from sqlalchemy import CheckConstraint, inspect, text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
-from app.models.ai_usage import AiModelPrice, AiUsageCall
 from app.plugins.drama.canvas_models import DramaCanvasModelPreference
 from app.services.backups.sqlite_restore import (
     _check_allows_literal,
@@ -59,22 +58,24 @@ def test_migration_0097_upgrade_shape_matches_orm_and_restore(tmp_path):
         assert set(_PREF_COLS) <= cols
         fks = {k["name"]: k["options"].get("ondelete") for k in view.get_foreign_keys("drama_canvas_model_preferences")}
         indexes = {i["name"]: i["column_names"] for i in view.get_indexes("drama_canvas_model_preferences")}
-        orm_fks = {k.name: k.ondelete for k in DramaCanvasModelPreference.__table__.foreign_key_constraints}
+        later_fks = {
+            "fk_drama_canvas_model_preferences_video_upscale_config_id_ai_configs",
+            "fk_drama_canvas_model_preferences_video_interpolate_config_id_ai_configs",
+        }
+        orm_fks = {
+            k.name: k.ondelete
+            for k in DramaCanvasModelPreference.__table__.foreign_key_constraints
+            if k.name not in later_fks
+        }
         assert fks == orm_fks
         for col in _PREF_COLS:
             assert fks[f"fk_drama_canvas_model_preferences_{col}_ai_configs"] == "SET NULL"
             assert indexes[f"ix_drama_canvas_model_preferences_{col}"] == [col]
 
-        # CHECK 文本与 ORM 一致（SQLite 原样保存建表 DDL）
-        def _orm_check(table, suffix):
-            (check,) = [
-                c for c in table.constraints
-                if isinstance(c, CheckConstraint) and str(c.name) in (suffix, f"ck_{table.name}_{suffix}")
-            ]
-            return str(check.sqltext)
-
-        assert _orm_check(AiModelPrice.__table__, "rate_shape") in _ddl(path, "ai_model_prices")
-        assert _orm_check(AiUsageCall.__table__, "model_type") in _ddl(path, "ai_usage_calls")
+        # CHECK 文本与 0097 迁移定义一致（ORM 现已演进至 0099）
+        mod = _migration_module()
+        assert mod.NEW_RATE_SHAPE in _ddl(path, "ai_model_prices")
+        assert mod.NEW_CALL_MODEL_TYPES in _ddl(path, "ai_usage_calls")
 
         with engine.begin() as db:
             _seed_minimal_canvas_for_migration(db)

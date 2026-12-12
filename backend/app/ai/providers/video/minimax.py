@@ -25,7 +25,10 @@ class MiniMaxVideo(VideoProvider):
             resolutions = ("768p", "480p")
         else:
             raise AIProviderError("MiniMax 视频接口需要 H3 系列模型")
-        return VideoCapabilities(9, (5 if "-max" in name else 4, 15), resolutions, RATIOS, True, 3, 3, True, True)
+        return VideoCapabilities(
+            9, (5 if "-max" in name else 4, 15), resolutions, RATIOS, True, 3, 3, True, True,
+            supports_motion_ref=True, supports_style_ref=True,
+        )
 
     async def submit(self, request: VideoRequest):
         self.validate(request)

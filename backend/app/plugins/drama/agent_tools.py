@@ -36,12 +36,14 @@ from app.plugins.drama.canvas_models import (
 from app.plugins.drama.canvas_schemas import (
     CANVAS_TEXT_MAX,
     AudioNodeMode,
+    CanvasCameraControlSettings,
     CanvasExportTaskRequest,
     CanvasLightingSettings,
     CanvasLipSyncSettings,
     CanvasOpsRequest,
     CanvasTimelineIn,
     CanvasWritebackEpisodeShotsRequest,
+    CharacterOrientation,
     CharacterSheetMode,
     EdgeRole,
     GroupColor,
@@ -55,6 +57,7 @@ from app.plugins.drama.canvas_schemas import (
     UUIDStr,
     VideoAspectRatio,
     VideoNodeMode,
+    VideoQualityMode,
     VideoResolution,
     validate_node_settings,
 )
@@ -204,6 +207,26 @@ _BUILTIN_WORKFLOWS: dict[str, dict[str, Any]] = {
             {"from_key": "frame_start", "to_key": "shot", "role": "first_frame"},
             {"from_key": "frame_end", "to_key": "shot", "role": "last_frame"},
             {"from_key": "prompt", "to_key": "shot", "role": "default"},
+        ],
+    },
+    "v2v_motion_transfer": {
+        "title": "V2V 动作迁移标准流",
+        "color": "blue",
+        "nodes": [
+            {"key": "motion_src", "type": "video", "text": "上传或生成一段参考动作视频"},
+            {"key": "char_frame", "type": "image", "text": "目标角色首帧定妆图", "settings": {"aspect_ratio": "16:9"}},
+            {"key": "prompt", "type": "text", "text": "复刻参考视频的动作节奏与手势轨迹，保持目标角色外观一致"},
+            {
+                "key": "target_video",
+                "type": "video",
+                "text": "",
+                "settings": {"aspect_ratio": "16:9", "character_orientation": "video"},
+            },
+        ],
+        "edges": [
+            {"from_key": "motion_src", "to_key": "target_video", "role": "motion_ref"},
+            {"from_key": "char_frame", "to_key": "target_video", "role": "first_frame"},
+            {"from_key": "prompt", "to_key": "target_video", "role": "default"},
         ],
     },
 }
@@ -846,6 +869,24 @@ class AgentNodeSettings(EmptyArgs):
     lip_sync: CanvasLipSyncSettings | None = Field(
         default=None, description="仅视频节点：后配音对口型参数（face_box/start_ms/end_ms/sync_mode）"
     )
+    camera_control: CanvasCameraControlSettings | None = Field(
+        default=None, description="仅视频节点：原生运镜预设与 6 轴自定义微调（如可灵 camera_control）"
+    )
+    motion_strength: float | None = Field(
+        default=None, ge=0.0, le=1.0, description="仅视频节点：运动幅度 / 自由度（0.0 到 1.0）"
+    )
+    video_quality_mode: VideoQualityMode | None = Field(
+        default=None, description="仅视频节点：生成档位 std（标准）| pro（高品质）"
+    )
+    negative_prompt: str | None = Field(
+        default=None, max_length=2000, description="仅视频节点：负向提示词（排除不希望出现的画面元素）"
+    )
+    character_orientation: CharacterOrientation | None = Field(
+        default=None, description="仅视频节点：动作迁移朝向对齐 video | image"
+    )
+    subject_binding: bool | None = Field(
+        default=None, description="仅视频节点：是否开启多参考图主体一致性绑定"
+    )
     title: str | None = Field(default=None, max_length=100, description="仅便签节点：标题")
     color: NoteColor | None = Field(default=None, description="仅便签节点：6 种语义底色，默认 amber")
     inject_spatial_prompt: bool | None = Field(
@@ -988,7 +1029,8 @@ class AgentBuildEdgeItem(EmptyArgs):
         description=(
             "连线角色：default（text/script 连下游节点，或普通 video 连下游对口型 video 必用）| "
             "reference（image 或造型/场景/道具引用 → script/image/video，或 stage3d → image/video）| "
-            "first_frame / last_frame（image/stage3d → video）| audio（仅 audio → video）"
+            "first_frame / last_frame（image/stage3d → video）| audio（仅 audio → video）| "
+            "motion_ref / style_ref（仅普通 video → 普通 video，用于动作迁移或视频重绘）"
         ),
     )
 
@@ -1253,7 +1295,8 @@ class AgentEdgeUpdateItem(EmptyArgs):
         description=(
             "连线角色：default（text/script 连下游或普通 video 连下游对口型 video 必用）| "
             "reference（仅 image/资产引用 → script/image/video）| "
-            "first_frame / last_frame（仅 image → video）| audio（仅 audio → video）"
+            "first_frame / last_frame（仅 image → video）| audio（仅 audio → video）| "
+            "motion_ref / style_ref（仅普通 video → 普通 video）"
         ),
     )
 
@@ -1394,11 +1437,12 @@ class CanvasApplyWorkflowArgs(EmptyArgs):
         "first_last_frame_video",
         "stage3d_director_shot",
         "stage3d_fight_anim_shot",
+        "v2v_motion_transfer",
     ] | None = Field(
         default=None,
         description=(
-            "内置工作流模板 ID（含 stage3d_director_shot 与 3D 动作首尾帧打斗流 stage3d_fight_anim_shot，"
-            "与 workflow_id 二选一）"
+            "内置工作流模板 ID（含 stage3d_director_shot、stage3d_fight_anim_shot 与 "
+            "V2V 动作迁移流 v2v_motion_transfer，与 workflow_id 二选一）"
         ),
     )
     workflow_id: int | None = Field(default=None, gt=0, description="个人已保存工作流模板 ID（与 preset_id 二选一）")
@@ -3041,6 +3085,7 @@ DRAMA_AGENT_TOOLS: tuple[Tool, ...] = (
             "text/script 连下游与普通 video 连下游对口型 video 用 role='default'，"
             "reference 用于 image/资产引用→script/image/video 或 stage3d→image/video，"
             "first_frame/last_frame 用于 image/stage3d→video，audio 仅用于 audio→video，"
+            "motion_ref/style_ref 仅用于普通 video→video（动作迁移/视频重绘），"
             "note 不可连线，stage3d 仅作为上游构图参考源不可连入（需用户确认）。"
         ),
         schema=CanvasBuildGraphArgs,

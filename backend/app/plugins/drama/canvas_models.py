@@ -27,7 +27,7 @@ CANVAS_REF_TYPES = ("look", "scene", "prop", "shot")
 CANVAS_GROUP_COLORS = ("default", "blue", "green", "amber", "purple", "rose")
 CANVAS_NOTE_COLORS = CANVAS_GROUP_COLORS
 CANVAS_COMMENT_TARGET_TYPES = ("canvas", "image", "video", "audio", "node")
-CANVAS_EDGE_ROLES = ("default", "first_frame", "last_frame", "reference", "audio")
+CANVAS_EDGE_ROLES = ("default", "first_frame", "last_frame", "reference", "audio", "motion_ref", "style_ref")
 CANVAS_RESULT_STATUSES = ("pending", "generating", "ready", "failed", "cancelled")
 CANVAS_RESULT_SOURCES = ("generated", "uploaded", "extracted", "edited", "rendered")
 CANVAS_EXPORT_STATUSES = ("pending", "processing", "ready", "failed")
@@ -123,7 +123,7 @@ class DramaCanvasEdge(Base):
     __table_args__ = (
         CheckConstraint("source_id <> target_id", name="no_self_loop"),
         CheckConstraint(
-            "role IN ('default','first_frame','last_frame','reference','audio')",
+            "role IN ('default','first_frame','last_frame','reference','audio','motion_ref','style_ref')",
             name="role",
         ),
     )
@@ -295,5 +295,11 @@ class DramaCanvasModelPreference(Base):
         ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True
     )
     image_upscale_config_id: Mapped[int | None] = mapped_column(
+        ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True
+    )
+    video_upscale_config_id: Mapped[int | None] = mapped_column(
+        ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True
+    )
+    video_interpolate_config_id: Mapped[int | None] = mapped_column(
         ForeignKey("ai_configs.id", ondelete="SET NULL"), index=True
     )

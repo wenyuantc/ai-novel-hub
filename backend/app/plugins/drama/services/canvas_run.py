@@ -11,9 +11,14 @@ from app.ai.providers.video import _provider_type, build_video_provider
 from app.ai.references import MAX_IMAGE_REFERENCES
 from app.core.errors import BadRequestError, ConflictError
 from app.models import AIConfig, Project
-from app.models.media import MediaObject
+from app.models.media import MediaObject, MediaStorageLocation
 from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasEdge, DramaCanvasNode, DramaCanvasResult
-from app.plugins.drama.canvas_schemas import CanvasRefOut, CanvasRunRequest, CanvasStage3DVideoCapabilitiesOut
+from app.plugins.drama.canvas_schemas import (
+    CanvasRefOut,
+    CanvasRunRequest,
+    CanvasStage3DVideoCapabilitiesOut,
+    CanvasVideoCapabilitiesOut,
+)
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_lighting, canvas_models, canvas_refs, canvas_stage3d
@@ -667,7 +672,7 @@ async def preview_node_inputs(
 
 
 async def require_video_not_lip_sync_mode(db: AsyncSession, canvas_id: int, node: DramaCanvasNode) -> None:
-    """入口与写锁内共用的模式消歧守卫：对口型模式或带有上游源视频连线的视频节点禁止运行普通视频生成。"""
+    """入口与写锁内共用的模式消歧守卫：对口型模式或带有默认（对口型源）上游视频连线的节点禁止普通视频生成。"""
     if node.type != "video":
         return
     if (node.settings or {}).get("video_mode") == "lip_sync":
@@ -675,20 +680,22 @@ async def require_video_not_lip_sync_mode(db: AsyncSession, canvas_id: int, node
             "该视频节点已切换为「对口型模式」，请使用对口型入口或一键重跑对口型",
             extra={"code": "video_node_lip_sync_mode"},
         )
-    has_upstream_video = await db.scalar(
+    has_default_upstream_video = await db.scalar(
         select(DramaCanvasEdge.source_id)
         .join(DramaCanvasNode, DramaCanvasNode.id == DramaCanvasEdge.source_id)
         .where(
             DramaCanvasEdge.canvas_id == canvas_id,
             DramaCanvasEdge.target_id == node.id,
+            DramaCanvasEdge.role == "default",
             DramaCanvasNode.type == "video",
             DramaCanvasNode.ref_type.is_(None),
         )
         .limit(1)
     )
-    if has_upstream_video is not None:
+    if has_default_upstream_video is not None:
         raise BadRequestError(
-            "该视频节点已连入上游源视频，请切换为「对口型模式」并通过对口型入口运行，或先断开上游视频连线",
+            "该视频节点已连入「对口型源视频（default）」，请切换为对口型模式运行，"
+            "或将连线角色改为动作参考（motion_ref）/ 视频重绘（style_ref）",
             extra={"code": "video_node_has_upstream_video"},
         )
 
@@ -779,62 +786,120 @@ async def start_run(
     return await task_service.create_task(db, engine, actor_id, KIND, params, admission=proof)
 
 
-async def get_stage3d_video_capabilities(
+async def _has_public_media_url(db: AsyncSession, settings) -> bool:
+    if settings is not None and (getattr(settings, "public_base_url", "") or "").strip():
+        return True
+    s3_id = await db.scalar(
+        select(MediaStorageLocation.id)
+        .where(MediaStorageLocation.kind == "s3", MediaStorageLocation.state == "active")
+        .limit(1)
+    )
+    return s3_id is not None
+
+
+async def _resolve_effective_video_config(
     db: AsyncSession,
     actor_id: int,
-    canvas_id: int,
-) -> CanvasStage3DVideoCapabilitiesOut:
-    """解析当前画布生效视频模型的脱敏能力矩阵（仅输出首尾帧/时长/画幅能力，不泄露模型名或密钥）。"""
-    series, canvas = await canvas_svc.get_canvas(db, actor_id, canvas_id, write=False)
-    try:
-        await project_access.require_project(db, actor_id, series.project_id, "ai.use")
-    except Exception:  # noqa: BLE001
-        return CanvasStage3DVideoCapabilitiesOut(available=False)
-    config_id = await canvas_models.resolve_canvas_model_id(db, canvas.id, actor_id, "video")
+    series: DramaSeries,
+    canvas: DramaCanvas,
+    *,
+    ai_config_id: int | None = None,
+) -> AIConfig | None:
+    chosen_id = ai_config_id
+    if chosen_id is None:
+        chosen_id = await canvas_models.resolve_canvas_model_id(db, canvas.id, actor_id, "video")
     cfg: AIConfig | None = None
-    if config_id is not None:
+    if chosen_id is not None:
         cfg = await db.scalar(
             select(AIConfig).where(
-                AIConfig.id == config_id,
+                AIConfig.id == chosen_id,
                 AIConfig.user_id == actor_id,
                 AIConfig.model_type == "video",
             )
         )
-    if cfg is None:
+    if cfg is None and ai_config_id is None:
         cfg = await db.scalar(
             select(AIConfig)
             .where(AIConfig.user_id == actor_id, AIConfig.model_type == "video")
             .order_by(AIConfig.is_default.desc(), AIConfig.id.asc())
             .limit(1)
         )
+    if cfg is None and ai_config_id is None:
+        _, access, _ = await project_access.resolve_access(db, actor_id, series.project_id)
+        if access.allow_owner_ai:
+            project = await db.get(Project, series.project_id)
+            if project is not None and project.user_id != actor_id:
+                cfg = await db.scalar(
+                    select(AIConfig)
+                    .where(AIConfig.user_id == project.user_id, AIConfig.model_type == "video")
+                    .order_by(AIConfig.is_default.desc(), AIConfig.id.asc())
+                    .limit(1)
+                )
+    return cfg
+
+
+async def get_video_capabilities(
+    db: AsyncSession,
+    actor_id: int,
+    canvas_id: int,
+    *,
+    ai_config_id: int | None = None,
+    settings=None,
+) -> CanvasVideoCapabilitiesOut:
+    """解析当前画布生效视频模型的脱敏能力矩阵（不泄露配置名或密钥）。"""
+    series, canvas = await canvas_svc.get_canvas(db, actor_id, canvas_id, write=False)
+    has_public = await _has_public_media_url(db, settings)
+    try:
+        await project_access.require_project(db, actor_id, series.project_id, "ai.use")
+    except Exception:  # noqa: BLE001
+        return CanvasVideoCapabilitiesOut(available=False, has_public_media_url=has_public)
+    cfg = await _resolve_effective_video_config(db, actor_id, series, canvas, ai_config_id=ai_config_id)
     if cfg is None:
-        # 协作者授权回退作者默认视频配置（脱敏仅查能力不暴露名称）
-        project = await db.get(Project, series.project_id)
-        allow_owner_fallback = bool(project and getattr(project, "allow_collaborator_owner_models", False))
-        if project is not None and project.user_id != actor_id and allow_owner_fallback:
-            cfg = await db.scalar(
-                select(AIConfig)
-                .where(AIConfig.user_id == project.user_id, AIConfig.model_type == "video")
-                .order_by(AIConfig.is_default.desc(), AIConfig.id.asc())
-                .limit(1)
-            )
-    if cfg is None:
-        return CanvasStage3DVideoCapabilitiesOut(available=False)
+        return CanvasVideoCapabilitiesOut(available=False, has_public_media_url=has_public)
     try:
         cap = _provider_type(cfg.provider).capabilities(cfg.model)
     except AIProviderError:
-        return CanvasStage3DVideoCapabilitiesOut(available=False)
-    allowed_durations = (
-        [4, 8, 12, 16, 20]
-        if cfg.provider == "openai_compat"
-        else list(range(cap.durations[0], cap.durations[1] + 1))
-    )
-    return CanvasStage3DVideoCapabilitiesOut(
+        return CanvasVideoCapabilitiesOut(available=False, has_public_media_url=has_public)
+    return CanvasVideoCapabilitiesOut(
         available=True,
+        provider=cfg.provider,
         supports_first_frame=bool(cap.supports_first_frame),
         supports_last_frame=bool(cap.supports_last_frame),
         max_images=int(cap.max_images),
-        allowed_durations=allowed_durations,
+        max_videos=int(cap.max_videos),
+        max_audios=int(cap.max_audios),
+        allowed_durations=list(cap.effective_durations()),
         aspect_ratios=list(cap.aspect_ratios),
         resolutions=list(cap.resolutions),
+        supports_motion_ref=bool(cap.supports_motion_ref),
+        supports_style_ref=bool(cap.supports_style_ref),
+        supports_camera_control=bool(cap.supports_camera_control),
+        camera_presets=list(cap.camera_presets),
+        supports_motion_strength=bool(cap.supports_motion_strength),
+        supports_quality_mode=bool(cap.supports_quality_mode),
+        supports_negative_prompt=bool(cap.supports_negative_prompt),
+        supports_character_orientation=bool(cap.supports_character_orientation),
+        supports_subject_binding=bool(cap.supports_subject_binding),
+        supports_motion_brush=bool(cap.supports_motion_brush),
+        has_public_media_url=has_public,
+    )
+
+
+async def get_stage3d_video_capabilities(
+    db: AsyncSession,
+    actor_id: int,
+    canvas_id: int,
+) -> CanvasStage3DVideoCapabilitiesOut:
+    """解析当前画布生效视频模型的脱敏能力矩阵（仅输出首尾帧/时长/画幅能力，不泄露模型名或密钥）。"""
+    caps = await get_video_capabilities(db, actor_id, canvas_id)
+    if not caps.available:
+        return CanvasStage3DVideoCapabilitiesOut(available=False)
+    return CanvasStage3DVideoCapabilitiesOut(
+        available=True,
+        supports_first_frame=caps.supports_first_frame,
+        supports_last_frame=caps.supports_last_frame,
+        max_images=caps.max_images,
+        allowed_durations=caps.allowed_durations,
+        aspect_ratios=caps.aspect_ratios,
+        resolutions=caps.resolutions,
     )

@@ -29,7 +29,15 @@ def _load_cases():
 def test_shared_connection_cases(case):
     nodes = {n["id"]: _FakeNode(n["type"], n["ref_type"]) for n in case["nodes"]}
     edges = {(e["source_id"], e["target_id"]) for e in case["edges"]}
-    err = validate_connection(nodes, edges, case["source"], case["target"])
+    edge_roles = {(e["source_id"], e["target_id"]): e.get("role", "default") for e in case["edges"]}
+    err = validate_connection(
+        nodes,
+        edges,
+        case["source"],
+        case["target"],
+        role=case.get("role", "default"),
+        edge_roles=edge_roles,
+    )
     assert (err is None) is case["allowed"], f"{case['name']}: got {err!r}"
 
 

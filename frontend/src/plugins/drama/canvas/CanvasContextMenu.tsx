@@ -120,6 +120,7 @@ export interface CanvasContextMenuProps {
   onOpenLightingModal?: (nodeId: string) => void
   onOpenCharacterSheet?: (nodeId: string) => void
   onOpenVideoLipSync?: (nodeId: string) => void
+  onOpenVideoEnhance?: (nodeId: string) => void
   onOpenPromote: (nodeId: string) => void
   onOpenEpisodeWriteback: (nodeId: string) => void
   onDisconnectNodeEdges: (nodeId: string, direction: 'in' | 'out' | 'all') => void
@@ -264,6 +265,9 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
     const srcNode = props.nodes.find((n) => n.id === menu.sourceId)
     const dstNode = props.nodes.find((n) => n.id === menu.targetId)
     const isImageToVideo = Boolean(srcNode && dstNode && outputKind(srcNode) === 'image' && dstNode.type === 'video')
+    const isVideoToVideo = Boolean(
+      srcNode && dstNode && outputKind(srcNode) === 'video' && dstNode.type === 'video' && dstNode.ref_type == null,
+    )
 
     return (
       <div
@@ -282,6 +286,32 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
                 { role: 'last_frame', label: '设为视频尾帧' },
                 { role: 'reference', label: '设为参考图' },
                 { role: 'default', label: '恢复默认角色' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.role}
+                type="button"
+                className="drama-canvas-menu-item"
+                disabled={curRole === opt.role}
+                onClick={() => run(() => props.onChangeEdgeRole(menu.sourceId, menu.targetId, opt.role))}
+              >
+                <span className="drama-canvas-menu-item-main">
+                  <SwapOutlined />
+                  <span>{opt.label}</span>
+                </span>
+                {curRole === opt.role && <span className="drama-canvas-menu-shortcut">当前</span>}
+              </button>
+            ))}
+            <div className="drama-canvas-menu-divider" />
+          </>
+        )}
+        {capabilities.canEdit && isVideoToVideo && (
+          <>
+            {(
+              [
+                { role: 'motion_ref', label: '设为动作参考（V2V 动作迁移）' },
+                { role: 'style_ref', label: '设为视频重绘（风格/主体迁移）' },
+                { role: 'default', label: '设为对口型源视频' },
               ] as const
             ).map((opt) => (
               <button
@@ -753,6 +783,18 @@ export default function CanvasContextMenu(props: CanvasContextMenuProps) {
               : node.current_result?.status === 'ready' && node.current_result.media_object_id,
           ) && (
             <>
+              {props.onOpenVideoEnhance && (
+                <button
+                  type="button"
+                  className="drama-canvas-menu-item"
+                  onClick={() => run(() => props.onOpenVideoEnhance?.(node.id))}
+                >
+                  <span className="drama-canvas-menu-item-main">
+                    <ThunderboltOutlined />
+                    <span>{isRef ? '画质增强（AI 超分 / 60fps 插帧，派生新视频）' : '画质增强（AI 超分 / 60fps 插帧）'}</span>
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 className="drama-canvas-menu-item"

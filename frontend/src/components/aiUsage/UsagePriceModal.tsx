@@ -44,6 +44,7 @@ const priceFields: Record<AIConfig['model_type'], readonly PriceField[]> = {
   embedding: [{ name: 'input_per_million', label: '每百万输入 tokens' }],
   video: [{ name: 'per_video_second', label: '每秒生成视频' }],
   lip_sync: [{ name: 'per_video_second', label: '每秒对口型视频' }],
+  video_tool: [{ name: 'per_video_second', label: '每秒视频后处理' }],
   image: [{ name: 'per_image', label: '每张返回图片' }],
   // 图像后处理复用每张图片单价字段，语义为每次专有抠图 / 超分调用（2× 与 4× 不分档）
   image_tool: [{ name: 'per_image', label: '每次处理' }],
@@ -185,6 +186,11 @@ function UsagePriceForm({ config, session, onClose, current, reload }: Props & {
     {config.model_type === 'image_tool' && (
       <Typography.Paragraph type="secondary">
         图像后处理按每次专有抠图或超分调用计价，2× 与 4× 超分不分档。
+      </Typography.Paragraph>
+    )}
+    {config.model_type === 'video_tool' && (
+      <Typography.Paragraph type="secondary">
+        视频后处理按输出视频时长（每秒）计价，适用于 AI 超分（1080p / 4K）与云端插帧。
       </Typography.Paragraph>
     )}
     <Form.Item name="currency" label="定价币种" rules={[{ required: true, message: '请选择币种' }]}>

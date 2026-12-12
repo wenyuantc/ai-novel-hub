@@ -784,9 +784,41 @@ def _migrate_v26_to_v27(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+_VIDEO_V28_KEYS = (
+    "camera_control",
+    "motion_strength",
+    "video_quality_mode",
+    "negative_prompt",
+    "character_orientation",
+    "subject_binding",
+    "motion_brush",
+)
+_V2V_EDGE_ROLES = ("motion_ref", "style_ref")
+
+
+def _migrate_v27_to_v28(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        edges = tables.get("drama_canvas_edges")
+        if isinstance(edges, list):
+            for row in edges:
+                if isinstance(row, dict) and row.get("role") in _V2V_EDGE_ROLES:
+                    raise BadRequestError("旧版备份不支持短剧画布 V2V 连线角色，请使用原始版本文件")
+        nodes = tables.get("drama_canvas_nodes")
+        if isinstance(nodes, list):
+            for row in nodes:
+                if not isinstance(row, dict) or row.get("type") != "video":
+                    continue
+                settings = row.get("settings")
+                if isinstance(settings, dict) and any(key in settings for key in _VIDEO_V28_KEYS):
+                    raise BadRequestError("旧版备份不支持短剧画布 V2V / 原生视频控制配置，请使用原始版本文件")
+    return data
+
+
 def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
     """按版本逐级升级到当前版本。"""
     # 必须先检查原始文件，不能让较早的迁移把未来资料静默丢弃。
+    if version < 28:
+        _migrate_v27_to_v28(data)
     if version < 27:
         _migrate_v26_to_v27(data)
     if version < 26:
@@ -838,6 +870,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         24: _migrate_v24_to_v25,
         25: _migrate_v25_to_v26,
         26: _migrate_v26_to_v27,
+        27: _migrate_v27_to_v28,
     }
     while version < VERSION:
         data = steps[version](data)

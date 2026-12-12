@@ -87,6 +87,7 @@ import {
   cloneNodeSettings,
   cloneTimeline,
   createNodeId,
+  defaultEdgeRoleForConnection,
   buildNoteSettings,
   isStage3DRenderedDerived,
   nodeDisplayTitle,
@@ -98,6 +99,7 @@ import {
   validateConnection,
   validateEdgeRole,
 } from './model'
+import { resolveVideoFirstFrameObjectId } from './motionBrush'
 import type { CanvasNodeActions } from './nodeContext'
 import { buildNodeResizePatch, sanitizeGroupPatch } from './resize'
 import CanvasCharacterSheetModal from './CanvasCharacterSheetModal'
@@ -133,6 +135,7 @@ import type {
   CanvasNodeSettings,
   CanvasOp,
   CanvasViewport,
+  CanvasVideoEnhanceRequest,
   CanvasVideoEraseRequest,
   CanvasVideoLipSyncRequest,
   CanvasWorkflowGraph,
@@ -152,7 +155,9 @@ import type { Stage3DSettings } from './stage3d/types'
 import './canvas.css'
 
 const CanvasVideoEraseModal = lazy(() => import('./CanvasVideoEraseModal'))
+const CanvasVideoEnhanceModal = lazy(() => import('./CanvasVideoEnhanceModal'))
 const CanvasVideoLipSyncModal = lazy(() => import('./CanvasVideoLipSyncModal'))
+const CanvasMotionBrushModal = lazy(() => import('./CanvasMotionBrushModal'))
 const CanvasVideoReviewModal = lazy(() => import('./CanvasVideoReviewModal'))
 const CanvasStage3DModal = lazy(() => import('./stage3d/CanvasStage3DModal'))
 
@@ -291,7 +296,9 @@ function CanvasWorkspace({
   const [lightingModalNodeId, setLightingModalNodeId] = useState<string | null>(null)
   const [characterSheetNodeId, setCharacterSheetNodeId] = useState<string | null>(null)
   const [videoEraseNodeId, setVideoEraseNodeId] = useState<string | null>(null)
+  const [videoEnhanceNodeId, setVideoEnhanceNodeId] = useState<string | null>(null)
   const [videoLipSyncNodeId, setVideoLipSyncNodeId] = useState<string | null>(null)
+  const [motionBrushNodeId, setMotionBrushNodeId] = useState<string | null>(null)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [saveWfDraft, setSaveWfDraft] = useState<{
     graph: CanvasWorkflowGraph
@@ -544,14 +551,6 @@ function CanvasWorkspace({
           })
       const id = createNodeId()
       const anchorNode = connectFrom ? cur.nodes.find((n) => n.id === connectFrom.nodeId) ?? null : null
-      const creatingDownstreamLipSyncVideo = Boolean(
-        !ref &&
-          type === 'video' &&
-          connectFrom?.handleType === 'source' &&
-          anchorNode &&
-          anchorNode.type === 'video' &&
-          anchorNode.ref_type == null,
-      )
       const addOp: CanvasOp = ref
         ? { op: 'add_node', id, type, x: pos.x, y: pos.y, ref_type: ref.ref_type, ref_id: ref.ref_id }
         : {
@@ -566,34 +565,21 @@ function CanvasWorkspace({
                 ? { color: 'amber' }
                 : type === 'stage3d'
                   ? { stage3d: createDefaultStage3DSettings() }
-                  : creatingDownstreamLipSyncVideo
-                    ? { video_mode: 'lip_sync' }
-                    : {},
+                  : {},
           }
 
       const ops: CanvasOp[] = [addOp]
       if (connectFrom) {
         const sourceId = connectFrom.handleType === 'source' ? connectFrom.nodeId : id
         const targetId = connectFrom.handleType === 'source' ? id : connectFrom.nodeId
+        const newMinimal = { id, type, ref_type: ref?.ref_type ?? null, settings: addOp.op === 'add_node' ? addOp.settings : undefined }
+        const srcNode = sourceId === id ? newMinimal : anchorNode
+        const dstNode = targetId === id ? newMinimal : anchorNode
+        const defaultRole: EdgeRole = srcNode && dstNode ? defaultEdgeRoleForConnection(srcNode, dstNode) : 'default'
         const previewNodes = [...cur.nodes, { id, type, ref_type: ref?.ref_type ?? null }]
-        const check = validateConnection(previewNodes, cur.edges, sourceId, targetId)
+        const check = validateConnection(previewNodes, cur.edges, sourceId, targetId, defaultRole)
         if (check.ok) {
-          ops.push({ op: 'add_edge', source_id: sourceId, target_id: targetId })
-          if (
-            !ref &&
-            type === 'video' &&
-            connectFrom.handleType === 'target' &&
-            anchorNode &&
-            anchorNode.type === 'video' &&
-            anchorNode.ref_type == null &&
-            anchorNode.settings.video_mode !== 'lip_sync'
-          ) {
-            ops.push({
-              op: 'update_node',
-              id: anchorNode.id,
-              settings: { ...cloneNodeSettings(anchorNode.settings), video_mode: 'lip_sync' },
-            })
-          }
+          ops.push({ op: 'add_edge', source_id: sourceId, target_id: targetId, role: defaultRole })
         } else {
           message.warning(check.reason)
           return
@@ -647,23 +633,8 @@ function CanvasWorkspace({
       const cur = controller.getSnapshot().localCanvas
       const src = cur.nodes.find((n) => n.id === sourceId)
       const dst = cur.nodes.find((n) => n.id === targetId)
-      const ops: CanvasOp[] = [{ op: 'add_edge', source_id: sourceId, target_id: targetId }]
-      if (
-        src &&
-        dst &&
-        src.type === 'video' &&
-        src.ref_type == null &&
-        dst.type === 'video' &&
-        dst.ref_type == null &&
-        dst.settings.video_mode !== 'lip_sync'
-      ) {
-        ops.push({
-          op: 'update_node',
-          id: targetId,
-          settings: { ...cloneNodeSettings(dst.settings), video_mode: 'lip_sync' },
-        })
-      }
-      controller.enqueue(ops, { label: '新建连线' })
+      const role: EdgeRole = src && dst ? defaultEdgeRoleForConnection(src, dst) : 'default'
+      controller.enqueue([{ op: 'add_edge', source_id: sourceId, target_id: targetId, role }], { label: '新建连线' })
     },
     [canEditNow, controller],
   )
@@ -674,25 +645,18 @@ function CanvasWorkspace({
       const cur = controller.getSnapshot().localCanvas
       const src = cur.nodes.find((n) => n.id === newSourceId)
       const dst = cur.nodes.find((n) => n.id === newTargetId)
+      const oldEdge = cur.edges.find((e) => e.source_id === oldSourceId && e.target_id === oldTargetId)
+      let role: EdgeRole = src && dst ? defaultEdgeRoleForConnection(src, dst) : 'default'
+      if (src && dst && oldEdge?.role && oldTargetId === newTargetId) {
+        const remaining = cur.edges.filter((e) => !(e.source_id === oldSourceId && e.target_id === oldTargetId))
+        if (validateEdgeRole(src, dst, oldEdge.role, remaining, undefined, new Map(cur.nodes.map((n) => [n.id, n]))).ok) {
+          role = oldEdge.role
+        }
+      }
       const ops: CanvasOp[] = [
         { op: 'delete_edge', source_id: oldSourceId, target_id: oldTargetId },
-        { op: 'add_edge', source_id: newSourceId, target_id: newTargetId },
+        { op: 'add_edge', source_id: newSourceId, target_id: newTargetId, role },
       ]
-      if (
-        src &&
-        dst &&
-        src.type === 'video' &&
-        src.ref_type == null &&
-        dst.type === 'video' &&
-        dst.ref_type == null &&
-        dst.settings.video_mode !== 'lip_sync'
-      ) {
-        ops.push({
-          op: 'update_node',
-          id: newTargetId,
-          settings: { ...cloneNodeSettings(dst.settings), video_mode: 'lip_sync' },
-        })
-      }
       controller.enqueue(ops, { label: '改接连线' })
       message.success('已改接连线')
     },
@@ -751,6 +715,20 @@ function CanvasWorkspace({
         return
       }
       ops.push({ op: 'update_edge', source_id: sourceId, target_id: targetId, role })
+      // 视频 -> 视频切换角色时同步目标节点的生成/对口型模式，避免连线与节点模式错位
+      if (src.type === 'video' && src.ref_type == null && dst.type === 'video' && dst.ref_type == null) {
+        if (role === 'default' && dst.settings.video_mode !== 'lip_sync') {
+          ops.push({
+            op: 'update_node',
+            id: dst.id,
+            settings: { ...cloneNodeSettings(dst.settings), video_mode: 'lip_sync' },
+          })
+        } else if ((role === 'motion_ref' || role === 'style_ref') && dst.settings.video_mode === 'lip_sync') {
+          const nextSettings = cloneNodeSettings(dst.settings)
+          delete nextSettings.video_mode
+          ops.push({ op: 'update_node', id: dst.id, settings: nextSettings })
+        }
+      }
       controller.enqueue(ops, { label: `连线设为${edgeRoleLabel(role)}` })
     },
     [canEditNow, controller, message],
@@ -1981,7 +1959,9 @@ function CanvasWorkspace({
         Boolean(lightingModalNodeId) ||
         Boolean(characterSheetNodeId) ||
         Boolean(videoEraseNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === videoEraseNodeId)) ||
-        Boolean(videoLipSyncNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === videoLipSyncNodeId))
+        Boolean(videoLipSyncNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === videoLipSyncNodeId)) ||
+        Boolean(videoEnhanceNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === videoEnhanceNodeId)) ||
+        Boolean(motionBrushNodeId && controller.getSnapshot().localCanvas.nodes.some((node) => node.id === motionBrushNodeId))
       ) {
         return
       }
@@ -2111,6 +2091,8 @@ function CanvasWorkspace({
     characterSheetNodeId,
     videoEraseNodeId,
     videoLipSyncNodeId,
+    videoEnhanceNodeId,
+    motionBrushNodeId,
     selectedNodeIds,
     clipboard,
     controller,
@@ -2408,6 +2390,77 @@ function CanvasWorkspace({
     setVideoEraseNodeId(nodeId)
   }, [canEditNow, controller, getRunningNodeIdSet])
 
+  const handleOpenVideoEnhance = useCallback((nodeId: string) => {
+    if (!canEditNow() || getRunningNodeIdSet().has(nodeId)) return
+    const node = controller.getSnapshot().localCanvas.nodes.find((candidate) => candidate.id === nodeId)
+    const media = node?.ref_type != null ? node.reference?.media_object_id : node?.current_result?.media_object_id
+    if (node?.type !== 'video' || !media) return
+    setVideoEnhanceNodeId(nodeId)
+  }, [canEditNow, controller, getRunningNodeIdSet])
+
+  const handleSubmitVideoEnhance = useCallback(
+    async (nodeId: string, request: CanvasVideoEnhanceRequest) => {
+      const requiresAI = request.engine === 'video_tool'
+      const current = () => canEditNow() && (!requiresAI || canUseAINow())
+      if (!current()) throw new Error('权限已变化，无法发起视频画质增强。')
+      if (!(await ensureSavedBeforeNodeAction())) {
+        throw new Error('请先保存画布并处理版本冲突，再发起视频画质增强。')
+      }
+      if (getRunningNodeIdSet().has(nodeId)) {
+        throw new Error('该节点正在处理其他任务，请等待完成或先取消。')
+      }
+      let submissionError: unknown
+      let targetNodeId: string | null = null
+      const outcome = await startNodeRun(
+        nodeId,
+        async () => {
+          const baseCanvas = controller.getSnapshot().localCanvas
+          try {
+            const out = await canvasApi.enhanceVideo(cid, nodeId, request, current)
+            targetNodeId = out.node.id
+            controller.reconcileServerCanvas({ ...out.canvas, groups: out.canvas.groups ?? [] }, baseCanvas)
+            return out.task
+          } catch (err) {
+            submissionError = err
+            throw err
+          }
+        },
+        false,
+        {
+          requiresAI,
+          resolveNodeIds: (task) => {
+            const matched = matchTaskToNodeIds(task, controller.getSnapshot().localCanvas.nodes)
+            const ids = [...matched]
+            if (targetNodeId && !ids.includes(targetNodeId)) ids.unshift(targetNodeId)
+            if (!ids.includes(nodeId)) ids.push(nodeId)
+            return ids
+          },
+        },
+      )
+      if (outcome !== 'done') {
+        throw submissionError ?? new Error('视频画质增强任务未能发起，请检查权限或稍后重试。')
+      }
+      if (!current()) return
+      if (targetNodeId && targetNodeId !== nodeId) {
+        const focusId = targetNodeId
+        setSelectedNodeId(focusId)
+        setSelectedNodeIds(new Set([focusId]))
+        requestAnimationFrame(() => graphHandleRef.current?.focusNode(focusId))
+      }
+      message.success('视频画质增强任务已发起，完成后会自动刷新；可通过节点上的取消按钮停止。')
+    },
+    [
+      canEditNow,
+      canUseAINow,
+      ensureSavedBeforeNodeAction,
+      getRunningNodeIdSet,
+      startNodeRun,
+      cid,
+      controller,
+      message,
+    ],
+  )
+
   const handleSubmitVideoErase = useCallback(async (nodeId: string, request: CanvasVideoEraseRequest) => {
     const requiresAI = request.mode === 'external_api'
     const current = () => canEditNow() && (!requiresAI || canUseAINow())
@@ -2450,7 +2503,7 @@ function CanvasWorkspace({
       const hasUpstreamVideo =
         node.ref_type == null &&
         cur.edges.some((e) => {
-          if (e.target_id !== nodeId) return false
+          if (e.target_id !== nodeId || (e.role ?? 'default') !== 'default') return false
           const src = cur.nodes.find((n) => n.id === e.source_id)
           return Boolean(src && src.type === 'video' && (src.ref_type == null || src.ref_type === 'shot'))
         })
@@ -2592,7 +2645,9 @@ function CanvasWorkspace({
       onOpenLightingModal: (nid) => setLightingModalNodeId(nid),
       onOpenCharacterSheet: (nid) => setCharacterSheetNodeId(nid),
       onOpenVideoErase: handleOpenVideoErase,
+      onOpenVideoEnhance: handleOpenVideoEnhance,
       onOpenVideoLipSync: handleOpenVideoLipSync,
+      onOpenMotionBrush: (nid) => setMotionBrushNodeId(nid),
       onAddAudioToTimeline: handleAddAudioToTimeline,
       onRunNode: (nid) => void handleRunNode(nid),
       onCancelNode: handleCancelNode,
@@ -2637,6 +2692,7 @@ function CanvasWorkspace({
       handleExpandShots,
       handleOpenStage3DModal,
       handleOpenVideoErase,
+      handleOpenVideoEnhance,
       handleOpenVideoLipSync,
       handleAddAudioToTimeline,
       handleRunNode,
@@ -2704,7 +2760,12 @@ function CanvasWorkspace({
     )
   }, [selectedNode, canvasModels.values, aiConfigs])
   const videoEraseNode = videoEraseNodeId ? canvas.nodes.find((node) => node.id === videoEraseNodeId) ?? null : null
+  const videoEnhanceNode = videoEnhanceNodeId ? canvas.nodes.find((node) => node.id === videoEnhanceNodeId) ?? null : null
   const videoLipSyncNode = videoLipSyncNodeId ? canvas.nodes.find((node) => node.id === videoLipSyncNodeId) ?? null : null
+  const motionBrushNode = motionBrushNodeId ? canvas.nodes.find((node) => node.id === motionBrushNodeId) ?? null : null
+  const motionBrushFirstFrameId = motionBrushNode
+    ? resolveVideoFirstFrameObjectId(motionBrushNode.id, canvas.nodes, canvas.edges)
+    : null
   const conflict = snapshot.conflict
   const showInspector = inspectorOpen && Boolean(selectedNode)
 
@@ -3029,7 +3090,7 @@ function CanvasWorkspace({
           shortcutsBlocked={commentsOpen || Boolean(videoReviewTarget) || Boolean(previewTarget)
             || renameOpen || shortcutsOpen || Boolean(imageStudioTarget) || Boolean(directorRigNodeId)
             || Boolean(stage3dModalTarget) || Boolean(lightingModalNodeId) || Boolean(characterSheetNodeId)
-            || Boolean(videoEraseNodeId) || Boolean(videoLipSyncNode) || Boolean(promoteTarget) || Boolean(saveWfDraft)}
+            || Boolean(videoEraseNodeId) || Boolean(videoEnhanceNode) || Boolean(videoLipSyncNode) || Boolean(motionBrushNode) || Boolean(promoteTarget) || Boolean(saveWfDraft)}
           canvas={canvas}
           selectedNodeId={selectedNodeId}
           selectedNodeIds={selectedNodeIds}
@@ -3084,6 +3145,8 @@ function CanvasWorkspace({
               key={selectedNode.id}
               canvasId={cid}
               node={selectedNode}
+              canvasNodes={canvas.nodes}
+              canvasEdges={canvas.edges}
               persisted={selectedPersisted}
               edgeVersion={edgeVersion}
               saveStatus={snapshot.saveStatus}
@@ -3109,7 +3172,9 @@ function CanvasWorkspace({
               onDeleteNode={handleDeleteSingleNode}
               onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
               onOpenVideoErase={handleOpenVideoErase}
+              onOpenVideoEnhance={handleOpenVideoEnhance}
               onOpenVideoLipSync={handleOpenVideoLipSync}
+              onOpenMotionBrush={(nid) => setMotionBrushNodeId(nid)}
               onOpenLightingModal={(nid) => setLightingModalNodeId(nid)}
               onOpenStage3DModal={handleOpenStage3DModal}
               onOpenCharacterSheet={(nid) => setCharacterSheetNodeId(nid)}
@@ -3224,6 +3289,8 @@ function CanvasWorkspace({
             key={selectedNode.id}
             canvasId={cid}
             node={selectedNode}
+            canvasNodes={canvas.nodes}
+            canvasEdges={canvas.edges}
             persisted={selectedPersisted}
             edgeVersion={edgeVersion}
             saveStatus={snapshot.saveStatus}
@@ -3249,7 +3316,9 @@ function CanvasWorkspace({
             onDeleteNode={handleDeleteSingleNode}
             onOpenPromote={(nid, rid) => setPromoteTarget({ nodeId: nid, resultId: rid, mode: 'media' })}
             onOpenVideoErase={handleOpenVideoErase}
+            onOpenVideoEnhance={handleOpenVideoEnhance}
             onOpenVideoLipSync={handleOpenVideoLipSync}
+            onOpenMotionBrush={(nid) => setMotionBrushNodeId(nid)}
             onOpenLightingModal={(nid) => setLightingModalNodeId(nid)}
             onOpenStage3DModal={handleOpenStage3DModal}
             onOpenCharacterSheet={(nid) => setCharacterSheetNodeId(nid)}
@@ -3439,6 +3508,23 @@ function CanvasWorkspace({
         </Suspense>
       )}
 
+      {/* 视频后期画质增强弹窗（AI 超分 / 60fps 插帧），条件懒加载独立分包 */}
+      {videoEnhanceNode && capabilities.canEdit && (
+        <Suspense fallback={<Spin aria-label="正在加载视频画质增强工具" />}>
+          <CanvasVideoEnhanceModal
+            key={`${videoEnhanceNode.id}-${videoEnhanceNode.current_result_id ?? videoEnhanceNode.reference?.media_object_id}`}
+            canvasId={cid}
+            node={videoEnhanceNode}
+            aiConfigs={aiConfigs}
+            canvasModelBinding={canvasModelBinding}
+            canUseAI={capabilities.canUseAI}
+            isCurrent={canEditNow}
+            onClose={() => setVideoEnhanceNodeId(null)}
+            onSubmit={(request) => handleSubmitVideoEnhance(videoEnhanceNode.id, request)}
+          />
+        </Suspense>
+      )}
+
       {/* 视频后配音对口型弹窗，按需加载 */}
       {videoLipSyncNode && capabilities.canEdit && capabilities.canUseAI && (
         <Suspense fallback={<Spin aria-label="正在加载对口型工具" />}>
@@ -3454,6 +3540,31 @@ function CanvasWorkspace({
             isCurrent={canEditNow}
             onClose={() => setVideoLipSyncNodeId(null)}
             onSubmit={(request) => handleSubmitVideoLipSync(videoLipSyncNode.id, request)}
+          />
+        </Suspense>
+      )}
+
+      {/* 首帧运动轨迹笔刷弹窗，按需懒加载 */}
+      {motionBrushNode && motionBrushNode.type === 'video' && motionBrushNode.ref_type == null && (
+        <Suspense fallback={<Spin aria-label="正在加载运动轨迹笔刷" />}>
+          <CanvasMotionBrushModal
+            key={`${motionBrushNode.id}-${motionBrushFirstFrameId ?? 'none'}`}
+            open
+            firstFrameObjectId={motionBrushFirstFrameId}
+            initialValue={motionBrushNode.settings.motion_brush ?? null}
+            canEdit={capabilities.canEdit}
+            onCancel={() => setMotionBrushNodeId(null)}
+            onSave={(nextBrush) => {
+              const nextSettings = cloneNodeSettings(motionBrushNode.settings)
+              if (nextBrush && nextBrush.regions.length > 0) {
+                nextSettings.motion_brush = nextBrush
+              } else {
+                delete nextSettings.motion_brush
+              }
+              handleSettingsChange(motionBrushNode.id, nextSettings)
+              setMotionBrushNodeId(null)
+              message.success(nextBrush ? '已保存首帧运动笔刷轨迹' : '已清除节点运动笔刷')
+            }}
           />
         </Suspense>
       )}

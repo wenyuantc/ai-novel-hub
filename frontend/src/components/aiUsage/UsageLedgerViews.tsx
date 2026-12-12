@@ -4,7 +4,7 @@ import { MODEL_TYPE_LABELS, PROVIDER_LABELS } from '../../api/aiConfigs'
 import type { UsagePage, UsageRow, UsageScope } from '../../api/aiUsage'
 import type { ProviderName } from '../../api/types'
 import { useIsMobile, useModalWidth } from '../../hooks/useIsMobile'
-import { imageSummaryLabel, imageToolUsageLabel, usageCount, usageKindLabel, usageMoney, usageTime, USAGE_PRICE_PERIOD_LABELS, USAGE_PRICING, USAGE_STATUSES } from './usagePresentation'
+import { imageSummaryLabel, imageToolUsageLabel, usageCount, usageKindLabel, usageMoney, usageTime, USAGE_PRICE_PERIOD_LABELS, USAGE_PRICING, USAGE_STATUSES, videoSummaryLabel } from './usagePresentation'
 
 const BILLING_LABELS: Record<UsageRow['billing_source'], string> = {
   own: '本人承担', author: '作者承担', other: '用量归属其他账号', unknown: '承担人未知',
@@ -21,9 +21,11 @@ const PRICE_LABELS = [
   ['per_audio_call', '每次音频'],
 ] as const
 
-/** 明细单价标签：图像后处理复用 per_image 字段，展示为「每次处理」。 */
+/** 明细单价标签：图像后处理展示为「每次处理」，视频后处理展示为「每秒视频后处理」。 */
 function priceLabel(row: UsageRow, key: (typeof PRICE_LABELS)[number][0], label: string): string {
-  return key === 'per_image' && row.model_type === 'image_tool' ? '每次处理' : label
+  if (key === 'per_image' && row.model_type === 'image_tool') return '每次处理'
+  if (key === 'per_video_second' && row.model_type === 'video_tool') return '每秒视频后处理'
+  return label
 }
 
 function formatAudioDurationSec(ms: number): string {
@@ -55,8 +57,13 @@ function accountLabel(name: string | null, id: number | null): string {
 }
 
 function RowUsage({ row }: { row: UsageRow }) {
-  if (row.model_type === 'video' || row.model_type === 'lip_sync') {
-    const label = row.model_type === 'lip_sync' ? '对口型' : '视频'
+  if (row.model_type === 'video' || row.model_type === 'lip_sync' || row.model_type === 'video_tool') {
+    const label =
+      row.model_type === 'lip_sync'
+        ? '对口型'
+        : row.model_type === 'video_tool'
+          ? '视频后处理'
+          : '视频'
     return <span>{label} {row.video_seconds == null ? '时长未知' : row.video_seconds.toLocaleString('zh-CN') + ' 秒'}</span>
   }
   if (row.model_type === 'image') return <span>图片 {usageCount(row.image_count, row.image_source)}</span>
@@ -79,13 +86,14 @@ export function UsageLedgerSummary({ data }: { data: UsagePage }) {
   const summary = data.summary
   const cachedTokens = summary.cached_input_tokens ?? 0
   const imageLabel = imageSummaryLabel(summary.image_count, summary.image_tool_count ?? 0)
+  const videoLabel = videoSummaryLabel(summary.video_seconds, summary.video_tool_seconds ?? 0)
   return <section className="ai-usage-summary" aria-label="筛选结果合计">
     <Space wrap size={[20, 8]}>
       <Typography.Text strong>筛选合计</Typography.Text>
       <span>{data.total.toLocaleString('zh-CN')} 次调用</span>
       <span>已记录输入 {summary.input_tokens.toLocaleString('zh-CN')} tokens{cachedTokens > 0 && `（其中缓存命中 ${cachedTokens.toLocaleString('zh-CN')} tokens）`}</span>
       <span>已记录输出 {summary.output_tokens.toLocaleString('zh-CN')} tokens</span>
-      {summary.video_seconds > 0 && <span>已记录视频 {summary.video_seconds.toLocaleString('zh-CN')} 秒</span>}
+      {videoLabel && <span>{videoLabel}</span>}
       {imageLabel && <span>{imageLabel}</span>}
       {(summary.audio_chars ?? 0) > 0 && <span>已记录音频 {(summary.audio_chars ?? 0).toLocaleString('zh-CN')} 字</span>}
       {(summary.audio_duration_ms ?? 0) > 0 && <span>已记录音频时长 {formatAudioDurationSec(summary.audio_duration_ms ?? 0)}</span>}

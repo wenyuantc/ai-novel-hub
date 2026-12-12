@@ -37,6 +37,8 @@ EMPTY = {
     "lip_sync": None,
     "image_remove_bg": None,
     "image_upscale": None,
+    "video_upscale": None,
+    "video_interpolate": None,
 }
 
 
@@ -178,6 +180,8 @@ async def test_canvas_models_migration_0093_and_snapshot_restore(migration_db, t
                 "fk_drama_canvas_model_preferences_audio_sfx_config_id_ai_configs",
                 "fk_drama_canvas_model_preferences_image_remove_bg_config_id_ai_configs",
                 "fk_drama_canvas_model_preferences_image_upscale_config_id_ai_configs",
+                "fk_drama_canvas_model_preferences_video_upscale_config_id_ai_configs",
+                "fk_drama_canvas_model_preferences_video_interpolate_config_id_ai_configs",
             }
             expected_0093_fks = {
                 k.name: k.ondelete

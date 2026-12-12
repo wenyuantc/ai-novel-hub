@@ -498,5 +498,107 @@
     "source": "n1",
     "target": "n2",
     "allowed": false
+  },
+  {
+    "name": "普通视频连普通视频motion_ref允许",
+    "nodes": [
+      { "id": "v1", "type": "video", "ref_type": null },
+      { "id": "v2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "v1",
+    "target": "v2",
+    "role": "motion_ref",
+    "allowed": true
+  },
+  {
+    "name": "普通视频连普通视频style_ref允许",
+    "nodes": [
+      { "id": "v1", "type": "video", "ref_type": null },
+      { "id": "v2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "v1",
+    "target": "v2",
+    "role": "style_ref",
+    "allowed": true
+  },
+  {
+    "name": "已有motion_ref时再连第二条视频拒绝",
+    "nodes": [
+      { "id": "v1", "type": "video", "ref_type": null },
+      { "id": "v2", "type": "video", "ref_type": null },
+      { "id": "target", "type": "video", "ref_type": null }
+    ],
+    "edges": [
+      { "source_id": "v1", "target_id": "target", "role": "motion_ref" }
+    ],
+    "source": "v2",
+    "target": "target",
+    "role": "style_ref",
+    "allowed": false
+  },
+  {
+    "name": "普通视频以first_frame连普通视频拒绝",
+    "nodes": [
+      { "id": "v1", "type": "video", "ref_type": null },
+      { "id": "v2", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "v1",
+    "target": "v2",
+    "role": "first_frame",
+    "allowed": false
+  },
+  {
+    "name": "图片以motion_ref连视频拒绝",
+    "nodes": [
+      { "id": "i1", "type": "image", "ref_type": null },
+      { "id": "v1", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "i1",
+    "target": "v1",
+    "role": "motion_ref",
+    "allowed": false
+  },
+  {
+    "name": "文本以style_ref连视频拒绝",
+    "nodes": [
+      { "id": "t1", "type": "text", "ref_type": null },
+      { "id": "v1", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "t1",
+    "target": "v1",
+    "role": "style_ref",
+    "allowed": false
+  },
+  {
+    "name": "分镜引用以motion_ref连普通视频拒绝",
+    "nodes": [
+      { "id": "s1", "type": "video", "ref_type": "shot" },
+      { "id": "v1", "type": "video", "ref_type": null }
+    ],
+    "edges": [],
+    "source": "s1",
+    "target": "v1",
+    "role": "motion_ref",
+    "allowed": false
+  },
+  {
+    "name": "普通视频与首帧图片同时连入视频节点允许",
+    "nodes": [
+      { "id": "v1", "type": "video", "ref_type": null },
+      { "id": "i1", "type": "image", "ref_type": null },
+      { "id": "target", "type": "video", "ref_type": null }
+    ],
+    "edges": [
+      { "source_id": "i1", "target_id": "target", "role": "first_frame" }
+    ],
+    "source": "v1",
+    "target": "target",
+    "role": "motion_ref",
+    "allowed": true
   }
 ]

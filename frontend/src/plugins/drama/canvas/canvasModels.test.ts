@@ -6,10 +6,13 @@ import {
   confirmCanvasModel,
   imageToolSlotFor,
   previewImageToolConfig,
+  previewVideoToolConfig,
   resolveCanvasTaskModel,
   resolveConfirmedCanvasModelId,
   resolveImageToolModel,
+  resolveVideoToolModel,
   slotModelType,
+  videoToolSlotFor,
   type CanvasModelBinding,
   type CanvasModelIds,
 } from './canvasModels'
@@ -159,6 +162,8 @@ describe('canvasModels 纯函数契约', () => {
       'lip_sync',
       'image_remove_bg',
       'image_upscale',
+      'video_upscale',
+      'video_interpolate',
     ])
     expect(slotModelType('audio_bgm')).toBe('audio')
     expect(slotModelType('audio_sfx')).toBe('audio')
@@ -339,5 +344,75 @@ describe('图像工坊专有引擎（image_tool 子槽位）', () => {
     expect(previewImageToolConfig(null, null, tools)).toBeNull()
     expect(previewImageToolConfig(null, null, tools.map((c) => ({ ...c, is_default: c.id === 51 })))?.id).toBe(51)
     expect(previewImageToolConfig(10, null, tools)).toBeNull()
+  })
+})
+
+describe('视频后期增强专有引擎（video_tool 子槽位）', () => {
+  const VIDEO_TOOL_CATALOG: AIConfig[] = [
+    ...CATALOG,
+    makeConfig({ id: 60, model_type: 'video_tool', provider: 'self_hosted_video', model: 'realesrgan-x4', instance_key: 'inst-vtool-up' }),
+    makeConfig({ id: 61, model_type: 'video_tool', provider: 'openai_compat', model: 'rife-60fps', instance_key: 'inst-vtool-int' }),
+  ]
+
+  function bindingFor(prefs: CanvasModelIds, catalog: AIConfig[], unavailable: CanvasModelBinding['unavailable'] = []): CanvasModelBinding {
+    return {
+      ready: true,
+      unavailable,
+      configFor: (slot) => (unavailable?.includes(slot) ? undefined : confirmCanvasModel(prefs, slot, catalog)),
+      instanceFor: (slot) => {
+        const id = confirmCanvasModel(prefs, slot, catalog)
+        return catalog.find((c) => c.id === id)?.instance_key
+      },
+    }
+  }
+
+  it('视频超分 / 插帧子槽位要求 video_tool 类型，且不作为画布主槽位', () => {
+    expect(slotModelType('video_upscale')).toBe('video_tool')
+    expect(slotModelType('video_interpolate')).toBe('video_tool')
+    expect(videoToolSlotFor('upscale')).toBe('video_upscale')
+    expect(videoToolSlotFor('interpolate')).toBe('video_interpolate')
+    expect(CANVAS_MODEL_TYPES).not.toContain('video_tool' as never)
+    const prefs: CanvasModelIds = {
+      text: null, image: null, video: 20, audio: null, lip_sync: null,
+      video_upscale: 60, video_interpolate: 20,
+      instances: { video: 'inst-vid-def', video_upscale: 'inst-vtool-up', video_interpolate: 'inst-vid-def' },
+    }
+    expect(confirmCanvasModel(prefs, 'video_upscale', VIDEO_TOOL_CATALOG)).toBe(60)
+    // 视频生成配置误存进插帧子槽位：类型不符视为失配
+    expect(confirmCanvasModel(prefs, 'video_interpolate', VIDEO_TOOL_CATALOG)).toBeUndefined()
+  })
+
+  it('解析优先级：显式选择 > 对应子槽位 > 默认 video_tool，不回退 video 主槽位且支持协作者 ownerFallback', () => {
+    const prefs: CanvasModelIds = {
+      text: null, image: null, video: 21, audio: null, lip_sync: null,
+      video_upscale: 60, video_interpolate: null,
+      instances: { video: 'inst-vid-alt', video_upscale: 'inst-vtool-up', video_interpolate: null },
+    }
+    const binding = bindingFor(prefs, VIDEO_TOOL_CATALOG)
+    expect(resolveVideoToolModel(61, 'upscale', binding, VIDEO_TOOL_CATALOG)).toEqual({
+      ok: true, source: 'node', aiConfigId: 61, expectedInstanceKey: 'inst-vtool-int',
+    })
+    expect(resolveVideoToolModel(null, 'upscale', binding, VIDEO_TOOL_CATALOG)).toEqual({
+      ok: true, source: 'canvas', aiConfigId: 60, expectedInstanceKey: 'inst-vtool-up',
+    })
+    // 插帧子槽位为空、无默认 video_tool：拒绝而不是借用视频主槽位 21
+    const noDefault = resolveVideoToolModel(null, 'interpolate', binding, VIDEO_TOOL_CATALOG)
+    expect(noDefault.ok).toBe(false)
+
+    // 显式选择 video 配置被拒绝；失配 fail-closed
+    expect(resolveVideoToolModel(20, 'upscale', binding, VIDEO_TOOL_CATALOG).ok).toBe(false)
+    expect(resolveVideoToolModel(null, 'upscale', bindingFor(prefs, VIDEO_TOOL_CATALOG, ['video_upscale']), VIDEO_TOOL_CATALOG).ok).toBe(false)
+
+    // 协作者无本人 video_tool 且授权回退作者模型：留空由服务端解析
+    const emptyPrefs: CanvasModelIds = { text: null, image: null, video: null, audio: null, lip_sync: null }
+    expect(resolveVideoToolModel(null, 'upscale', bindingFor(emptyPrefs, CATALOG), CATALOG, { ownerFallback: true })).toEqual({
+      ok: true, source: 'default', aiConfigId: null,
+    })
+
+    // previewVideoToolConfig 只在 video_tool 配置中取值
+    const tools = VIDEO_TOOL_CATALOG.filter((c) => c.model_type === 'video_tool')
+    expect(previewVideoToolConfig(null, 60, tools)?.id).toBe(60)
+    expect(previewVideoToolConfig(61, 60, tools)?.id).toBe(61)
+    expect(previewVideoToolConfig(20, null, tools)).toBeNull()
   })
 })

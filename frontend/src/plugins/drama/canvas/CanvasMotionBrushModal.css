@@ -1,0 +1,123 @@
+/* 首帧运动轨迹笔刷弹窗样式（零硬编码颜色，严格依赖主题 CSS 变量与 palette.ts） */
+
+.canvas-motion-brush-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 16px;
+  align-items: stretch;
+}
+
+@media (max-width: 960px) {
+  .canvas-motion-brush-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.canvas-motion-brush-stage-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.canvas-motion-brush-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.canvas-motion-brush-stage {
+  position: relative;
+  width: 100%;
+  height: 460px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  overflow: hidden;
+  user-select: none;
+  touch-action: none;
+}
+
+.canvas-motion-brush-stage.is-brush {
+  cursor: crosshair;
+}
+
+.canvas-motion-brush-stage.is-trajectory {
+  cursor: cell;
+}
+
+.canvas-motion-brush-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  display: block;
+}
+
+.canvas-motion-brush-canvas,
+.canvas-motion-brush-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-motion-brush-canvas {
+  pointer-events: none;
+}
+
+.canvas-motion-brush-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  max-height: 520px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.canvas-motion-brush-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.canvas-motion-brush-region-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.canvas-motion-brush-region-item.is-active {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface-raised));
+}
+
+.canvas-motion-brush-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.canvas-motion-brush-handle {
+  cursor: grab;
+}
+
+.canvas-motion-brush-handle:active {
+  cursor: grabbing;
+}

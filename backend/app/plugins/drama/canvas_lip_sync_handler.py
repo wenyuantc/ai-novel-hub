@@ -303,6 +303,15 @@ class CanvasLipSyncHandler:
             if e.source_id in nodes_by_id
             and nodes_by_id[e.source_id].type == "video"
             and nodes_by_id[e.source_id].ref_type is None
+            and (e.role or "default") == "default"
+        ]
+        upstream_v2v_edges = [
+            e
+            for e in incoming_to_req
+            if e.source_id in nodes_by_id
+            and nodes_by_id[e.source_id].type == "video"
+            and nodes_by_id[e.source_id].ref_type is None
+            and (e.role or "default") in ("motion_ref", "style_ref")
         ]
         upstream_shot_edges = [
             e
@@ -461,6 +470,10 @@ class CanvasLipSyncHandler:
         else:
             # 节点内就地对口型（若节点显式为 lip_sync 模式且既无上游源视频也无自身视频，给出明确指引）
             if (req_node.settings or {}).get("video_mode") == "lip_sync" and req_node.current_result_id is None:
+                if upstream_v2v_edges:
+                    raise BadRequestError(
+                        "上游视频连线当前为 V2V 参考角色，若要作为对口型源视频请将连线切换为「对口型源（default）」"
+                    )
                 raise BadRequestError("对口型节点尚未连接上游源视频，请连入一个就绪的视频节点")
             lip_sync_mode = "in_place"
             target_node = req_node

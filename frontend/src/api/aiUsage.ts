@@ -73,6 +73,8 @@ export interface UsageSummary {
   cached_input_tokens: number
   output_tokens: number
   video_seconds: number
+  /** 视频后处理（model_type=video_tool）AI 超分 / 云端插帧的输出秒数；旧后端缺省视为 0 */
+  video_tool_seconds?: number
   /** 仅统计图片生成（model_type=image）返回的图片张数 */
   image_count: number
   /** 图像后处理（model_type=image_tool）专有抠图 / 超分的处理次数；旧后端缺省视为 0 */

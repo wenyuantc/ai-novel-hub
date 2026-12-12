@@ -10,7 +10,7 @@ def test_drama_registers_text_image_video_and_merge_tasks():
     assert kinds == {
         "drama.rewrite", "drama.extract", "drama.storyboard", "drama.prompts", "drama.image", "drama.video",
         "drama.merge", "drama.canvas", "drama.canvas_export", "drama.canvas_video_erase",
-        "drama.canvas_lip_sync",
+        "drama.canvas_lip_sync", "drama.canvas_video_enhance",
     }
     assert all(registry.plugin_of_kind(kind) == "drama" for kind in kinds)
     assert registry.handler("drama.video").admission_model_type == "video"
@@ -29,6 +29,12 @@ def test_drama_registers_text_image_video_and_merge_tasks():
     assert erase_handler.atomic_finalization is True
     assert erase_handler.collaboration_execution_ready is True
     assert erase_handler.execution_identity_aware is True
+    enhance_handler = registry.handler("drama.canvas_video_enhance")
+    assert enhance_handler.non_ai_admission is True
+    assert enhance_handler.atomic_finalization is True
+    assert enhance_handler.abort_status_aware is True
+    assert enhance_handler.collaboration_execution_ready is True
+    assert enhance_handler.execution_identity_aware is True
     assert {
         "drama_asset_images", "drama_shot_videos", "drama_exports", "drama_canvas_exports",
     } <= manifest.not_exported.keys()

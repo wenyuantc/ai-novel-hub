@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from io import BytesIO
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -23,6 +23,27 @@ if TYPE_CHECKING:
     from app.ai.providers.base import ImageInput
 
 RATIOS = ("16:9", "9:16", "1:1", "4:3", "3:4")
+VideoRole = Literal["motion_ref", "style_ref"]
+VideoQualityMode = Literal["std", "pro"]
+CharacterOrientation = Literal["video", "image"]
+CAMERA_PRESETS = ("simple", "down_back", "forward_up", "right_turn_forward", "left_turn_forward")
+CAMERA_AXES = ("horizontal", "vertical", "pan", "tilt", "roll", "zoom")
+
+
+def has_active_camera_control(camera_control: dict[str, Any] | None) -> bool:
+    """判断运镜控制配置是否处于启用态（空对象或 preset='none' 视为关闭）。"""
+    if not isinstance(camera_control, dict) or not camera_control:
+        return False
+    preset = camera_control.get("preset")
+    return preset is not None and preset != "none"
+
+
+def has_active_motion_brush(motion_brush: dict[str, Any] | None) -> bool:
+    """判断首帧运动轨迹笔刷配置是否处于启用态。"""
+    if not isinstance(motion_brush, dict) or not motion_brush:
+        return False
+    regions = motion_brush.get("regions")
+    return isinstance(regions, list) and len(regions) > 0
 
 
 @dataclass(frozen=True)
@@ -38,6 +59,14 @@ class VideoRequest:
     generate_audio: bool = True
     video_urls: tuple[str, ...] = ()
     audio_urls: tuple[str, ...] = ()
+    video_role: VideoRole | None = None
+    camera_control: dict[str, Any] | None = None
+    motion_strength: float | None = None
+    quality_mode: VideoQualityMode | None = None
+    negative_prompt: str = ""
+    character_orientation: CharacterOrientation | None = None
+    subject_binding: bool = False
+    motion_brush: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +80,22 @@ class VideoCapabilities:
     max_audios: int = 0
     supports_first_frame: bool = True
     supports_last_frame: bool = False
+    allowed_durations: tuple[int, ...] | None = None
+    supports_motion_ref: bool = False
+    supports_style_ref: bool = False
+    supports_camera_control: bool = False
+    camera_presets: tuple[str, ...] = ()
+    supports_motion_strength: bool = False
+    supports_quality_mode: bool = False
+    supports_negative_prompt: bool = False
+    supports_character_orientation: bool = False
+    supports_subject_binding: bool = False
+    supports_motion_brush: bool = False
+
+    def effective_durations(self) -> tuple[int, ...]:
+        if self.allowed_durations is not None:
+            return self.allowed_durations
+        return tuple(range(self.durations[0], self.durations[1] + 1))
 
 
 @dataclass(frozen=True)
@@ -188,6 +233,9 @@ class VideoProvider(ABC):
             or not cap.durations[0] <= request.duration_seconds <= cap.durations[1]
         ):
             raise AIProviderError(f"视频时长须在 {cap.durations[0]} 至 {cap.durations[1]} 秒之间")
+        if cap.allowed_durations is not None and request.duration_seconds not in cap.allowed_durations:
+            allowed_label = "、".join(str(sec) for sec in cap.allowed_durations)
+            raise AIProviderError(f"该视频模型的时长仅支持 {allowed_label} 秒")
         if request.aspect_ratio not in cap.aspect_ratios or request.resolution.lower() not in cap.resolutions:
             raise AIProviderError("该模型不支持所选视频画幅或分辨率")
         if request.first_frame is not None and not cap.supports_first_frame:
@@ -218,6 +266,65 @@ class VideoProvider(ABC):
             raise AIProviderError("参考视频或参考音频的数量超过该模型上限")
         for url in (*request.video_urls, *request.audio_urls):
             http_url(url)
+        if request.video_role is not None:
+            if request.video_role not in ("motion_ref", "style_ref"):
+                raise AIProviderError("不支持的参考视频角色类型")
+            if not request.video_urls:
+                raise AIProviderError("指定参考视频角色时必须提供参考视频")
+            if request.video_role == "motion_ref" and not cap.supports_motion_ref:
+                raise AIProviderError("当前视频模型不支持动作迁移参考（motion_ref），请切换可灵或支持参考视频的模型")
+            if request.video_role == "style_ref" and not cap.supports_style_ref:
+                raise AIProviderError("当前视频模型不支持视频重绘参考（style_ref），请切换可灵或支持参考视频的模型")
+        if has_active_camera_control(request.camera_control):
+            if not cap.supports_camera_control:
+                raise AIProviderError("当前视频模型不支持原生运镜控制，请清除运镜设置或切换可灵模型")
+            cam = request.camera_control or {}
+            preset = cam.get("preset")
+            if preset not in cap.camera_presets:
+                raise AIProviderError("当前视频模型不支持所选运镜预设")
+            if preset == "simple":
+                has_non_zero = False
+                for axis in CAMERA_AXES:
+                    val = cam.get(axis, 0.0)
+                    if val is None:
+                        continue
+                    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                        raise AIProviderError("运镜轴参数必须为有限数字")
+                    if not -10.0 <= float(val) <= 10.0:
+                        raise AIProviderError("自定义运镜轴参数必须在 -10 到 10 之间")
+                    if float(val) != 0.0:
+                        has_non_zero = True
+                if not has_non_zero:
+                    raise AIProviderError("自定义运镜（simple）至少需要设置一个非零运镜轴")
+        if request.motion_strength is not None:
+            if not cap.supports_motion_strength:
+                raise AIProviderError("当前视频模型不支持运动幅度 / 自由度调节，请清除该参数或切换可灵模型")
+            if (
+                isinstance(request.motion_strength, bool)
+                or not isinstance(request.motion_strength, (int, float))
+                or not math.isfinite(request.motion_strength)
+                or not 0.0 <= float(request.motion_strength) <= 1.0
+            ):
+                raise AIProviderError("运动幅度 / 自由度必须在 0 到 1 之间")
+        if request.quality_mode is not None:
+            if not cap.supports_quality_mode:
+                raise AIProviderError("当前视频模型不支持标准 / 高品质档位切换，请清除该参数或切换可灵模型")
+            if request.quality_mode not in ("std", "pro"):
+                raise AIProviderError("视频品质档位仅支持 std 或 pro")
+        if request.negative_prompt.strip():
+            if not cap.supports_negative_prompt:
+                raise AIProviderError("当前视频模型不支持负向提示词，请清空负向提示词或切换可灵模型")
+        if request.character_orientation is not None:
+            if not cap.supports_character_orientation:
+                raise AIProviderError("当前视频模型不支持动作朝向对齐参数，请清除该参数或切换可灵模型")
+            if request.character_orientation not in ("video", "image"):
+                raise AIProviderError("动作朝向对齐仅支持 video 或 image")
+            if request.video_role != "motion_ref":
+                raise AIProviderError("动作朝向对齐参数仅在动作迁移（motion_ref）模式下生效")
+        if request.subject_binding and not cap.supports_subject_binding:
+            raise AIProviderError("当前视频模型不支持多图主体一致性绑定，请关闭该开关或切换可灵模型")
+        if has_active_motion_brush(request.motion_brush) and not cap.supports_motion_brush:
+            raise AIProviderError("当前视频模型不支持首帧运动轨迹笔刷，请清除笔刷或换用支持运动笔刷的可灵模型")
 
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(

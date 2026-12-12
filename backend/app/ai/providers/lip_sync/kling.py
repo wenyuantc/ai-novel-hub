@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
-import json
-import time
-
 from app.ai.providers.base import AIProviderError
+from app.ai.providers.kling_auth import build_kling_jwt as _kling_jwt
+from app.ai.providers.kling_auth import kling_auth_headers
 
 from .base import (
     LipSyncCapabilities,
@@ -19,20 +15,7 @@ from .base import (
     task_id,
 )
 
-
-def _b64url(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
-
-
-def _kling_jwt(access_key: str, secret_key: str) -> str:
-    now = int(time.time())
-    header = _b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
-    payload = _b64url(
-        json.dumps({"iss": access_key, "exp": now + 1800, "nbf": now - 5}, separators=(",", ":")).encode("utf-8")
-    )
-    signing_input = f"{header}.{payload}".encode("ascii")
-    sig = _b64url(hmac.new(secret_key.encode("utf-8"), signing_input, hashlib.sha256).digest())
-    return f"{header}.{payload}.{sig}"
+__all__ = ["KlingLipSyncProvider", "_kling_jwt"]
 
 
 class KlingLipSyncProvider(LipSyncProvider):
@@ -52,12 +35,7 @@ class KlingLipSyncProvider(LipSyncProvider):
         )
 
     def _headers(self) -> dict[str, str]:
-        raw = self.api_key.strip()
-        if ":" in raw and not raw.startswith("eyJ"):
-            ak, sk = raw.split(":", 1)
-            if ak.strip() and sk.strip():
-                return {"Authorization": f"Bearer {_kling_jwt(ak.strip(), sk.strip())}"}
-        return {"Authorization": f"Bearer {raw}"}
+        return kling_auth_headers(self.api_key)
 
     async def submit(self, request: LipSyncRequest) -> str:
         self.validate(request)

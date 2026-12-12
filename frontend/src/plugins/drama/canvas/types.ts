@@ -6,7 +6,14 @@ import type { Stage3DSettings } from './stage3d/types'
 export type ResultKind = 'text' | 'image' | 'video' | 'audio' | 'script'
 export type NodeType = ResultKind | 'note' | 'stage3d'
 export type RefType = 'look' | 'scene' | 'prop' | 'shot'
-export type EdgeRole = 'default' | 'first_frame' | 'last_frame' | 'reference' | 'audio'
+export type EdgeRole =
+  | 'default'
+  | 'first_frame'
+  | 'last_frame'
+  | 'reference'
+  | 'audio'
+  | 'motion_ref'
+  | 'style_ref'
 export type GroupColor = 'default' | 'blue' | 'green' | 'amber' | 'purple' | 'rose'
 export type NoteColor = GroupColor
 export type CanvasCommentTargetType = 'canvas' | 'image' | 'video' | 'audio' | 'node'
@@ -29,6 +36,49 @@ export type VideoEraseMode = 'ffmpeg_delogo' | 'external_api'
 export type VideoNodeMode = 'generate' | 'lip_sync'
 export type AudioNodeMode = 'tts' | 'bgm' | 'sfx'
 export type LipSyncSyncMode = 'cut_off' | 'loop' | 'bounce' | 'silence'
+export type VideoCameraPreset =
+  | 'none'
+  | 'simple'
+  | 'down_back'
+  | 'forward_up'
+  | 'right_turn_forward'
+  | 'left_turn_forward'
+export type VideoQualityMode = 'std' | 'pro'
+export type CharacterOrientation = 'video' | 'image'
+
+export interface CanvasCameraControlSettings {
+  preset: VideoCameraPreset
+  horizontal?: number | null
+  vertical?: number | null
+  pan?: number | null
+  tilt?: number | null
+  roll?: number | null
+  zoom?: number | null
+}
+
+export interface CanvasMotionBrushStroke {
+  radius: number
+  points: Array<[number, number]>
+}
+
+export interface CanvasMotionBrushPoint {
+  x: number
+  y: number
+  cp_in?: [number, number] | null
+  cp_out?: [number, number] | null
+}
+
+export interface CanvasMotionBrushRegion {
+  id: string
+  color_index: number
+  mask_strokes: CanvasMotionBrushStroke[]
+  trajectory: CanvasMotionBrushPoint[]
+}
+
+export interface CanvasMotionBrushSettings {
+  regions: CanvasMotionBrushRegion[]
+  static_strokes?: CanvasMotionBrushStroke[]
+}
 
 export interface CanvasFaceBox {
   x: number
@@ -95,6 +145,13 @@ export interface CanvasNodeSettings {
   lip_sync?: CanvasLipSyncSettings
   stage3d?: Stage3DSettings
   inject_spatial_prompt?: boolean
+  camera_control?: CanvasCameraControlSettings
+  motion_strength?: number
+  video_quality_mode?: VideoQualityMode
+  negative_prompt?: string
+  character_orientation?: CharacterOrientation
+  subject_binding?: boolean
+  motion_brush?: CanvasMotionBrushSettings
 }
 
 export interface ResolvedSheetMeta {
@@ -771,4 +828,70 @@ export interface CanvasVideoLipSyncCapabilities {
   supported_sync_modes: LipSyncSyncMode[]
   max_video_seconds: number | null
   has_public_media_url: boolean
+}
+
+export interface CanvasVideoCapabilities {
+  available: boolean
+  provider: string | null
+  supports_first_frame: boolean
+  supports_last_frame: boolean
+  max_images: number
+  max_videos: number
+  max_audios: number
+  allowed_durations: number[]
+  aspect_ratios: string[]
+  resolutions: string[]
+  supports_motion_ref: boolean
+  supports_style_ref: boolean
+  supports_camera_control: boolean
+  camera_presets: VideoCameraPreset[]
+  supports_motion_strength: boolean
+  supports_quality_mode: boolean
+  supports_negative_prompt: boolean
+  supports_character_orientation: boolean
+  supports_subject_binding: boolean
+  supports_motion_brush: boolean
+  has_public_media_url: boolean
+}
+
+export type VideoEnhanceOperation = 'upscale' | 'interpolate'
+export type VideoEnhanceEngine = 'local_ffmpeg' | 'video_tool'
+export type VideoEnhanceResolution = '1080p' | '4k'
+
+export interface CanvasVideoEnhanceRequest {
+  operation: VideoEnhanceOperation
+  engine: VideoEnhanceEngine
+  target_resolution?: VideoEnhanceResolution | null
+  target_fps?: 60 | null
+  fidelity?: number | null
+  result_id?: number | null
+  output_mode?: 'new_version' | 'new_node'
+  ai_config_id?: number | null
+  expected_config_instance_key?: string | null
+}
+
+export interface CanvasVideoEnhanceToolSlot {
+  available: boolean
+  provider: string | null
+  input_transport: 'signed_url' | 'multipart_upload' | 'auto' | null
+  upscale_resolutions: VideoEnhanceResolution[]
+  interpolate_fps: number[]
+  supports_fidelity: boolean
+  max_video_seconds: number | null
+}
+
+export interface CanvasVideoEnhanceCapabilities {
+  local_ffmpeg_available: boolean
+  local_ffmpeg_max_duration_seconds: number
+  max_source_video_mb: number
+  has_public_media_url: boolean
+  upscale_tool: CanvasVideoEnhanceToolSlot
+  interpolate_tool: CanvasVideoEnhanceToolSlot
+}
+
+export interface CanvasVideoEnhanceOut {
+  canvas: CanvasDetail
+  task: Task
+  node: CanvasNode
+  result: CanvasResult
 }

@@ -133,7 +133,7 @@ async def prepare_task_admission(
         params_json = _json(params)
         # 只做可用性/DNS 检查；该 provider 不用于后续传输。
         cfg = original.config
-        if cfg.model_type in ("video", "lip_sync"):
+        if cfg.model_type in ("video", "lip_sync", "video_tool"):
             from app.ai.endpoint_guard import ensure_endpoint_allowed
 
             api_key = ctx.cipher.decrypt(cfg.api_key_enc)
@@ -144,10 +144,17 @@ async def prepare_task_admission(
                     cfg.provider, api_key, cfg.base_url, ctx.settings.ai_request_timeout,
                     allow_private=original.allow_private,
                 )
-            else:
+            elif cfg.model_type == "lip_sync":
                 from app.ai.providers.lip_sync import build_lip_sync_provider
 
                 provider_obj = build_lip_sync_provider(
+                    cfg.provider, api_key, cfg.base_url, ctx.settings.ai_request_timeout,
+                    allow_private=original.allow_private,
+                )
+            else:
+                from app.ai.providers.video_tool import build_video_tool_provider
+
+                provider_obj = build_video_tool_provider(
                     cfg.provider, api_key, cfg.base_url, ctx.settings.ai_request_timeout,
                     allow_private=original.allow_private,
                 )

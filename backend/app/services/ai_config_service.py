@@ -296,6 +296,7 @@ MODEL_TYPE_LABELS = {
     "audio": "音频 / 配音",
     "lip_sync": "对口型",
     "image_tool": "图像后处理",
+    "video_tool": "视频后处理",
 }
 
 
@@ -366,6 +367,8 @@ async def test_config(
         return await _test_lip_sync_config(cfg, cipher, allow_private=allow_private)
     if cfg.model_type == "image_tool":
         return await _test_image_tool_config(cfg, cipher, allow_private=allow_private)
+    if cfg.model_type == "video_tool":
+        return await _test_video_tool_config(cfg, cipher, allow_private=allow_private)
     started = time.perf_counter()
     try:
         provider = await build_provider(cfg, cipher, factory, TEST_TIMEOUT_SECONDS, allow_private=allow_private)
@@ -614,6 +617,61 @@ async def _test_image_tool_config(cfg: AIConfig, cipher: SecretCipher, *, allow_
     return AIConfigTestResult(
         ok=True,
         message=f"图像后处理配置校验通过（{cfg.provider} / {cfg.model}；{summary}；不触发计费处理）",
+        latency_ms=_elapsed(started),
+    )
+
+
+def _describe_video_tool_capabilities(provider: str, model: str, declared: dict | None) -> str:
+    from app.ai.providers.video_tool import video_tool_capabilities
+
+    if declared is not None:
+        parts = []
+        upscale = declared.get("upscale")
+        if isinstance(upscale, dict):
+            raw_res = upscale.get("resolutions")
+            resolutions = [
+                str(item) for item in raw_res if isinstance(item, str) and item.strip()
+            ] if isinstance(raw_res, list) else []
+            fidelity = "，可调保真度" if upscale.get("fidelity") is True else ""
+            parts.append(f"超分 {'/'.join(resolutions) or '1080p/4k'}{fidelity}")
+        interp = declared.get("interpolate")
+        if isinstance(interp, dict):
+            raw_fps = interp.get("fps")
+            fps_items = [str(item) for item in raw_fps if type(item) is int] if isinstance(raw_fps, list) else []
+            parts.append(f"插帧 {'/'.join(fps_items) or '60'}fps")
+        return f"服务声明能力：{'、'.join(parts) or '未声明可用操作'}"
+    capabilities = video_tool_capabilities(provider, model)
+    parts = []
+    if "upscale" in capabilities.operations:
+        fidelity = "，可调保真度" if capabilities.supports_fidelity else "，不支持保真度"
+        parts.append(f"超分 {'/'.join(capabilities.upscale_resolutions)}{fidelity}")
+    if "interpolate" in capabilities.operations:
+        parts.append(f"插帧 {'/'.join(str(item) for item in capabilities.interpolate_fps)}fps")
+    return f"未提供能力声明，按默认能力处理：{'、'.join(parts)}"
+
+
+async def _test_video_tool_config(cfg: AIConfig, cipher: SecretCipher, *, allow_private: bool) -> AIConfigTestResult:
+    """视频后处理零成本连通测试：仅探测 GET {base}/v1/videos/capabilities（404/405/501 按默认能力处理），不计费。"""
+    from app.ai.providers.video_tool import build_video_tool_provider
+
+    started = time.perf_counter()
+    try:
+        api_key = cipher.decrypt(cfg.api_key_enc)
+    except ValueError as exc:
+        return AIConfigTestResult(ok=False, message=str(exc), latency_ms=_elapsed(started))
+    try:
+        provider = build_video_tool_provider(
+            cfg.provider, api_key, cfg.base_url, TEST_TIMEOUT_SECONDS, allow_private=allow_private,
+        )
+        if not allow_private:
+            await ensure_endpoint_allowed(provider.base_url)
+        declared = await provider.probe_capabilities()
+    except AIProviderError as exc:
+        return AIConfigTestResult(ok=False, message=str(exc), latency_ms=_elapsed(started))
+    summary = _describe_video_tool_capabilities(cfg.provider, cfg.model, declared)
+    return AIConfigTestResult(
+        ok=True,
+        message=f"视频后处理配置校验通过（{cfg.provider} / {cfg.model}；{summary}；不触发计费任务）",
         latency_ms=_elapsed(started),
     )
 

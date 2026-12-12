@@ -110,10 +110,10 @@ export default function CanvasVideoLipSyncModal({
   const isRef = node.ref_type != null
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
 
-  // 检测是否已有上游源视频连线（普通视频或分镜引用）
+  // 检测是否已有上游源视频连线（仅认 default 角色，不把 motion_ref / style_ref 误认为对口型源视频）
   const upstreamVideoNode = useMemo(() => {
     for (const e of edges) {
-      if (e.target_id !== node.id) continue
+      if (e.target_id !== node.id || (e.role ?? 'default') !== 'default') continue
       const src = byId.get(e.source_id)
       if (!src) continue
       if (src.type === 'video' && (src.ref_type == null || (node.settings.video_mode === 'lip_sync' && src.ref_type === 'shot'))) {

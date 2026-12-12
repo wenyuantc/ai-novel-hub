@@ -196,6 +196,17 @@ def _snapshot_revision(path: Path) -> str:
                 raise ValueError("快照的短剧画布抠图/超分模型偏好外键约束不完整")
             if not has_indexes:
                 raise ValueError("快照的短剧画布抠图/超分模型偏好索引缺失")
+        video_tool_pref_cols = ("video_upscale_config_id", "video_interpolate_config_id")
+        if canvas_preferences in tables:
+            present_video_tool_pref = set(video_tool_pref_cols) & pref_actual_columns
+            if present_video_tool_pref != (set(video_tool_pref_cols) if int(revision) >= 99 else set()):
+                raise ValueError("快照的短剧画布视频超分/插帧模型偏好列与迁移版本不一致")
+        if canvas_preferences in tables and int(revision) >= 99:
+            has_fks, has_indexes = _preference_columns_linked(db, video_tool_pref_cols)
+            if not has_fks:
+                raise ValueError("快照的短剧画布视频超分/插帧模型偏好外键约束不完整")
+            if not has_indexes:
+                raise ValueError("快照的短剧画布视频超分/插帧模型偏好索引缺失")
         if int(revision) >= 82 and {"ai_external_jobs", "ai_model_prices", "ai_usage_calls"} <= tables:
             ext_ddl = db.execute(
                 "SELECT sql FROM sqlite_schema WHERE type='table' AND name='ai_external_jobs'"
@@ -224,6 +235,26 @@ def _snapshot_revision(path: Path) -> str:
             expect_lip_sync = int(revision) >= 95
             if any(actual != expect_lip_sync for actual in lip_sync_checks):
                 raise ValueError("快照的对口型模型与计费约束和迁移版本不一致")
+            video_tool_checks = (
+                _check_allows_literal(
+                    ext_ddl[0] if ext_ddl else None, "ck_ai_external_jobs_kind", "kind", "video_tool"
+                ),
+                _check_allows_literal(
+                    price_ddl[0] if price_ddl else None, "ck_ai_model_prices_rate_shape", "model_type", "video_tool"
+                ),
+                _check_allows_literal(
+                    call_ddl[0] if call_ddl else None, "ck_ai_usage_calls_model_type", "model_type", "video_tool"
+                ),
+                _check_allows_literal(
+                    call_ddl[0] if call_ddl else None, "ck_ai_usage_calls_video_seconds", "model_type", "video_tool"
+                ),
+                _check_allows_literal(
+                    call_ddl[0] if call_ddl else None, "ck_ai_usage_calls_price_video_nano", "model_type", "video_tool"
+                ),
+            )
+            expect_video_tool = int(revision) >= 99
+            if any(actual != expect_video_tool for actual in video_tool_checks):
+                raise ValueError("快照的视频后处理模型与计费约束和迁移版本不一致")
         if int(revision) >= 61 and {"ai_model_prices", "ai_usage_calls"} <= tables:
             price_cols = {row[1] for row in db.execute("PRAGMA table_info(ai_model_prices)")}
             call_cols = {row[1] for row in db.execute("PRAGMA table_info(ai_usage_calls)")}
@@ -314,6 +345,20 @@ def _snapshot_revision(path: Path) -> str:
             edge_cols = {row[1] for row in db.execute("PRAGMA table_info(drama_canvas_edges)")}
             if ("role" in edge_cols) != (int(revision) >= 89):
                 raise ValueError("快照的短剧画布连线角色字段和迁移版本不一致")
+            if int(revision) >= 89:
+                edge_ddl = db.execute(
+                    "SELECT sql FROM sqlite_schema WHERE type='table' AND name='drama_canvas_edges'"
+                ).fetchone()
+                v2v_role_checks = (
+                    _check_allows_literal(
+                        edge_ddl[0] if edge_ddl else None, "ck_drama_canvas_edges_role", "role", "motion_ref"
+                    ),
+                    _check_allows_literal(
+                        edge_ddl[0] if edge_ddl else None, "ck_drama_canvas_edges_role", "role", "style_ref"
+                    ),
+                )
+                if any(actual != (int(revision) >= 98) for actual in v2v_role_checks):
+                    raise ValueError("快照的短剧画布 V2V 连线角色约束和迁移版本不一致")
         drama_canvas_v2 = {
             "drama_canvas_groups": {
                 "id", "canvas_id", "title", "color", "x", "y", "width", "height", "created_at", "updated_at",

@@ -73,7 +73,9 @@ export interface CanvasNodeActions {
   onOpenLightingModal: (nodeId: string) => void
   onOpenCharacterSheet: (nodeId: string) => void
   onOpenVideoErase: (nodeId: string) => void
+  onOpenVideoEnhance: (nodeId: string) => void
   onOpenVideoLipSync: (nodeId: string) => void
+  onOpenMotionBrush: (nodeId: string) => void
   onAddAudioToTimeline: (nodeId: string) => void
   onRunNode: (nodeId: string) => void
   onCancelNode: (nodeId: string) => void
@@ -132,7 +134,9 @@ export const CanvasNodeActionContext = createContext<CanvasNodeActions>({
   onOpenLightingModal: noop,
   onOpenCharacterSheet: noop,
   onOpenVideoErase: noop,
+  onOpenVideoEnhance: noop,
   onOpenVideoLipSync: noop,
+  onOpenMotionBrush: noop,
   onAddAudioToTimeline: noop,
   onRunNode: noop,
   onCancelNode: noop,

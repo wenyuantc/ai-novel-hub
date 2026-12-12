@@ -482,6 +482,9 @@ function CanvasGraphInner(props: CanvasGraphProps) {
       const role: EdgeRole = edge.role ?? 'default'
       const srcNode = nodeById.get(edge.source_id)
       const dstNode = nodeById.get(edge.target_id)
+      const isVideoToVideo = Boolean(
+        srcNode && dstNode && outputKind(srcNode) === 'video' && dstNode.type === 'video' && dstNode.ref_type == null,
+      )
       const stroke = isSelected
         ? palette.danger
         : role === 'first_frame'
@@ -490,7 +493,13 @@ function CanvasGraphInner(props: CanvasGraphProps) {
             ? palette.warning
             : role === 'audio'
               ? palette.series.coherence
-              : palette.primary
+              : role === 'motion_ref'
+                ? palette.canvasEdges.motionRef
+                : role === 'style_ref'
+                  ? palette.canvasEdges.styleRef
+                  : isVideoToVideo
+                    ? palette.canvasEdges.lipSyncSource
+                    : palette.primary
       return {
         id,
         type: 'drama',
@@ -1309,6 +1318,7 @@ function CanvasGraphInner(props: CanvasGraphProps) {
           onOpenLightingModal={actions.onOpenLightingModal}
           onOpenCharacterSheet={actions.onOpenCharacterSheet}
           onOpenVideoLipSync={actions.onOpenVideoLipSync}
+          onOpenVideoEnhance={actions.onOpenVideoEnhance}
           onOpenPromote={actions.onOpenPromote}
           onOpenEpisodeWriteback={actions.onOpenEpisodeWriteback}
           onDisconnectNodeEdges={props.onDisconnectNodeEdges}

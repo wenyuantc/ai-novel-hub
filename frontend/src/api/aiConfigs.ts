@@ -34,6 +34,7 @@ export const PROVIDER_LABELS: Record<AIConfig['provider'], string> = {
   elevenlabs: 'ElevenLabs',
   self_hosted_image: '自托管图像后处理（rembg / Real-ESRGAN）',
   stability: 'Stability AI',
+  self_hosted_video: '自托管视频后处理（Real-ESRGAN / RIFE / Topaz）',
 }
 
 export const MODEL_TYPE_LABELS: Record<ModelType, string> = {
@@ -44,21 +45,23 @@ export const MODEL_TYPE_LABELS: Record<ModelType, string> = {
   audio: '音频 / 配音',
   lip_sync: '对口型',
   image_tool: '图像后处理',
+  video_tool: '视频后处理',
 }
 
 const PROVIDER_MODEL_TYPES: Record<AIConfig['provider'], readonly ModelType[]> = {
-  openai_compat: ['text', 'image', 'embedding', 'video', 'audio', 'lip_sync', 'image_tool'],
+  openai_compat: ['text', 'image', 'embedding', 'video', 'audio', 'lip_sync', 'image_tool', 'video_tool'],
   anthropic: ['text', 'image'],
   gemini: ['text', 'image', 'embedding'],
   volcengine: ['video'],
   minimax: ['video', 'audio'],
   aliyun_wan: ['video'],
-  kling: ['lip_sync'],
+  kling: ['video', 'lip_sync'],
   sync: ['lip_sync'],
   self_hosted_lipsync: ['lip_sync'],
   elevenlabs: ['audio'],
   self_hosted_image: ['image_tool'],
   stability: ['image_tool'],
+  self_hosted_video: ['video_tool'],
 }
 
 export function modelTypesFor(provider?: AIConfig['provider']): readonly ModelType[] {
@@ -74,6 +77,8 @@ export const AUDIO_HELP = '用于短剧画布配音（TTS）、背景配乐（BG
 export const LIP_SYNC_HELP = '用于短剧画布后配音口型同步，支持可灵 Kling、Sync Labs、OpenAI 兼容及自托管 MuseTalk / LatentSync 服务'
 export const IMAGE_TOOL_HELP =
   '用于短剧画布图像工坊的专有「透明抠图」与「AI 超分」（2× / 4×、保真度），按每次处理计价；支持 Stability AI、自托管服务及实现通用图像后处理协议 v1 的 OpenAI 兼容网关'
+export const VIDEO_TOOL_HELP =
+  '用于短剧画布视频后期「AI 超分（1080p / 4K）」与「专有云端 60fps 插帧」，按输出视频秒数计价；支持自托管服务（Real-ESRGAN / RIFE / Topaz 薄代理）及实现通用视频后处理协议 v1 的 OpenAI 兼容网关'
 
 /** Stability AI 图像后处理可填写的模型名：决定超分端点，抠图忽略模型名。 */
 export const STABILITY_IMAGE_TOOL_MODELS = ['fast', 'conservative', 'creative'] as const

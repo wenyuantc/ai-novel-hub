@@ -25,7 +25,12 @@ RefType = Literal["look", "scene", "prop", "shot"]
 GroupColor = Literal["default", "blue", "green", "amber", "purple", "rose"]
 NoteColor = GroupColor
 CommentTargetType = Literal["canvas", "image", "video", "audio", "node"]
-EdgeRole = Literal["default", "first_frame", "last_frame", "reference", "audio"]
+EdgeRole = Literal["default", "first_frame", "last_frame", "reference", "audio", "motion_ref", "style_ref"]
+VideoCameraPreset = Literal[
+    "none", "simple", "down_back", "forward_up", "right_turn_forward", "left_turn_forward"
+]
+VideoQualityMode = Literal["std", "pro"]
+CharacterOrientation = Literal["video", "image"]
 ResultStatus = Literal["pending", "generating", "ready", "failed", "cancelled"]
 ResultSource = Literal["generated", "uploaded", "extracted", "edited", "rendered"]
 ImageAspectRatio = Literal["1:1", "16:9", "9:16", "4:3", "3:4"]
@@ -280,9 +285,111 @@ def _strict_finite_number(value: Any) -> int | float | None:
     return value
 
 
+def _check_camera_axis(value: float) -> float:
+    return _check_angle(value, -10.0, 10.0, "运镜轴数值")
+
+
 StrictFiniteDuration = Annotated[int | float, BeforeValidator(_strict_finite_number)]
 StrictBool = Annotated[bool, Field(strict=True)]
 StyleTag = Annotated[str, AfterValidator(_clean_short_label)]
+CameraAxisFloat = Annotated[
+    float,
+    Field(strict=True, ge=-10.0, le=10.0, allow_inf_nan=False),
+    AfterValidator(_check_camera_axis),
+]
+NormFloat = Annotated[float, Field(strict=True, ge=0.0, le=1.0, allow_inf_nan=False)]
+MotionBrushRadiusFloat = Annotated[float, Field(strict=True, ge=0.005, le=0.25, allow_inf_nan=False)]
+MotionBrushColorIndex = Annotated[int, Field(strict=True, ge=0, le=5)]
+MAX_MOTION_BRUSH_TOTAL_POINTS = 4000
+
+
+class CanvasMotionBrushStroke(StrictModel):
+    """运动笔刷单笔归一化涂抹路径。"""
+
+    radius: MotionBrushRadiusFloat
+    points: list[tuple[NormFloat, NormFloat]] = Field(min_length=1, max_length=256)
+
+
+class CanvasMotionBrushPoint(StrictModel):
+    """三次贝塞尔运动轨迹锚点（归一化 [0, 1] 坐标，可选入/出控制柄）。"""
+
+    x: NormFloat
+    y: NormFloat
+    cp_in: tuple[NormFloat, NormFloat] | None = None
+    cp_out: tuple[NormFloat, NormFloat] | None = None
+
+
+class CanvasMotionBrushRegion(StrictModel):
+    """单组运动主体：涂抹选区 + 三次贝塞尔轨迹（每节点 1–6 组）。"""
+
+    id: Annotated[str, Field(min_length=1, max_length=32)]
+    color_index: MotionBrushColorIndex
+    mask_strokes: list[CanvasMotionBrushStroke] = Field(min_length=1, max_length=64)
+    trajectory: list[CanvasMotionBrushPoint] = Field(min_length=2, max_length=16)
+
+    @field_validator("id", mode="before")
+    @classmethod
+    def _clean_region_id(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned:
+                raise ValueError("运动笔刷区域 ID 不能为空")
+            return cleaned
+        return value
+
+
+class CanvasMotionBrushSettings(StrictModel):
+    """视频节点首帧运动轨迹笔刷配置（分辨率无关，持久化到 settings.motion_brush）。"""
+
+    regions: list[CanvasMotionBrushRegion] = Field(min_length=1, max_length=6)
+    static_strokes: list[CanvasMotionBrushStroke] = Field(default_factory=list, max_length=64)
+
+    @model_validator(mode="after")
+    def check_uniqueness_and_budget(self):
+        seen: set[str] = set()
+        total_points = 0
+        for region in self.regions:
+            if region.id in seen:
+                raise ValueError("运动笔刷区域 ID 不能重复")
+            seen.add(region.id)
+            for stroke in region.mask_strokes:
+                total_points += len(stroke.points)
+            total_points += len(region.trajectory)
+        for stroke in self.static_strokes:
+            total_points += len(stroke.points)
+        if total_points > MAX_MOTION_BRUSH_TOTAL_POINTS:
+            raise ValueError(f"运动笔刷总坐标点数超过上限（{MAX_MOTION_BRUSH_TOTAL_POINTS} 点），请简化笔画")
+        return self
+
+
+class CanvasCameraControlSettings(StrictModel):
+    """视频原生运镜控制参数（支持预设运镜与 6 轴自定义微调）。"""
+
+    preset: VideoCameraPreset = "none"
+    horizontal: CameraAxisFloat = 0.0
+    vertical: CameraAxisFloat = 0.0
+    pan: CameraAxisFloat = 0.0
+    tilt: CameraAxisFloat = 0.0
+    roll: CameraAxisFloat = 0.0
+    zoom: CameraAxisFloat = 0.0
+
+    @model_validator(mode="after")
+    def check_axes(self):
+        axes = (self.horizontal, self.vertical, self.pan, self.tilt, self.roll, self.zoom)
+        if self.preset == "simple":
+            if not any(float(v) != 0.0 for v in axes):
+                raise ValueError("自定义运镜（simple）至少需要设置一个非零运镜轴")
+        else:
+            if any(float(v) != 0.0 for v in axes):
+                raise ValueError("仅自定义运镜（simple）模式支持设置 6 轴数值")
+        return self
+
+
+def _clean_negative_prompt(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
+    return "".join(c for c in normalized if c == "\n" or unicodedata.category(c) != "Cc").strip()
 
 
 class CanvasNodeSettings(StrictModel):
@@ -309,6 +416,13 @@ class CanvasNodeSettings(StrictModel):
     generate_audio: bool | None = None
     video_mode: VideoNodeMode | None = None
     lip_sync: CanvasLipSyncSettings | None = None
+    camera_control: CanvasCameraControlSettings | None = None
+    motion_strength: Annotated[float, BeforeValidator(_strict_finite_number), Field(ge=0.0, le=1.0)] | None = None
+    video_quality_mode: VideoQualityMode | None = None
+    negative_prompt: Annotated[str, BeforeValidator(_clean_negative_prompt), Field(max_length=2000)] | None = None
+    character_orientation: CharacterOrientation | None = None
+    subject_binding: StrictBool | None = None
+    motion_brush: CanvasMotionBrushSettings | None = None
     title: Annotated[str, Field(max_length=100)] | None = None
     color: NoteColor | None = None
     inject_spatial_prompt: bool | None = None
@@ -376,9 +490,28 @@ def validate_node_settings(node_type: str, raw: dict[str, Any]) -> dict[str, Any
             "generate_audio",
             "video_mode",
             "lip_sync",
+            "camera_control",
+            "motion_strength",
+            "video_quality_mode",
+            "negative_prompt",
+            "character_orientation",
+            "subject_binding",
+            "motion_brush",
         }
         if forbidden:
-            raise ValueError("视频节点仅支持设置画幅、时长、分辨率、音轨开关、模式、对口型参数与模型配置")
+            raise ValueError(
+                "视频节点仅支持设置画幅、时长、分辨率、音轨开关、模式、对口型参数、运镜、运动幅度、品质档位、负向提示词、朝向对齐、主体绑定与模型配置"
+            )
+        if isinstance(cleaned.get("camera_control"), dict):
+            cam = cleaned["camera_control"]
+            if cam.get("preset") == "none":
+                cleaned.pop("camera_control", None)
+            elif cam.get("preset") != "simple":
+                cleaned["camera_control"] = {"preset": cam["preset"]}
+        if "negative_prompt" in cleaned and not cleaned["negative_prompt"]:
+            cleaned.pop("negative_prompt", None)
+        if "motion_strength" in cleaned:
+            cleaned["motion_strength"] = round(float(cleaned["motion_strength"]), 2)
         if "aspect_ratio" in cleaned and cleaned["aspect_ratio"] not in {"16:9", "9:16", "1:1"}:
             raise ValueError("视频节点画幅仅支持 16:9、9:16 或 1:1")
         if "duration_seconds" in cleaned:
@@ -1176,6 +1309,30 @@ class CanvasStage3DVideoCapabilitiesOut(StrictModel):
     resolutions: list[str] = Field(default_factory=list)
 
 
+class CanvasVideoCapabilitiesOut(StrictModel):
+    available: bool = False
+    provider: str | None = None
+    supports_first_frame: bool = False
+    supports_last_frame: bool = False
+    max_images: int = 0
+    max_videos: int = 0
+    max_audios: int = 0
+    allowed_durations: list[int] = Field(default_factory=list)
+    aspect_ratios: list[str] = Field(default_factory=list)
+    resolutions: list[str] = Field(default_factory=list)
+    supports_motion_ref: bool = False
+    supports_style_ref: bool = False
+    supports_camera_control: bool = False
+    camera_presets: list[str] = Field(default_factory=list)
+    supports_motion_strength: bool = False
+    supports_quality_mode: bool = False
+    supports_negative_prompt: bool = False
+    supports_character_orientation: bool = False
+    supports_subject_binding: bool = False
+    supports_motion_brush: bool = False
+    has_public_media_url: bool = False
+
+
 # ---------------- 个人跨剧工作流模板 ----------------
 
 
@@ -1401,8 +1558,95 @@ class CanvasVideoLipSyncCapabilitiesOut(StrictModel):
     has_public_media_url: bool = False
 
 
+CanvasVideoEnhanceOperation = Literal["upscale", "interpolate"]
+CanvasVideoEnhanceEngine = Literal["local_ffmpeg", "video_tool"]
+CanvasVideoEnhanceResolution = Literal["1080p", "4k"]
+
+
+class CanvasVideoEnhanceRequest(StrictModel):
+    """发起视频后期画质增强（AI 超分 / 60fps 插帧）请求。"""
+
+    operation: CanvasVideoEnhanceOperation
+    engine: CanvasVideoEnhanceEngine
+    target_resolution: CanvasVideoEnhanceResolution | None = None
+    target_fps: Literal[60] | None = None
+    fidelity: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    result_id: PositiveId | None = None
+    output_mode: Literal["new_version", "new_node"] = "new_version"
+    ai_config_id: PositiveId | None = None
+    expected_config_instance_key: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    )
+
+    @field_validator("fidelity", mode="before")
+    @classmethod
+    def reject_bool_fidelity(cls, value):
+        if isinstance(value, bool):
+            raise ValueError("保真度须为 0 到 1 之间的数字")
+        return value
+
+    @model_validator(mode="after")
+    def validate_operation_and_engine(self):
+        if self.operation == "upscale":
+            if self.engine == "local_ffmpeg":
+                raise ValueError(
+                    "AI 视频超分必须使用专有视频后处理模型（video_tool），不能使用本地 FFmpeg 缩放冒充超分"
+                )
+            if self.target_fps is not None:
+                raise ValueError("视频超分不支持指定目标帧率")
+            if self.target_resolution is None:
+                self.target_resolution = "1080p"
+        else:
+            if self.target_resolution is not None or self.fidelity is not None:
+                raise ValueError("视频插帧不支持指定超分分辨率或保真度")
+            if self.target_fps is None:
+                self.target_fps = 60
+            if self.engine == "local_ffmpeg" and (
+                self.ai_config_id is not None or self.expected_config_instance_key is not None
+            ):
+                raise ValueError("本地 FFmpeg 插帧不需要指定模型配置")
+        return self
+
+
+class CanvasVideoEnhanceToolSlotOut(StrictModel):
+    available: bool = False
+    provider: str | None = None
+    input_transport: Literal["signed_url", "multipart_upload", "auto"] | None = None
+    upscale_resolutions: list[CanvasVideoEnhanceResolution] = Field(default_factory=list)
+    interpolate_fps: list[int] = Field(default_factory=list)
+    supports_fidelity: bool = False
+    max_video_seconds: int | None = None
+
+
+class CanvasVideoEnhanceCapabilitiesOut(StrictModel):
+    local_ffmpeg_available: bool = False
+    local_ffmpeg_max_duration_seconds: int = 60
+    max_source_video_mb: int = 200
+    has_public_media_url: bool = False
+    upscale_tool: CanvasVideoEnhanceToolSlotOut = Field(default_factory=CanvasVideoEnhanceToolSlotOut)
+    interpolate_tool: CanvasVideoEnhanceToolSlotOut = Field(default_factory=CanvasVideoEnhanceToolSlotOut)
+
+
+class CanvasVideoEnhanceOut(StrictModel):
+    canvas: CanvasDetailOut
+    task: TaskOut
+    node: CanvasNodeOut
+    result: CanvasResultOut
+
+
 CanvasModelKind = Literal[
-    "text", "image", "video", "audio", "audio_bgm", "audio_sfx", "lip_sync", "image_remove_bg", "image_upscale"
+    "text",
+    "image",
+    "video",
+    "audio",
+    "audio_bgm",
+    "audio_sfx",
+    "lip_sync",
+    "image_remove_bg",
+    "image_upscale",
+    "video_upscale",
+    "video_interpolate",
 ]
 
 
@@ -1417,6 +1661,9 @@ class CanvasModels(StrictModel):
     # 图片槽位下的图像后处理（image_tool）子槽位：抠图 / 超分各自选择，不回退图片主槽位
     image_remove_bg: ConfigId | None = None
     image_upscale: ConfigId | None = None
+    # 视频槽位下的视频后处理（video_tool）子槽位：超分 / 插帧各自选择，不回退视频主槽位
+    video_upscale: ConfigId | None = None
+    video_interpolate: ConfigId | None = None
 
 
 class CanvasModelsPatch(CanvasModels):

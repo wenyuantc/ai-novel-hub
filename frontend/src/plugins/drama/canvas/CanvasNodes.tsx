@@ -34,6 +34,8 @@ import MediaVideo from '../../../components/media/MediaVideo'
 import { usePalette } from '../../../theme/usePalette'
 import { CanvasNodeResizer } from './CanvasNodeResizer'
 import { describeLightingRig } from './lighting'
+import { describeVideoNativeBadges } from './videoCapabilities'
+import { videoEnhanceHistoryBadge } from './videoEnhance'
 import {
   canAcceptIncoming,
   isStage3DRenderedDerived,
@@ -90,6 +92,8 @@ function NodeHeader({
     || (isRunning && typeof latest?.params.erase_mode === 'string')
   const lipSyncing = taskState?.task.kind === 'drama.canvas_lip_sync'
     || (isRunning && latest?.params.fingerprint_kind === 'lip_sync')
+  const enhancing = taskState?.task.kind === 'drama.canvas_video_enhance'
+    || (isRunning && latest?.params.fingerprint_kind === 'video_enhance')
   const isLipSyncNode = !isRef && node.type === 'video' && node.settings.video_mode === 'lip_sync'
   const canReviewVideo = actions.canComment && node.type === 'video' && !refDeleted && Boolean(
     isRef ? node.reference?.media_object_id : node.current_result?.media_object_id,
@@ -127,7 +131,7 @@ function NodeHeader({
         )}
         {isRunning && (
           <Tag color="processing" style={{ marginInlineEnd: 0 }}>
-            {taskState?.reconnecting ? '重连中' : erasing ? '擦除中' : lipSyncing ? '对口型中' : '生成中'}
+            {taskState?.reconnecting ? '重连中' : erasing ? '擦除中' : lipSyncing ? '对口型中' : enhancing ? '增强中' : '生成中'}
           </Tag>
         )}
         {isLipSyncNode && !isRunning && (
@@ -142,7 +146,8 @@ function NodeHeader({
         )}
         {!isRef && !isRunning && node.current_result?.source === 'edited' && (
           <Tag style={{ marginInlineEnd: 0 }}>
-            {typeof node.current_result.params.erase_mode === 'string' ? '已擦除' : '编辑'}
+            {videoEnhanceHistoryBadge(node.current_result)
+              ?? (typeof node.current_result.params.erase_mode === 'string' ? '已擦除' : '编辑')}
           </Tag>
         )}
         {!isRef && !isRunning && isRenderedSnapshot && (
@@ -1011,6 +1016,19 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
             </span>
           </button>
         )}
+        {!isRef && (() => {
+          const nativeBadges = describeVideoNativeBadges(node.settings)
+          if (nativeBadges.length === 0) return null
+          return (
+            <div className="drama-canvas-node-badges" style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {nativeBadges.map((label) => (
+                <span key={label} className="drama-canvas-meta-chip">
+                  {label}
+                </span>
+              ))}
+            </div>
+          )
+        })()}
         {!isRef && inlinePromptOpen && (
           <textarea
             className="drama-canvas-textarea drama-canvas-inline-prompt nodrag nowheel"
@@ -1042,6 +1060,10 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
             <Button size="small" type="link" icon={<ClearOutlined />} disabled={isRunning || submitting}
               onClick={(event) => { event.stopPropagation(); actions.onOpenVideoErase(node.id) }}>
               去字幕/水印
+            </Button>
+            <Button size="small" type="link" icon={<ThunderboltOutlined />} disabled={isRunning || submitting}
+              onClick={(event) => { event.stopPropagation(); actions.onOpenVideoEnhance(node.id) }}>
+              画质增强
             </Button>
             <Tooltip title="抽取当前视频尾帧并自动连出下一镜头视频节点">
               <Button
@@ -1082,6 +1104,10 @@ export const VideoCanvasNode = memo(function VideoCanvasNode({ data, selected }:
                     <Button size="small" type="link" icon={<ClearOutlined />} disabled={submitting}
                       onClick={(event) => { event.stopPropagation(); actions.onOpenVideoErase(node.id) }}>
                       去字幕/水印
+                    </Button>
+                    <Button size="small" type="link" icon={<ThunderboltOutlined />} disabled={submitting}
+                      onClick={(event) => { event.stopPropagation(); actions.onOpenVideoEnhance(node.id) }}>
+                      画质增强
                     </Button>
                     <Tooltip title="抽取当前视频尾帧为图片节点，并自动以首帧连接下一镜头视频节点">
                       <Button

@@ -12,7 +12,10 @@ class WanVideo(VideoProvider):
     def capabilities(model):
         if model.lower() not in ("wan3.0-video", "wan3.0-video-prime"):
             raise AIProviderError("请使用万相 3.0 视频模型（wan3.0-video 或 wan3.0-video-prime）")
-        return VideoCapabilities(10, (2, 30), ("480p", "720p", "1080p"), RATIOS, True, 5, 5, True, True)
+        return VideoCapabilities(
+            10, (2, 30), ("480p", "720p", "1080p"), RATIOS, True, 5, 5, True, True,
+            supports_motion_ref=True, supports_style_ref=True,
+        )
 
     async def submit(self, request: VideoRequest):
         self.validate(request)

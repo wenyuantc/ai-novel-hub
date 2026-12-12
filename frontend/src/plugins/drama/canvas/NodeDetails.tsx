@@ -10,6 +10,7 @@ import {
   CopyOutlined,
   DeleteOutlined,
   DiffOutlined,
+  EditOutlined,
   IdcardOutlined,
   PlusCircleOutlined,
   ReloadOutlined,
@@ -33,6 +34,7 @@ import {
   Progress,
   Radio,
   Select,
+  Slider,
   Space,
   Spin,
   Switch,
@@ -55,6 +57,8 @@ import CanvasImageCompareModal from './CanvasImageCompareModal'
 import { CanvasNoteEditor } from './CanvasNoteNode'
 import { historyEditInfo, type HistoryEditInfo } from './imageStudio'
 import { describeLightingRig } from './lighting'
+import { describeMotionBrush, hasActiveMotionBrush, resolveVideoFirstFrameObjectId } from './motionBrush'
+import { videoEnhanceHistoryBadge, videoEnhanceResultMeta } from './videoEnhance'
 import {
   AUDIO_BGM_STYLE_OPTIONS,
   AUDIO_EMOTION_OPTIONS,
@@ -82,19 +86,36 @@ import {
 } from './taskState'
 import type {
   AudioNodeMode,
+  CanvasCameraControlSettings,
+  CanvasEdge,
   CanvasInputsPreview,
   CanvasNode,
   CanvasNodeSettings,
   CanvasResult,
   CanvasSources,
+  CanvasVideoCapabilities,
+  CharacterOrientation,
   ImageAspectRatio,
   ResolvedSheetMeta,
   ResultSource,
   ResultStatus,
   VideoAspectRatio,
+  VideoCameraPreset,
   VideoNodeMode,
+  VideoQualityMode,
   VideoResolution,
 } from './types'
+import {
+  CAMERA_AXIS_FIELDS,
+  CAMERA_PRESET_LABELS,
+  CAMERA_PRESET_OPTIONS,
+  CHARACTER_ORIENTATION_LABELS,
+  QUALITY_MODE_LABELS,
+  clearIncompatibleVideoSettings,
+  detectVideoIncompatibilities,
+  hasActiveCameraControl,
+  summarizeVideoIncoming,
+} from './videoCapabilities'
 
 const IMAGE_RATIOS: ImageAspectRatio[] = ['16:9', '9:16', '1:1', '4:3', '3:4']
 const VIDEO_RATIOS: VideoAspectRatio[] = ['16:9', '9:16', '1:1']
@@ -195,6 +216,8 @@ export function PromoteModal({
 export default function NodeDetailsPanel({
   canvasId,
   node,
+  canvasNodes = [],
+  canvasEdges = [],
   persisted,
   edgeVersion,
   saveStatus,
@@ -218,6 +241,8 @@ export default function NodeDetailsPanel({
   onOpenPromote,
   onOpenVideoErase,
   onOpenVideoLipSync,
+  onOpenVideoEnhance,
+  onOpenMotionBrush,
   onOpenLightingModal,
   onOpenStage3DModal,
   onOpenCharacterSheet,
@@ -229,6 +254,8 @@ export default function NodeDetailsPanel({
 }: {
   canvasId: number
   node: CanvasNode
+  canvasNodes?: readonly CanvasNode[]
+  canvasEdges?: readonly CanvasEdge[]
   persisted: boolean
   edgeVersion: string
   saveStatus: string
@@ -252,6 +279,8 @@ export default function NodeDetailsPanel({
   onOpenPromote: (nodeId: string, resultId: number | null) => void
   onOpenVideoErase: (nodeId: string) => void
   onOpenVideoLipSync?: (nodeId: string) => void
+  onOpenVideoEnhance?: (nodeId: string) => void
+  onOpenMotionBrush?: (nodeId: string) => void
   onOpenLightingModal?: (nodeId: string) => void
   onOpenStage3DModal?: (nodeId: string, initialCameraId?: string | null) => void
   onOpenCharacterSheet?: (nodeId: string) => void
@@ -282,7 +311,9 @@ export default function NodeDetailsPanel({
     || (isRunning && typeof node.latest_result?.params.erase_mode === 'string')
   const lipSyncing = taskState?.task.kind === 'drama.canvas_lip_sync'
     || (isRunning && node.latest_result?.params.fingerprint_kind === 'lip_sync')
-  const mediaBusy = erasing || lipSyncing
+  const enhancing = taskState?.task.kind === 'drama.canvas_video_enhance'
+    || (isRunning && node.latest_result?.params.fingerprint_kind === 'video_enhance')
+  const mediaBusy = erasing || lipSyncing || enhancing
   const isLipSyncMode = !isRef && node.type === 'video' && node.settings.video_mode === 'lip_sync'
   const audioMode: AudioNodeMode = node.type === 'audio' ? resolveAudioNodeMode(node) : 'tts'
   const frozenAudioMode =
@@ -295,6 +326,7 @@ export default function NodeDetailsPanel({
   const [resultsError, setResultsError] = useState('')
   const [resultsVersion, setResultsVersion] = useState(0)
   const [inputs, setInputs] = useState<CanvasInputsPreview | null>(null)
+  const [videoCapsState, setVideoCapsState] = useState<{ key: string; caps: CanvasVideoCapabilities } | null>(null)
   const [playingResultId, setPlayingResultId] = useState<number | null>(null)
   const [compareInfo, setCompareInfo] = useState<HistoryEditInfo | null>(null)
 
@@ -359,6 +391,47 @@ export default function NodeDetailsPanel({
       active = false
     }
   }, [canvasId, node.id, isNote, isRef, isStage3d, persisted, effectivePreviewConfigId, edgeVersion, saveStatus, node.text])
+
+  const shouldLoadVideoCaps =
+    node.type === 'video' && !isRef && !isLipSyncMode && !isRenderedDerived && persisted
+  const videoCapsKey = `${canvasId}:${effectivePreviewConfigId ?? 'default'}:${aiConfigs.length}`
+  const videoCaps = shouldLoadVideoCaps && videoCapsState?.key === videoCapsKey ? videoCapsState.caps : null
+
+  useEffect(() => {
+    if (!shouldLoadVideoCaps) return
+    let active = true
+    void canvasApi
+      .videoCapabilities(canvasId, effectivePreviewConfigId)
+      .then((caps) => {
+        if (active) setVideoCapsState({ key: videoCapsKey, caps })
+      })
+      .catch(() => {
+        if (active) setVideoCapsState(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [shouldLoadVideoCaps, canvasId, effectivePreviewConfigId, videoCapsKey])
+
+  const videoIncoming = useMemo(() => {
+    if (node.type !== 'video') {
+      return { videoRole: null, hasFirstFrame: false, hasLastFrame: false, imageCount: 0 }
+    }
+    const byId = new Map(canvasNodes.map((n) => [n.id, n]))
+    return summarizeVideoIncoming(node.id, canvasEdges, byId)
+  }, [node.id, node.type, canvasNodes, canvasEdges])
+
+  const videoIncompatibilities = useMemo(() => {
+    if (node.type !== 'video' || isRef || isLipSyncMode || isRenderedDerived) return []
+    return detectVideoIncompatibilities(node.settings, videoIncoming, videoCaps)
+  }, [node.type, isRef, isLipSyncMode, isRenderedDerived, node.settings, videoIncoming, videoCaps])
+
+  const videoFirstFrameId = useMemo(
+    () => (node.type === 'video' && !isRef ? resolveVideoFirstFrameObjectId(node.id, canvasNodes, canvasEdges) : null),
+    [node.id, node.type, isRef, canvasNodes, canvasEdges],
+  )
+
+  const hasClearableVideoIncompatibilities = videoIncompatibilities.some((item) => item.clearable)
 
   const updateSetting = <K extends keyof CanvasNodeSettings>(key: K, value: CanvasNodeSettings[K]) => {
     if (!capabilities.canEdit || isRef) return
@@ -487,11 +560,16 @@ export default function NodeDetailsPanel({
                 <Button icon={<ClearOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoErase(node.id)}>
                   去字幕/水印（派生新视频）
                 </Button>
+                {onOpenVideoEnhance && (
+                  <Button icon={<ThunderboltOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoEnhance(node.id)}>
+                    画质增强（AI 超分 / 60fps，派生新视频）
+                  </Button>
+                )}
               </>
             )}
             {isRunning && taskState && (
               <Button danger icon={<StopOutlined />} onClick={() => onCancelNode(node.id)}>
-                {lipSyncing ? '取消对口型' : '取消擦除'}
+                {lipSyncing ? '取消对口型' : enhancing ? '取消画质增强' : '取消擦除'}
               </Button>
             )}
             <Popconfirm
@@ -1149,39 +1227,394 @@ export default function NodeDetailsPanel({
                   )}
 
                   {node.type === 'video' && (
-                    <Space style={{ width: '100%' }} size={8}>
-                      <div style={{ flex: 1 }}>
-                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                          时长（秒）
-                        </Typography.Text>
-                        <InputNumber
-                          style={{ width: '100%', marginTop: 4 }}
-                          size="small"
-                          precision={0}
-                          changeOnBlur={false}
-                          min={settings.shot_duration_min_seconds}
-                          max={settings.shot_duration_max_seconds}
-                          placeholder="默认"
-                          value={node.settings.duration_seconds ?? null}
-                          onChange={(value) =>
-                            updateSetting('duration_seconds', typeof value === 'number' ? value : undefined)
+                    <Space direction="vertical" style={{ width: '100%' }} size={8}>
+                      {videoCaps?.available && (
+                        <Space size={4} wrap>
+                          {videoCaps.provider && (
+                            <Tag bordered={false}>
+                              {PROVIDER_LABELS[videoCaps.provider as AIConfig['provider']] ?? videoCaps.provider}
+                            </Tag>
+                          )}
+                          {videoCaps.supports_motion_ref && <Tag color="cyan" bordered={false}>动作迁移</Tag>}
+                          {videoCaps.supports_style_ref && <Tag color="purple" bordered={false}>视频重绘</Tag>}
+                          {videoCaps.supports_camera_control && <Tag color="blue" bordered={false}>运镜控制</Tag>}
+                          {videoCaps.supports_subject_binding && <Tag color="geekblue" bordered={false}>主体绑定</Tag>}
+                        </Space>
+                      )}
+
+                      {videoIncompatibilities.length > 0 && (
+                        <Alert
+                          type="warning"
+                          showIcon
+                          message="当前参数与所选视频模型不兼容（草稿已保留，切回兼容模型可继续使用）"
+                          description={
+                            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                              {videoIncompatibilities.map((issue) => (
+                                <div key={`${issue.key}-${issue.message}`} style={{ fontSize: 12 }}>
+                                  · {issue.message}
+                                </div>
+                              ))}
+                              {hasClearableVideoIncompatibilities && videoCaps && (
+                                <Button
+                                  size="small"
+                                  danger
+                                  onClick={() =>
+                                    onSettingsChange(
+                                      node.id,
+                                      clearIncompatibleVideoSettings(node.settings, videoIncoming, videoCaps),
+                                    )
+                                  }
+                                >
+                                  一键清除不兼容参数
+                                </Button>
+                              )}
+                            </Space>
                           }
                         />
-                      </div>
-                      <div style={{ flex: 1 }}>
+                      )}
+
+                      <Space style={{ width: '100%' }} size={8}>
+                        <div style={{ flex: 1 }}>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            时长（秒）
+                          </Typography.Text>
+                          {videoCaps?.available && videoCaps.allowed_durations.length > 0 && videoCaps.allowed_durations.length <= 8 ? (
+                            <Select<number>
+                              style={{ width: '100%', marginTop: 4 }}
+                              size="small"
+                              allowClear
+                              placeholder={`默认 ${videoCaps.allowed_durations[0]}s`}
+                              value={node.settings.duration_seconds ?? undefined}
+                              options={[
+                                ...videoCaps.allowed_durations.map((sec) => ({ value: sec, label: `${sec} 秒` })),
+                                ...(node.settings.duration_seconds !== undefined &&
+                                !videoCaps.allowed_durations.includes(node.settings.duration_seconds)
+                                  ? [
+                                      {
+                                        value: node.settings.duration_seconds,
+                                        label: `${node.settings.duration_seconds} 秒（当前模型不支持）`,
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                              onChange={(value) => updateSetting('duration_seconds', value)}
+                            />
+                          ) : (
+                            <InputNumber
+                              style={{ width: '100%', marginTop: 4 }}
+                              size="small"
+                              precision={0}
+                              changeOnBlur={false}
+                              min={settings.shot_duration_min_seconds}
+                              max={settings.shot_duration_max_seconds}
+                              placeholder="默认"
+                              value={node.settings.duration_seconds ?? null}
+                              onChange={(value) =>
+                                updateSetting('duration_seconds', typeof value === 'number' ? value : undefined)
+                              }
+                            />
+                          )}
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            分辨率
+                          </Typography.Text>
+                          <Select
+                            style={{ width: '100%', marginTop: 4 }}
+                            size="small"
+                            allowClear
+                            placeholder="默认"
+                            value={node.settings.resolution ?? undefined}
+                            options={(() => {
+                              const allowed =
+                                videoCaps?.available && videoCaps.resolutions.length > 0
+                                  ? videoCaps.resolutions
+                                  : VIDEO_RESOLUTIONS
+                              const items = allowed.map((res) => ({ value: res, label: res }))
+                              if (node.settings.resolution && !allowed.includes(node.settings.resolution)) {
+                                items.push({
+                                  value: node.settings.resolution,
+                                  label: `${node.settings.resolution}（当前模型不支持）`,
+                                })
+                              }
+                              return items
+                            })()}
+                            onChange={(value) => updateSetting('resolution', value as VideoResolution | undefined)}
+                          />
+                        </div>
+                      </Space>
+
+                      {(videoCaps?.supports_quality_mode || node.settings.video_quality_mode !== undefined) && (
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              画质档位
+                            </Typography.Text>
+                            {node.settings.video_quality_mode !== undefined && (
+                              <Button
+                                size="small"
+                                type="link"
+                                style={{ padding: 0, height: 'auto', fontSize: 11 }}
+                                onClick={() => updateSetting('video_quality_mode', undefined)}
+                              >
+                                恢复默认
+                              </Button>
+                            )}
+                          </div>
+                          <Radio.Group
+                            style={{ marginTop: 4 }}
+                            size="small"
+                            optionType="button"
+                            buttonStyle="solid"
+                            value={node.settings.video_quality_mode ?? 'std'}
+                            onChange={(e) => updateSetting('video_quality_mode', e.target.value as VideoQualityMode)}
+                          >
+                            <Radio.Button value="std">{QUALITY_MODE_LABELS.std}</Radio.Button>
+                            <Radio.Button value="pro">{QUALITY_MODE_LABELS.pro}</Radio.Button>
+                          </Radio.Group>
+                        </div>
+                      )}
+
+                      {(videoCaps?.supports_camera_control || hasActiveCameraControl(node.settings.camera_control)) && (
+                        <div className="drama-canvas-result-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <Typography.Text strong style={{ fontSize: 12 }}>
+                              镜头运镜控制
+                            </Typography.Text>
+                            {node.settings.camera_control && (
+                              <Button
+                                size="small"
+                                type="link"
+                                danger
+                                style={{ padding: 0, height: 'auto', fontSize: 11 }}
+                                onClick={() => updateSetting('camera_control', undefined)}
+                              >
+                                清除运镜
+                              </Button>
+                            )}
+                          </div>
+                          <Select<VideoCameraPreset>
+                            size="small"
+                            style={{ width: '100%' }}
+                            allowClear
+                            placeholder="未启用（由提示词自动运镜）"
+                            value={
+                              node.settings.camera_control && node.settings.camera_control.preset !== 'none'
+                                ? node.settings.camera_control.preset
+                                : undefined
+                            }
+                            options={CAMERA_PRESET_OPTIONS.filter(
+                              (opt) =>
+                                !videoCaps?.available ||
+                                videoCaps.camera_presets.length === 0 ||
+                                videoCaps.camera_presets.includes(opt.value) ||
+                                node.settings.camera_control?.preset === opt.value,
+                            ).map((opt) => ({
+                              value: opt.value,
+                              label: CAMERA_PRESET_LABELS[opt.value],
+                            }))}
+                            onChange={(preset) => {
+                              if (!preset || preset === 'none') {
+                                updateSetting('camera_control', undefined)
+                                return
+                              }
+                              const existingCam = node.settings.camera_control
+                              const hasAnyAxis = CAMERA_AXIS_FIELDS.some(
+                                (axis) => Math.abs(existingCam?.[axis.key] ?? 0) > 1e-6,
+                              )
+                              const nextCam: CanvasCameraControlSettings =
+                                preset === 'simple'
+                                  ? {
+                                      preset: 'simple',
+                                      horizontal: existingCam?.horizontal ?? 0,
+                                      vertical: existingCam?.vertical ?? 0,
+                                      pan: existingCam?.pan ?? 0,
+                                      tilt: existingCam?.tilt ?? 0,
+                                      roll: existingCam?.roll ?? 0,
+                                      zoom: hasAnyAxis ? (existingCam?.zoom ?? 0) : 2,
+                                    }
+                                  : { preset }
+                              updateSetting('camera_control', nextCam)
+                            }}
+                          />
+                          {node.settings.camera_control?.preset === 'simple' && (
+                            <Space direction="vertical" size={4} style={{ width: '100%' }}>
+                              {CAMERA_AXIS_FIELDS.map((axis) => {
+                                const val = node.settings.camera_control?.[axis.key] ?? 0
+                                return (
+                                  <div key={axis.key} style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }}>
+                                      <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                                        {axis.label}（{axis.negHint} ↔ {axis.posHint}）
+                                      </Typography.Text>
+                                      <Typography.Text style={{ fontSize: 11 }}>{val.toFixed(1)}</Typography.Text>
+                                    </div>
+                                    <Slider
+                                      min={-10}
+                                      max={10}
+                                      step={0.5}
+                                      value={val}
+                                      style={{ margin: '2px 4px 4px' }}
+                                      onChange={(nextVal) => {
+                                        const base = node.settings.camera_control ?? { preset: 'simple' as const }
+                                        const updated: CanvasCameraControlSettings = {
+                                          ...base,
+                                          preset: 'simple',
+                                          [axis.key]: nextVal,
+                                        }
+                                        const anyNonZero = CAMERA_AXIS_FIELDS.some(
+                                          (item) => Math.abs(updated[item.key] ?? 0) > 1e-6,
+                                        )
+                                        updateSetting('camera_control', anyNonZero ? updated : undefined)
+                                      }}
+                                    />
+                                  </div>
+                                )
+                              })}
+                            </Space>
+                          )}
+                        </div>
+                      )}
+
+                      {(videoCaps?.supports_motion_strength || node.settings.motion_strength !== undefined) && (
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                              动作幅度 / 提示词紧贴度（{node.settings.motion_strength !== undefined ? node.settings.motion_strength.toFixed(2) : '模型默认'}）
+                            </Typography.Text>
+                            {node.settings.motion_strength !== undefined && (
+                              <Button
+                                size="small"
+                                type="link"
+                                style={{ padding: 0, height: 'auto', fontSize: 11 }}
+                                onClick={() => updateSetting('motion_strength', undefined)}
+                              >
+                                恢复默认
+                              </Button>
+                            )}
+                          </div>
+                          <Slider
+                            min={0}
+                            max={1}
+                            step={0.05}
+                            value={node.settings.motion_strength ?? 0.5}
+                            style={{ margin: '4px 6px' }}
+                            onChange={(val) => updateSetting('motion_strength', val)}
+                          />
+                        </div>
+                      )}
+
+                      {(videoCaps?.supports_character_orientation || node.settings.character_orientation !== undefined) &&
+                        (videoIncoming.videoRole === 'motion_ref' || node.settings.character_orientation !== undefined) && (
+                          <div>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                                V2V 角色朝向基准
+                              </Typography.Text>
+                              {node.settings.character_orientation !== undefined && (
+                                <Button
+                                  size="small"
+                                  type="link"
+                                  style={{ padding: 0, height: 'auto', fontSize: 11 }}
+                                  onClick={() => updateSetting('character_orientation', undefined)}
+                                >
+                                  清除
+                                </Button>
+                              )}
+                            </div>
+                            <Radio.Group
+                              style={{ marginTop: 4 }}
+                              size="small"
+                              optionType="button"
+                              buttonStyle="solid"
+                              value={node.settings.character_orientation ?? 'video'}
+                              onChange={(e) =>
+                                updateSetting('character_orientation', e.target.value as CharacterOrientation)
+                              }
+                            >
+                              <Radio.Button value="video">{CHARACTER_ORIENTATION_LABELS.video}</Radio.Button>
+                              <Radio.Button value="image">{CHARACTER_ORIENTATION_LABELS.image}</Radio.Button>
+                            </Radio.Group>
+                          </div>
+                        )}
+
+                      {(videoCaps?.supports_subject_binding || Boolean(node.settings.subject_binding)) && (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            主体特征强绑定（Omni 多参考元素锁定）
+                          </Typography.Text>
+                          <Switch
+                            size="small"
+                            checked={Boolean(node.settings.subject_binding)}
+                            onChange={(checked) => updateSetting('subject_binding', checked ? true : undefined)}
+                          />
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                          分辨率
+                          同步生成视频原声
                         </Typography.Text>
-                        <Select
-                          style={{ width: '100%', marginTop: 4 }}
+                        <Switch
                           size="small"
-                          allowClear
-                          placeholder="默认"
-                          value={node.settings.resolution ?? undefined}
-                          options={VIDEO_RESOLUTIONS.map((res) => ({ value: res, label: res }))}
-                          onChange={(value) => updateSetting('resolution', value)}
+                          checked={node.settings.generate_audio ?? true}
+                          onChange={(checked) => updateSetting('generate_audio', checked)}
                         />
                       </div>
+
+                      {(videoCaps?.supports_motion_brush || hasActiveMotionBrush(node.settings.motion_brush)) && (
+                        <div className="drama-canvas-result-box" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <Typography.Text strong style={{ fontSize: 12 }}>
+                              首帧运动轨迹笔刷
+                            </Typography.Text>
+                            {hasActiveMotionBrush(node.settings.motion_brush) && (
+                              <Button
+                                size="small"
+                                type="link"
+                                danger
+                                style={{ padding: 0, height: 'auto', fontSize: 11 }}
+                                onClick={() => updateSetting('motion_brush', undefined)}
+                              >
+                                清除笔刷
+                              </Button>
+                            )}
+                          </div>
+                          <Typography.Text type={hasActiveMotionBrush(node.settings.motion_brush) ? undefined : 'secondary'} style={{ fontSize: 12 }}>
+                            {hasActiveMotionBrush(node.settings.motion_brush)
+                              ? describeMotionBrush(node.settings.motion_brush)
+                              : videoFirstFrameId
+                                ? '已连接首帧图，可绘制 1–6 组运动主体区域与三次贝塞尔轨迹'
+                                : '请先将上游图片节点以「首帧」角色连入本视频节点后再绘制'}
+                          </Typography.Text>
+                          {onOpenMotionBrush && (
+                            <Button
+                              size="small"
+                              icon={<EditOutlined />}
+                              disabled={isRunning || submitting || (!videoFirstFrameId && !hasActiveMotionBrush(node.settings.motion_brush))}
+                              onClick={() => onOpenMotionBrush(node.id)}
+                            >
+                              {hasActiveMotionBrush(node.settings.motion_brush) ? '编辑运动笔刷轨迹' : '打开运动笔刷画板'}
+                            </Button>
+                          )}
+                        </div>
+                      )}
+
+                      {(videoCaps?.supports_negative_prompt || Boolean(node.settings.negative_prompt)) && (
+                        <div>
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            反向提示词（避免出现的画面元素）
+                          </Typography.Text>
+                          <Input.TextArea
+                            style={{ marginTop: 4 }}
+                            rows={2}
+                            maxLength={2000}
+                            placeholder="例如：模糊、畸变、水印、画面抖动…"
+                            value={node.settings.negative_prompt ?? ''}
+                            onChange={(e) => updateSetting('negative_prompt', e.target.value || undefined)}
+                          />
+                        </div>
+                      )}
                     </Space>
                   )}
                 </>
@@ -1189,24 +1622,47 @@ export default function NodeDetailsPanel({
             </Space>
           )}
 
+          {!capabilities.canEdit &&
+            !isRef &&
+            node.type === 'video' &&
+            hasActiveMotionBrush(node.settings.motion_brush) &&
+            onOpenMotionBrush && (
+              <div className="drama-canvas-result-box" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <Typography.Text style={{ fontSize: 12 }}>
+                  {describeMotionBrush(node.settings.motion_brush)}
+                </Typography.Text>
+                <Button size="small" icon={<EditOutlined />} onClick={() => onOpenMotionBrush(node.id)}>
+                  查看轨迹
+                </Button>
+              </div>
+            )}
+
           {/* 操作按钮栏 */}
           {capabilities.canEdit && (
             <Space wrap size={6}>
               {isRunning && taskState ? (
                 <Button danger icon={<StopOutlined />} onClick={() => onCancelNode(node.id)}>
-                  {erasing ? '取消擦除' : lipSyncing ? '取消对口型' : '取消生成'}
+                  {erasing ? '取消擦除' : lipSyncing ? '取消对口型' : enhancing ? '取消画质增强' : '取消生成'}
                 </Button>
               ) : (
                 capabilities.canGenerate && !isRenderedDerived && (
-                  <Button
-                    type="primary"
-                    icon={isLipSyncMode ? <AudioOutlined /> : <ThunderboltOutlined />}
-                    loading={submitting}
-                    disabled={isRunning || resultsFull}
-                    onClick={() => onRunNode(node.id)}
+                  <Tooltip
+                    title={
+                      videoIncompatibilities.length > 0
+                        ? `存在 ${videoIncompatibilities.length} 项模型不兼容参数，请先切换模型或清除不兼容参数`
+                        : undefined
+                    }
                   >
-                    {isLipSyncMode ? '开始对口型' : '生成'}
-                  </Button>
+                    <Button
+                      type="primary"
+                      icon={isLipSyncMode ? <AudioOutlined /> : <ThunderboltOutlined />}
+                      loading={submitting}
+                      disabled={isRunning || resultsFull || videoIncompatibilities.length > 0}
+                      onClick={() => onRunNode(node.id)}
+                    >
+                      {isLipSyncMode ? '开始对口型' : '生成'}
+                    </Button>
+                  </Tooltip>
                 )
               )}
               {(node.type === 'image' || node.type === 'video' || node.type === 'audio') && (
@@ -1261,9 +1717,16 @@ export default function NodeDetailsPanel({
                   </Button>
                 )}
               {node.type === 'video' && node.current_result?.status === 'ready' && node.current_result.media_object_id && (
-                <Button icon={<ClearOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoErase(node.id)}>
-                  去字幕/水印
-                </Button>
+                <>
+                  <Button icon={<ClearOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoErase(node.id)}>
+                    去字幕/水印
+                  </Button>
+                  {onOpenVideoEnhance && (
+                    <Button icon={<ThunderboltOutlined />} disabled={isRunning || submitting} onClick={() => onOpenVideoEnhance(node.id)}>
+                      画质增强
+                    </Button>
+                  )}
+                </>
               )}
               {(node.type === 'image' || node.type === 'video') &&
                 node.current_result?.status === 'ready' &&
@@ -1375,7 +1838,13 @@ export default function NodeDetailsPanel({
                 )}
                 {(inputs.video_nodes?.length ?? 0) > 0 && (
                   <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    将带入 {inputs.video_nodes!.length} 个上游源视频（用于后配音对口型）
+                    将带入 {inputs.video_nodes!.length} 个上游视频（
+                    {videoIncoming.videoRole === 'motion_ref'
+                      ? 'V2V 动作参考'
+                      : videoIncoming.videoRole === 'style_ref'
+                        ? 'V2V 视频重绘参考'
+                        : '后配音对口型源视频'}
+                    ）
                   </Typography.Text>
                 )}
                 {(inputs.audio_nodes?.length ?? 0) > 0 && (
@@ -1417,6 +1886,8 @@ export default function NodeDetailsPanel({
                   const isCurrent = node.current_result_id === item.id
                   const itemRunning = item.status === 'pending' || item.status === 'generating'
                   const editInfo = item.kind === 'image' ? historyEditInfo(item) : null
+                  const enhanceBadge = item.kind === 'video' ? videoEnhanceHistoryBadge(item) : null
+                  const enhanceMeta = enhanceBadge ? videoEnhanceResultMeta(item) : null
                   return (
                     <div
                       key={item.id}
@@ -1449,6 +1920,15 @@ export default function NodeDetailsPanel({
                           )}
                           {typeof item.params.erase_mode === 'string' && <Tag color="processing">擦除</Tag>}
                           {item.params.fingerprint_kind === 'lip_sync' && <Tag color="purple">对口型</Tag>}
+                          {enhanceBadge && (
+                            enhanceMeta ? (
+                              <Tooltip title={`真实输出规格：${enhanceMeta}`}>
+                                <Tag color="gold">{enhanceBadge}</Tag>
+                              </Tooltip>
+                            ) : (
+                              <Tag color="gold">{enhanceBadge}</Tag>
+                            )
+                          )}
                           {item.status !== 'ready' && (
                             <Tag color={item.status === 'failed' ? 'error' : 'processing'}>{RESULT_STATUS_LABELS[item.status]}</Tag>
                           )}

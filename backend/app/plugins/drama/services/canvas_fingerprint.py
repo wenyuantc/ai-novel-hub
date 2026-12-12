@@ -24,6 +24,13 @@ _STALE_RELEVANT_SETTINGS = (
     "prompt_influence",
     "loop",
     "generate_audio",
+    "camera_control",
+    "motion_strength",
+    "video_quality_mode",
+    "negative_prompt",
+    "character_orientation",
+    "subject_binding",
+    "motion_brush",
     "lighting",
 )
 
@@ -343,7 +350,11 @@ def compute_canvas_stale_map(
                             stale_map[nid] = (True, "上游源分镜视频已更新，建议重新对口型")
                             continue
                     else:
-                        video_in = [src_id for src_id, _ in incoming_edges if outputs[src_id][0] == "video"]
+                        video_in = [
+                            src_id
+                            for src_id, role in incoming_edges
+                            if outputs[src_id][0] == "video" and (role or "default") == "default"
+                        ]
                         if not video_in or video_in[0] != frozen_video_nid:
                             stale_map[nid] = (True, "上游源视频连线已变更或断开，建议重新对口型")
                             continue

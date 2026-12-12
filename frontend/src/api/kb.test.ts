@@ -121,20 +121,24 @@ describe('memoryApi', () => {
 describe('向量模型配置', () => {
   it('Anthropic 不显示向量模型，OpenAI 兼容与 MiniMax 支持音频模型', () => {
     expect(modelTypesFor('anthropic')).toEqual(['text', 'image'])
-    expect(modelTypesFor('openai_compat')).toEqual(['text', 'image', 'embedding', 'video', 'audio', 'lip_sync', 'image_tool'])
+    expect(modelTypesFor('openai_compat')).toEqual(['text', 'image', 'embedding', 'video', 'audio', 'lip_sync', 'image_tool', 'video_tool'])
     expect(modelTypesFor('gemini')).not.toContain('video')
     expect(modelTypesFor('minimax')).toEqual(['video', 'audio'])
     for (const provider of ['volcengine', 'aliyun_wan'] as const) {
       expect(modelTypesFor(provider)).toEqual(['video'])
     }
-    for (const provider of ['kling', 'sync', 'self_hosted_lipsync'] as const) {
+    expect(modelTypesFor('kling')).toEqual(['video', 'lip_sync'])
+    for (const provider of ['sync', 'self_hosted_lipsync'] as const) {
       expect(modelTypesFor(provider)).toEqual(['lip_sync'])
     }
     for (const provider of ['self_hosted_image', 'stability'] as const) {
       expect(modelTypesFor(provider)).toEqual(['image_tool'])
     }
+    expect(modelTypesFor('self_hosted_video')).toEqual(['video_tool'])
     expect(providersFor('image_tool')).toEqual(['openai_compat', 'self_hosted_image', 'stability'])
+    expect(providersFor('video_tool')).toEqual(['openai_compat', 'self_hosted_video'])
     expect(MODEL_TYPE_LABELS.image_tool).toBe('图像后处理')
+    expect(MODEL_TYPE_LABELS.video_tool).toBe('视频后处理')
     expect(modelTypesFor('gemini')).toContain('embedding')
     expect(modelTypesFor(undefined)).toContain('embedding')
   })

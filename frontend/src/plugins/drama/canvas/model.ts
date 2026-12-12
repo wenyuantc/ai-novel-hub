@@ -2,10 +2,12 @@
 
 import type { DramaSettings } from '../settings'
 import { cloneLightingSettings } from './lighting'
+import { cloneMotionBrushSettings } from './motionBrush'
 import { createDefaultStage3DSettings } from './stage3d/presets'
 import { cloneStage3DSettings } from './stage3d/schema'
 import type {
   AudioNodeMode,
+  CanvasCameraControlSettings,
   CanvasDetail,
   CanvasEdge,
   CanvasGroup,
@@ -238,8 +240,25 @@ export function edgeRoleLabel(
   if (role === 'last_frame') return '尾帧'
   if (role === 'reference') return '参考图'
   if (role === 'audio') return '音轨'
+  if (role === 'motion_ref') return '动作参考'
+  if (role === 'style_ref') return '视频重绘'
   if (sourceKind === 'video' && targetType === 'video') return '源视频'
   return '默认'
+}
+
+/**
+ * 计算新建连线时的智能默认边角色：
+ * - 普通 video -> video：目标处于 lip_sync 模式时默认 `default`（对口型源视频），否则默认 `motion_ref`（V2V 动作参考）；
+ * - 其他连线保持 `default`。
+ */
+export function defaultEdgeRoleForConnection(
+  source: Pick<MinimalNode, 'type' | 'ref_type'>,
+  target: Pick<MinimalNode, 'type' | 'ref_type'> & { settings?: CanvasNodeSettings },
+): EdgeRole {
+  if (outputKind(source) === 'video' && target.type === 'video' && target.ref_type == null) {
+    return target.settings?.video_mode === 'lip_sync' ? 'default' : 'motion_ref'
+  }
+  return 'default'
 }
 
 /** 校验边角色是否符合两端节点类型及单目标首尾帧/音轨/源视频唯一性约束。 */
@@ -260,10 +279,10 @@ export function validateEdgeRole(
   const kind = outputKind(source)
   if (kind === 'video') {
     if (target.type !== 'video' || target.ref_type != null) {
-      return { ok: false, reason: '普通视频节点仅能连入其他普通视频节点作为对口型源视频' }
+      return { ok: false, reason: '普通视频节点仅能连入其他普通视频节点' }
     }
-    if (role !== 'default') {
-      return { ok: false, reason: '视频指向视频节点仅支持默认（源视频）连线角色' }
+    if (role !== 'default' && role !== 'motion_ref' && role !== 'style_ref') {
+      return { ok: false, reason: '视频指向视频节点仅支持动作参考、视频重绘或默认（源视频）连线角色' }
     }
     if (nodesById) {
       const hasOtherVideo = edges.some((e) => {
@@ -273,10 +292,13 @@ export function validateEdgeRole(
         return srcNode != null && srcNode.type === 'video' && srcNode.ref_type == null
       })
       if (hasOtherVideo) {
-        return { ok: false, reason: '该视频节点已存在上游源视频连线' }
+        return { ok: false, reason: '该视频节点已存在上游参考视频或源视频连线' }
       }
     }
     return { ok: true }
+  }
+  if (role === 'motion_ref' || role === 'style_ref') {
+    return { ok: false, reason: '动作参考/视频重绘角色仅可用于普通视频指向普通视频节点的连线' }
   }
   if (role === 'first_frame' || role === 'last_frame') {
     if (kind !== 'image' || target.type !== 'video') {
@@ -346,7 +368,7 @@ export function validateConnection(
     return { ok: false, reason: '音频节点仅能连入视频节点作为参考音轨' }
   }
   if (kind === 'video' && target.type !== 'video') {
-    return { ok: false, reason: '普通视频节点仅能连入其他普通视频节点作为对口型源视频' }
+    return { ok: false, reason: '普通视频节点仅能连入其他普通视频节点' }
   }
   const roleCheck = validateEdgeRole(source, target, role, edges, undefined, byId)
   if (!roleCheck.ok) return roleCheck
@@ -538,7 +560,12 @@ export function cloneLipSyncSettings(cfg: CanvasLipSyncSettings): CanvasLipSyncS
   }
 }
 
-/** 深拷贝节点 settings（含嵌套 lighting、lip_sync 与 stage3d 场景），避免撤销栈、剪贴板或队列之间共享可变引用。 */
+/** 深拷贝镜头运镜参数，避免撤销栈/剪贴板/工作流之间共享可变引用。 */
+export function cloneCameraControlSettings(cfg: CanvasCameraControlSettings): CanvasCameraControlSettings {
+  return { ...cfg }
+}
+
+/** 深拷贝节点 settings（含嵌套 lighting、lip_sync、camera_control 与 stage3d 场景），避免撤销栈、剪贴板或队列之间共享可变引用。 */
 export function cloneNodeSettings(settings: CanvasNodeSettings | undefined): CanvasNodeSettings {
   if (!settings) return {}
   const next: CanvasNodeSettings = { ...settings }
@@ -547,6 +574,12 @@ export function cloneNodeSettings(settings: CanvasNodeSettings | undefined): Can
   }
   if (settings.lip_sync) {
     next.lip_sync = cloneLipSyncSettings(settings.lip_sync)
+  }
+  if (settings.camera_control) {
+    next.camera_control = cloneCameraControlSettings(settings.camera_control)
+  }
+  if (settings.motion_brush) {
+    next.motion_brush = cloneMotionBrushSettings(settings.motion_brush)
   }
   if (settings.stage3d) {
     next.stage3d = cloneStage3DSettings(settings.stage3d)

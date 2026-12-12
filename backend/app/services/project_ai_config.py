@@ -36,7 +36,7 @@ from app.services.task_engine.drain import require_task_admission_open
 
 GrantIdentity = tuple[str, int]
 ModelSource = Literal["actor", "owner"]
-ProjectGenerationType = Literal["text", "image", "video", "audio", "lip_sync", "image_tool"]
+ProjectGenerationType = Literal["text", "image", "video", "audio", "lip_sync", "image_tool", "video_tool"]
 _GENERATION_TYPES = get_args(ProjectGenerationType)
 EmbeddingReason = Literal["owner_embedding_not_allowed", "embedding_config_missing"]
 PROJECT_MODEL_ABSENT = object()
@@ -226,7 +226,7 @@ def deserialize_project_model(
         raise _invalid_binding()
     model_type, source = payload["model_type"], payload["source"]
     if type(model_type) is not str or model_type not in (
-        "text", "image", "embedding", "video", "audio", "lip_sync", "image_tool",
+        "text", "image", "embedding", "video", "audio", "lip_sync", "image_tool", "video_tool",
     ):
         raise _invalid_binding()
     if type(source) is not str or source not in ("actor", "owner"):

@@ -29,6 +29,10 @@ import type {
   CanvasSplitGridOut,
   CanvasStage3DRenderOut,
   CanvasSummary,
+  CanvasVideoCapabilities,
+  CanvasVideoEnhanceCapabilities,
+  CanvasVideoEnhanceOut,
+  CanvasVideoEnhanceRequest,
   CanvasVideoEraseCapabilities,
   CanvasVideoEraseRequest,
   CanvasVideoLipSyncCapabilities,
@@ -156,6 +160,23 @@ export const canvasApi = {
       isCurrent,
     }),
 
+  videoEnhanceCapabilities: (canvasId: number, aiConfigId?: number | null) =>
+    api.get<CanvasVideoEnhanceCapabilities>(`${BASE}/canvases/${canvasId}/video-enhance/capabilities`, {
+      ai_config_id: aiConfigId ?? undefined,
+    }),
+
+  enhanceVideo: (
+    canvasId: number,
+    nodeId: string,
+    body: CanvasVideoEnhanceRequest,
+    isCurrent?: () => boolean,
+  ) =>
+    dramaWrite<CanvasVideoEnhanceOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/enhance-video`, {
+      method: 'POST',
+      body,
+      isCurrent,
+    }),
+
   lipSyncCapabilities: (canvasId: number, aiConfigId?: number | null) =>
     api.get<CanvasVideoLipSyncCapabilities>(`${BASE}/canvases/${canvasId}/lip-sync/capabilities`, {
       ai_config_id: aiConfigId ?? undefined,
@@ -271,6 +292,11 @@ export const canvasApi = {
 
   stage3dVideoCapabilities: (canvasId: number) =>
     api.get<Stage3DVideoCapabilities>(`${BASE}/canvases/${canvasId}/stage3d/video-capabilities`),
+
+  videoCapabilities: (canvasId: number, aiConfigId?: number | null) =>
+    api.get<CanvasVideoCapabilities>(`${BASE}/canvases/${canvasId}/video/capabilities`, {
+      ai_config_id: aiConfigId ?? undefined,
+    }),
 
   promoteResult: (
     canvasId: number,

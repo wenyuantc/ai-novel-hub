@@ -531,13 +531,22 @@ export type ProviderName =
   | 'elevenlabs'
   | 'self_hosted_image'
   | 'stability'
+  | 'self_hosted_video'
 
 /** off = 不发送思考参数 */
 /**
  * embedding = 向量模型（知识库与剧情记忆的语义检索；Anthropic 不支持）；audio = 音频（TTS/BGM/SFX）；lip_sync = 视频对口型；
- * image_tool = 图像后处理（专有抠图 / AI 超分，按次计价）
+ * image_tool = 图像后处理（专有抠图 / AI 超分，按次计价）；video_tool = 视频后处理（AI 超分 / 专有插帧，按秒计价）
  */
-export type ModelType = 'text' | 'image' | 'embedding' | 'video' | 'audio' | 'lip_sync' | 'image_tool'
+export type ModelType =
+  | 'text'
+  | 'image'
+  | 'embedding'
+  | 'video'
+  | 'audio'
+  | 'lip_sync'
+  | 'image_tool'
+  | 'video_tool'
 
 export type ThinkingLevel = 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 

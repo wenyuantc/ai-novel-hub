@@ -21,9 +21,13 @@ SLOT_MODEL_TYPE: dict[str, str] = {
     "lip_sync": "lip_sync",
     "image_remove_bg": "image_tool",
     "image_upscale": "image_tool",
+    "video_upscale": "video_tool",
+    "video_interpolate": "video_tool",
 }
 # 图像后处理（image_tool）按精修模式选择子槽位；类型不同，绝不回退图片主槽位。
 IMAGE_TOOL_SLOTS: dict[str, str] = {"remove_bg": "image_remove_bg", "upscale": "image_upscale"}
+# 视频后处理（video_tool）按增强操作选择子槽位；类型不同，绝不回退视频主槽位。
+VIDEO_TOOL_SLOTS: dict[str, str] = {"upscale": "video_upscale", "interpolate": "video_interpolate"}
 
 
 def _values(row: DramaCanvasModelPreference | None) -> dict[str, int | None]:
@@ -101,15 +105,20 @@ async def resolve_canvas_model_id(
     *,
     audio_mode: str | None = None,
     edit_mode: str | None = None,
+    enhance_operation: str | None = None,
 ) -> int | None:
     """读取操作账号在当前画布保存的有效配置 ID。
 
     音频按模式优先 audio_bgm/audio_sfx 并回退 audio；图像后处理（image_tool）只按精修模式读取
-    image_remove_bg / image_upscale 子槽位，不回退图片主槽位。
+    image_remove_bg / image_upscale 子槽位；视频后处理（video_tool）只按增强操作读取
+    video_upscale / video_interpolate 子槽位，绝不回退图片或视频主槽位。
     """
     if model_type == "image_tool":
         slot = IMAGE_TOOL_SLOTS.get(edit_mode or "")
         candidate_slots: list[str] = [slot] if slot is not None else []
+    elif model_type == "video_tool":
+        slot = VIDEO_TOOL_SLOTS.get(enhance_operation or "")
+        candidate_slots = [slot] if slot is not None else []
     elif model_type not in SLOT_MODEL_TYPE:
         return None
     elif model_type == "audio":

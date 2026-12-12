@@ -318,7 +318,7 @@ class BoundProvider:
 def _checked_binding(binding: ModelBinding) -> None:
     """校验内部 dataclass 结构；不会替代发送屏障内的数据库重验。"""
     if type(binding) is project_ai_config.ResolvedProjectModel:
-        if binding.model_type not in ("text", "image", "video", "audio", "lip_sync", "image_tool"):
+        if binding.model_type not in ("text", "image", "video", "audio", "lip_sync", "image_tool", "video_tool"):
             raise CollaborationSendBlocked()
         project_ai_config.serialize_project_model(binding)
     elif type(binding) is project_ai_config.ResolvedSharedEmbedding:

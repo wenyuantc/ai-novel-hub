@@ -16,24 +16,35 @@ export const CANVAS_MODEL_SLOTS = [
   'lip_sync',
   'image_remove_bg',
   'image_upscale',
+  'video_upscale',
+  'video_interpolate',
 ] as const
 export type CanvasModelSlot = (typeof CANVAS_MODEL_SLOTS)[number]
 
 /** 图像工坊专有后处理引擎（抠图 / 超分）的子槽位，类型为 image_tool，不作为独立主槽位展示。 */
 export type ImageToolSlot = 'image_remove_bg' | 'image_upscale'
 export type ImageToolOperation = 'remove_bg' | 'upscale'
-/** 槽位实际要求的配置类型：主槽位类型或图像后处理 image_tool。 */
-export type CanvasSlotModelType = CanvasModelType | 'image_tool'
+/** 视频后期增强专有引擎（AI 超分 / 云端插帧）的子槽位，类型为 video_tool，不作为独立主槽位展示。 */
+export type VideoToolSlot = 'video_upscale' | 'video_interpolate'
+export type VideoToolOperation = 'upscale' | 'interpolate'
+/** 槽位实际要求的配置类型：主槽位类型、图像后处理 image_tool 或视频后处理 video_tool。 */
+export type CanvasSlotModelType = CanvasModelType | 'image_tool' | 'video_tool'
 
 export function slotModelType(slot: CanvasModelSlot): CanvasSlotModelType {
   if (slot === 'audio_bgm' || slot === 'audio_sfx') return 'audio'
   if (slot === 'image_remove_bg' || slot === 'image_upscale') return 'image_tool'
+  if (slot === 'video_upscale' || slot === 'video_interpolate') return 'video_tool'
   return slot
 }
 
 /** 精修模式对应的图像后处理子槽位。 */
 export function imageToolSlotFor(operation: ImageToolOperation): ImageToolSlot {
   return operation === 'remove_bg' ? 'image_remove_bg' : 'image_upscale'
+}
+
+/** 视频后期增强操作对应的视频后处理子槽位。 */
+export function videoToolSlotFor(operation: VideoToolOperation): VideoToolSlot {
+  return operation === 'upscale' ? 'video_upscale' : 'video_interpolate'
 }
 
 export type CanvasModelInstances = Partial<Record<CanvasModelSlot, string | null>>
@@ -48,6 +59,8 @@ export interface CanvasModelIds {
   lip_sync: number | null
   image_remove_bg?: number | null
   image_upscale?: number | null
+  video_upscale?: number | null
+  video_interpolate?: number | null
   instances?: CanvasModelInstances
 }
 
@@ -103,8 +116,12 @@ function unavailableReason(binding: CanvasModelBinding, slot: CanvasModelSlot): 
           : slot === 'image_remove_bg'
             ? '抠图模型'
             : slot === 'image_upscale'
-              ? '超分模型'
-              : '顶部已保存的模型'
+              ? '图像超分模型'
+              : slot === 'video_upscale'
+                ? '视频超分模型'
+                : slot === 'video_interpolate'
+                  ? '视频插帧模型'
+                  : '顶部已保存的模型'
     return `${label}配置已变更或不可确认，请先在画布顶部重新读取或清除该类型模型选择。`
   }
   return binding.saving
@@ -263,4 +280,61 @@ export function previewImageToolConfig(
   if (explicitConfigId != null) return pick(explicitConfigId)
   if (canvasSlotConfigId != null) return pick(canvasSlotConfigId)
   return toolConfigs.find((cfg) => cfg.model_type === 'image_tool' && cfg.is_default) ?? null
+}
+
+/**
+ * 解析视频后期增强（AI 超分 / 云端插帧）实际使用的视频后处理配置（与服务端 start_video_enhance 顺序一致）：
+ * 显式选择 > 画布顶部对应子槽位（video_upscale / video_interpolate）> 本人默认 video_tool > 作者授权默认模型。
+ * 严禁读取视频节点的 settings.ai_config_id，也绝不回退视频生成主槽位。
+ */
+export function resolveVideoToolModel(
+  explicitConfigId: number | null | undefined,
+  operation: VideoToolOperation,
+  binding: CanvasModelBinding,
+  catalog: readonly AIConfig[],
+  options: { ownerFallback?: boolean } = {},
+): ResolvedCanvasTaskModel {
+  if (explicitConfigId != null) {
+    const seen = catalog.find((cfg) => cfg.id === explicitConfigId)
+    if (!seen) {
+      return { ok: false, reason: '所选视频后处理模型已不存在，请刷新模型列表后重新选择。' }
+    }
+    if (seen.model_type !== 'video_tool') {
+      return { ok: false, reason: '所选配置不是视频后处理模型，请选择「视频后处理」类型的模型配置。' }
+    }
+    return { ok: true, source: 'node', aiConfigId: seen.id, expectedInstanceKey: seen.instance_key }
+  }
+  const slot = videoToolSlotFor(operation)
+  const slotId = binding.configFor(slot)
+  if (!binding.ready || slotId === undefined) {
+    return { ok: false, reason: unavailableReason(binding, slot) }
+  }
+  if (slotId != null) {
+    return { ok: true, source: 'canvas', aiConfigId: slotId, expectedInstanceKey: binding.instanceFor?.(slot) }
+  }
+  const fallback = catalog.find((cfg) => cfg.model_type === 'video_tool' && cfg.is_default)
+  if (!fallback) {
+    const hasOwn = catalog.some((cfg) => cfg.model_type === 'video_tool')
+    if (!hasOwn && options.ownerFallback) {
+      return { ok: true, source: 'default', aiConfigId: null }
+    }
+    return {
+      ok: false,
+      reason: '尚未配置「视频后处理」模型：可前往「模型配置」添加自托管或兼容视频后处理服务，或在顶部「超分/插帧」中指定。',
+    }
+  }
+  return { ok: true, source: 'default', aiConfigId: fallback.id, expectedInstanceKey: fallback.instance_key }
+}
+
+/** 界面展示用：视频后期增强在未手动选择时实际会采用的 video_tool 配置（子槽位 > 默认）。 */
+export function previewVideoToolConfig(
+  explicitConfigId: number | null | undefined,
+  canvasSlotConfigId: number | null | undefined,
+  videoToolConfigs: readonly AIConfig[],
+): AIConfig | null {
+  const pick = (id: number | null | undefined) =>
+    id != null ? (videoToolConfigs.find((cfg) => cfg.id === id && cfg.model_type === 'video_tool') ?? null) : null
+  if (explicitConfigId != null) return pick(explicitConfigId)
+  if (canvasSlotConfigId != null) return pick(canvasSlotConfigId)
+  return videoToolConfigs.find((cfg) => cfg.model_type === 'video_tool' && cfg.is_default) ?? null
 }

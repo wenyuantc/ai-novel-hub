@@ -56,7 +56,8 @@ class AiModelPrice(Base):
             "AND output_price_nano IS NULL AND image_price_nano IS NULL) OR "
             "((model_type = 'image' OR model_type = 'image_tool') AND image_price_nano IS NOT NULL "
             "AND input_price_nano IS NULL AND output_price_nano IS NULL)) AND video_price_nano IS NULL) OR "
-            "(model_type IN ('video', 'lip_sync') AND video_price_nano IS NOT NULL AND image_price_nano IS NULL "
+            "(model_type IN ('video', 'lip_sync', 'video_tool') AND video_price_nano IS NOT NULL "
+            "AND image_price_nano IS NULL "
             "AND input_price_nano IS NULL AND output_price_nano IS NULL)) "
             "AND audio_char_price_nano IS NULL AND audio_second_price_nano IS NULL AND audio_call_price_nano IS NULL "
             "OR (model_type = 'audio' AND input_price_nano IS NULL AND output_price_nano IS NULL "
@@ -142,7 +143,7 @@ class AiUsageCall(Base):
         CheckConstraint("length(id) = 36", name="id_length"),
         CheckConstraint("project_id IS NULL OR had_project", name="project_origin"),
         CheckConstraint(
-            "model_type IN ('text', 'embedding', 'image', 'video', 'audio', 'lip_sync', 'image_tool')",
+            "model_type IN ('text', 'embedding', 'image', 'video', 'audio', 'lip_sync', 'image_tool', 'video_tool')",
             name="model_type",
         ),
         CheckConstraint("currency IN ('CNY', 'USD')", name="currency"),
@@ -171,12 +172,12 @@ class AiUsageCall(Base):
         ),
         CheckConstraint(
             "video_seconds IS NULL OR "
-            f"(model_type IN ('video', 'lip_sync') AND video_seconds BETWEEN 0 AND {MAX_VIDEO_SECONDS})",
+            f"(model_type IN ('video', 'lip_sync', 'video_tool') AND video_seconds BETWEEN 0 AND {MAX_VIDEO_SECONDS})",
             name="video_seconds",
         ),
         CheckConstraint(
             "price_video_nano IS NULL OR "
-            f"(model_type IN ('video', 'lip_sync') AND price_video_nano BETWEEN 0 AND {MAX_RATE_NANO})",
+            f"(model_type IN ('video', 'lip_sync', 'video_tool') AND price_video_nano BETWEEN 0 AND {MAX_RATE_NANO})",
             name="price_video_nano",
         ),
         CheckConstraint(

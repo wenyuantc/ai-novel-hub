@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { modelTypesFor, providersFor } from '../api/aiConfigs'
 import type { AIConfig } from '../api/types'
 import {
   AI_CONFIG_COPY_SUFFIX,
@@ -107,7 +108,10 @@ describe('模型配置复制纯逻辑', () => {
     expect(apiKeyPlaceholder({ mode: 'copy', source: normal })).toBe('留空复用原 Key')
     expect(apiKeyPlaceholder({ mode: 'copy', source: empty })).toBe('sk-...')
 
-    // 对口型提供方：云端 kling / sync 强制要求 Key，自托管 self_hosted_lipsync 允许留空
+    // 对口型与视频提供方：可灵同时支持 video 与 lip_sync，且强制要求 Key；自托管允许留空
+    expect(modelTypesFor('kling')).toEqual(['video', 'lip_sync'])
+    expect(providersFor('video')).toContain('kling')
+    expect(providersFor('lip_sync')).toContain('kling')
     expect(allowsEmptyApiKey('self_hosted_lipsync')).toBe(true)
     expect(allowsEmptyApiKey('kling')).toBe(false)
     expect(allowsEmptyApiKey('sync')).toBe(false)
@@ -123,6 +127,13 @@ describe('模型配置复制纯逻辑', () => {
     expect(apiKeyPlaceholder({ mode: 'create' }, 'self_hosted_image')).toBe('无鉴权可留空')
     expect(apiKeyHint({ mode: 'create' }, 'stability', 'image_tool')).toContain('Stability')
     expect(apiKeyHint({ mode: 'create' }, 'openai_compat', 'image_tool')).toContain('图像后处理')
+
+    // 视频后处理：自托管允许空 Key，OpenAI 兼容视频后处理按通用协议 v1 提示
+    expect(allowsEmptyApiKey('self_hosted_video')).toBe(true)
+    expect(isApiKeyRequired({ mode: 'create' }, 'self_hosted_video')).toBe(false)
+    expect(apiKeyPlaceholder({ mode: 'create' }, 'self_hosted_video')).toBe('无鉴权可留空')
+    expect(apiKeyHint({ mode: 'create' }, 'self_hosted_video', 'video_tool')).toContain('自托管')
+    expect(apiKeyHint({ mode: 'create' }, 'openai_compat', 'video_tool')).toContain('视频后处理')
   })
 
   it('buildCreateConfigPayload 正确区分沿用原 Key、覆盖新 Key 与非文本参数清理', () => {

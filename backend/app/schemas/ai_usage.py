@@ -120,7 +120,9 @@ class UsageSummary(BaseModel):
     # image_count 仅统计图片生成张数；图像后处理（image_tool）的处理次数单独汇总。
     image_count: int
     image_tool_count: int = 0
+    # video_seconds 仅统计视频生成与对口型秒数；视频后处理（video_tool）秒数单独汇总。
     video_seconds: int
+    video_tool_seconds: int = 0
     audio_chars: int = 0
     audio_duration_ms: int = 0
     audio_calls: int = 0

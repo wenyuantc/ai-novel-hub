@@ -855,9 +855,9 @@ class CanvasHandler:
             if settings.get("duration_seconds") is not None:
                 duration_seconds = int(settings["duration_seconds"])
             else:
-                lo, hi = caps.durations
+                allowed = caps.effective_durations()
                 default_sec = 4 if cfg.provider == "openai_compat" else 5
-                duration_seconds = default_sec if lo <= default_sec <= hi else lo
+                duration_seconds = default_sec if default_sec in allowed else allowed[0]
             if not limits.shot_duration_min_seconds <= duration_seconds <= limits.shot_duration_max_seconds:
                 raise BadRequestError(
                     f"分镜时长必须在 {limits.shot_duration_min_seconds} 到 {limits.shot_duration_max_seconds} 秒之间"
@@ -868,19 +868,39 @@ class CanvasHandler:
             generate_audio = settings.get("generate_audio")
             if generate_audio is None:
                 generate_audio = True
+            v2v_videos = [
+                item for item in assembled.video_nodes if item.get("role") in ("motion_ref", "style_ref")
+            ]
             video_input_dict: dict = {
                 "prompt": assembled.prompt,
                 "duration_seconds": duration_seconds,
                 "aspect_ratio": aspect_ratio,
                 "resolution": resolution,
                 "image_ids": [item["media_object_id"] for item in assembled.image_nodes],
+                "video_ids": [item["media_object_id"] for item in v2v_videos],
                 "audio_ids": [item["media_object_id"] for item in assembled.audio_nodes],
                 "generate_audio": bool(generate_audio),
             }
+            if v2v_videos:
+                video_input_dict["video_role"] = v2v_videos[0]["role"]
             if assembled.first_frame_node is not None:
                 video_input_dict["first_frame_id"] = assembled.first_frame_node["media_object_id"]
             if assembled.last_frame_node is not None:
                 video_input_dict["last_frame_id"] = assembled.last_frame_node["media_object_id"]
+            if isinstance(settings.get("camera_control"), dict) and settings["camera_control"].get("preset") != "none":
+                video_input_dict["camera_control"] = settings["camera_control"]
+            if settings.get("motion_strength") is not None:
+                video_input_dict["motion_strength"] = float(settings["motion_strength"])
+            if settings.get("video_quality_mode") in ("std", "pro"):
+                video_input_dict["quality_mode"] = settings["video_quality_mode"]
+            if isinstance(settings.get("negative_prompt"), str) and settings["negative_prompt"].strip():
+                video_input_dict["negative_prompt"] = settings["negative_prompt"].strip()
+            if settings.get("character_orientation") in ("video", "image"):
+                video_input_dict["character_orientation"] = settings["character_orientation"]
+            if settings.get("subject_binding") is True:
+                video_input_dict["subject_binding"] = True
+            if isinstance(settings.get("motion_brush"), dict) and settings["motion_brush"].get("regions"):
+                video_input_dict["motion_brush"] = settings["motion_brush"]
             inputs = VideoInputs.parse(video_input_dict)
             try:
                 provider.validate(

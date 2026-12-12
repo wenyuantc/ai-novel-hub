@@ -2,9 +2,9 @@
 
 import asyncio
 from contextlib import aclosing
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
 
 from app.ai.images import MAX_COVER_BYTES
 from app.ai.providers.base import ImageInput
@@ -28,6 +28,23 @@ class VideoInputs(BaseModel):
     video_ids: list[ObjectId] = Field(default_factory=list, max_length=16)
     audio_ids: list[ObjectId] = Field(default_factory=list, max_length=16)
     generate_audio: bool = True
+    video_role: Literal["motion_ref", "style_ref"] | None = None
+    camera_control: dict[str, Any] | None = None
+    motion_strength: float | None = Field(default=None, ge=0.0, le=1.0, allow_inf_nan=False)
+    quality_mode: Literal["std", "pro"] | None = None
+    negative_prompt: str = Field(default="", max_length=2000)
+    character_orientation: Literal["video", "image"] | None = None
+    subject_binding: bool = False
+    motion_brush: dict[str, Any] | None = None
+
+    @field_validator("motion_strength", mode="before")
+    @classmethod
+    def _reject_bool_motion_strength(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("motion_strength 不能为布尔值")
+        if isinstance(value, int):
+            return float(value)
+        return value
 
     @classmethod
     def parse(cls, value):
@@ -99,4 +116,12 @@ class VideoInputs(BaseModel):
             generate_audio=self.generate_audio,
             video_urls=tuple(urls["video"]),
             audio_urls=tuple(urls["audio"]),
+            video_role=self.video_role,
+            camera_control=self.camera_control,
+            motion_strength=self.motion_strength,
+            quality_mode=self.quality_mode,
+            negative_prompt=self.negative_prompt,
+            character_orientation=self.character_orientation,
+            subject_binding=self.subject_binding,
+            motion_brush=self.motion_brush,
         )

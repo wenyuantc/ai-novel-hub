@@ -8,6 +8,7 @@ from app.plugins.drama.canvas_export_handler import CanvasExportHandler
 from app.plugins.drama.canvas_handler import CanvasHandler
 from app.plugins.drama.canvas_lip_sync_handler import CanvasLipSyncHandler
 from app.plugins.drama.canvas_transfer import CANVAS_TRANSFER_RULES
+from app.plugins.drama.canvas_video_enhance_handler import CanvasVideoEnhanceHandler
 from app.plugins.drama.canvas_video_erase_handler import CanvasVideoEraseHandler
 from app.plugins.drama.handlers import DramaHandler
 from app.plugins.drama.image_handler import ImageHandler
@@ -35,6 +36,7 @@ MANIFEST = PluginManifest(
         CanvasHandler(),
         CanvasExportHandler(),
         CanvasVideoEraseHandler(),
+        CanvasVideoEnhanceHandler(),
         CanvasLipSyncHandler(),
     ),
     transfer_rules=TRANSFER_RULES + CANVAS_TRANSFER_RULES,

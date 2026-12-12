@@ -1,10 +1,12 @@
 /** 画布空间排布与子图/工作流纯逻辑（零外部图库依赖，可直接单测）。 */
 
 import { cloneLightingSettings } from './lighting'
+import { cloneMotionBrushSettings } from './motionBrush'
 import {
   MAX_GROUPS_PER_CANVAS,
   MAX_NODES_PER_CANVAS,
   canAcceptIncoming,
+  cloneCameraControlSettings,
   cloneLipSyncSettings,
   cloneNodeSettings,
   createNodeId,
@@ -727,6 +729,27 @@ export function extractWorkflowGraph(
         }
         if (n.settings.lip_sync) {
           cleanedSettings.lip_sync = cloneLipSyncSettings(n.settings.lip_sync)
+        }
+        if (n.settings.camera_control) {
+          cleanedSettings.camera_control = cloneCameraControlSettings(n.settings.camera_control)
+        }
+        if (n.settings.motion_strength !== undefined) {
+          cleanedSettings.motion_strength = n.settings.motion_strength
+        }
+        if (n.settings.video_quality_mode) {
+          cleanedSettings.video_quality_mode = n.settings.video_quality_mode
+        }
+        if (n.settings.negative_prompt) {
+          cleanedSettings.negative_prompt = n.settings.negative_prompt
+        }
+        if (n.settings.character_orientation) {
+          cleanedSettings.character_orientation = n.settings.character_orientation
+        }
+        if (n.settings.subject_binding !== undefined) {
+          cleanedSettings.subject_binding = n.settings.subject_binding
+        }
+        if (n.settings.motion_brush) {
+          cleanedSettings.motion_brush = cloneMotionBrushSettings(n.settings.motion_brush)
         }
       }
       if (normalizedType === 'audio') {

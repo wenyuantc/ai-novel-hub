@@ -22,8 +22,14 @@ class VolcengineVideo(VideoProvider):
         )
         if _is_25(name):
             images, clips = (10, 5) if "flash" in name else (30, 10)
-            return VideoCapabilities(images, (4, 30), resolutions, RATIOS, True, clips, clips, True, True)
-        return VideoCapabilities(9, (4, 15), resolutions, RATIOS, True, 3, 3, True, True)
+            return VideoCapabilities(
+                images, (4, 30), resolutions, RATIOS, True, clips, clips, True, True,
+                supports_motion_ref=True, supports_style_ref=True,
+            )
+        return VideoCapabilities(
+            9, (4, 15), resolutions, RATIOS, True, 3, 3, True, True,
+            supports_motion_ref=True, supports_style_ref=True,
+        )
 
     def validate(self, request):
         super().validate(request)

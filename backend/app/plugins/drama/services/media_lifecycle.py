@@ -30,7 +30,7 @@ async def require_shot_media_not_used_by_lip_sync(
         await db.scalars(
             select(Task).where(
                 Task.project_id == project_id,
-                Task.kind == "drama.canvas_lip_sync",
+                Task.kind.in_(("drama.canvas_lip_sync", "drama.canvas_video_enhance")),
                 Task.status.in_(("queued", "running", "paused")),
             )
         )
@@ -44,15 +44,16 @@ async def require_shot_media_not_used_by_lip_sync(
             or (shot_videos and payload.get("source_shot_video_id") in shot_videos)
             or (media_ids and payload.get("source_video_object_id") in media_ids)
         ):
-            raise ConflictError("该分镜视频正被画布对口型任务使用，请先取消对口型任务后再删除或替换")
+            label = "视频画质增强" if task.kind == "drama.canvas_video_enhance" else "对口型"
+            raise ConflictError(f"该分镜视频正被画布{label}任务使用，请先取消{label}任务后再删除或替换")
 
-    # 若存在尚未收尾的可续等外部对口型台账（created/submitting/submitted），同样保护真实源媒体不被回收。
+    # 若存在尚未收尾的可续等外部对口型/视频后处理台账（created/submitting/submitted），同样保护真实源媒体不被回收。
     if media_ids:
         jobs = list(
             await db.scalars(
                 select(AiExternalJob).where(
                     AiExternalJob.project_id == project_id,
-                    AiExternalJob.kind == "lip_sync",
+                    AiExternalJob.kind.in_(("lip_sync", "video_tool")),
                     AiExternalJob.state.in_(("created", "submitting", "submitted")),
                 )
             )
@@ -61,7 +62,8 @@ async def require_shot_media_not_used_by_lip_sync(
             req = job.request if isinstance(job.request, dict) else {}
             inputs = req.get("inputs") if isinstance(req.get("inputs"), dict) else {}
             if inputs.get("video_object_id") in media_ids:
-                raise ConflictError("该分镜视频正被可续等的画布对口型任务引用，请先取消任务后再删除或替换")
+                label = "视频画质增强" if job.kind == "video_tool" else "对口型"
+                raise ConflictError(f"该分镜视频正被可续等的画布{label}任务引用，请先取消任务后再删除或替换")
 
 
 async def require_idle(db, project_id, *, series_id=None, episode_ids=None, shot_ids=None):

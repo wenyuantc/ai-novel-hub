@@ -13,6 +13,7 @@ export const dramaPlugin: FeaturePlugin = {
     'drama.prompts': { label: '生成短剧提示词', collaboratorStream: true },
     'drama.canvas': { label: '画布节点生成', collaboratorStream: true },
     'drama.canvas_lip_sync': { label: '画布视频对口型', collaboratorStream: true },
+    'drama.canvas_video_enhance': { label: '画布视频画质增强', collaboratorStream: true },
   },
   project: [
     {

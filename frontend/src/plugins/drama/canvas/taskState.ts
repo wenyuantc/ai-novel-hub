@@ -44,13 +44,14 @@ export function isCurrentCanvasTask(
   return (
     (task.kind === 'drama.canvas' ||
       task.kind === 'drama.canvas_video_erase' ||
+      task.kind === 'drama.canvas_video_enhance' ||
       task.kind === 'drama.canvas_lip_sync') &&
     scope?.series_id === seriesId &&
     scope?.canvas_id === canvasId
   )
 }
 
-/** 擦除包含无需 AI 的本地任务；普通生成与对口型均需同时具备编辑与 AI 权限，实际执行权限由后端复验。 */
+/** 擦除与视频增强均包含无需 AI 的本地 FFmpeg 任务；普通生成与对口型均需同时具备编辑与 AI 权限，实际执行权限由后端复验。 */
 export function canFollowCanvasTask(
   task: Pick<Task, 'kind'>,
   access: { canEdit: boolean; canUseAI: boolean },
@@ -58,6 +59,7 @@ export function canFollowCanvasTask(
   return (
     access.canEdit &&
     (task.kind === 'drama.canvas_video_erase' ||
+      task.kind === 'drama.canvas_video_enhance' ||
       ((task.kind === 'drama.canvas' || task.kind === 'drama.canvas_lip_sync') && access.canUseAI))
   )
 }
@@ -95,7 +97,7 @@ export function matchTaskToNodeIds(
   if (!targetId) return []
   const target = nodes.find((node) => node.id === targetId)!
   const result = target.latest_result?.task_id === task.id ? target.latest_result : target.current_result
-  if (task.kind === 'drama.canvas_video_erase') {
+  if (task.kind === 'drama.canvas_video_erase' || task.kind === 'drama.canvas_video_enhance') {
     const sourceId = result?.params?.from_node_id
     if (typeof sourceId !== 'string' || !nodes.some((node) => node.id === sourceId)) return [targetId]
     return [...new Set([targetId, sourceId])]

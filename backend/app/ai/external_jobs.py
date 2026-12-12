@@ -17,7 +17,9 @@ from app.ai.providers.base import AIProviderError
 from app.ai.providers.dispatch_hooks import DispatchHooks, use_dispatch_hooks
 from app.ai.providers.lip_sync import LipSyncTransientError, build_lip_sync_provider
 from app.ai.providers.video import VideoTransientError, build_video_provider
+from app.ai.providers.video_tool import VideoToolTransientError, build_video_tool_provider
 from app.ai.video_job_inputs import VideoInputs
+from app.ai.video_tool_job_inputs import VideoToolInputs
 from app.core.errors import AppError, BadRequestError, ConflictError, NotFoundError
 from app.media import service as media
 from app.models import AIConfig, Project, Task
@@ -29,7 +31,7 @@ from app.services.ai_usage_storage import UsageCallIdentity, as_utc
 from app.services.task_engine.execution_identity import TaskExecutionIdentity, matches_running, require_write_execution
 from app.services.task_engine.registry import TaskContext
 
-ExternalJobKind = Literal["video", "lip_sync"]
+ExternalJobKind = Literal["video", "lip_sync", "video_tool"]
 
 _POLL_INTERVAL = 10
 _MULTIPART_WATCH_INTERVAL = 0.5
@@ -39,22 +41,33 @@ _UNKNOWN = "厂商任务号尚未确认，请在厂商控制台核对后再发�
 
 
 def _kind_label(kind: str) -> str:
-    return "对口型" if kind == "lip_sync" else "视频"
+    if kind == "lip_sync":
+        return "对口型"
+    if kind == "video_tool":
+        return "视频后处理"
+    return "视频"
+
+
+def _kind_code_prefix(kind: str) -> str:
+    if kind in ("lip_sync", "video_tool"):
+        return kind
+    return "video"
 
 
 def check_retryable_state(job: AiExternalJob) -> Literal["created", "submitted", "succeeded"]:
     """显式校验外部台账是否可安全续跑；防止对未确认提交或不可恢复终态重入。"""
     if job.state in ("created", "submitted", "succeeded"):
         return job.state  # type: ignore[return-value]
+    prefix = _kind_code_prefix(job.kind)
     if job.state == "submitting":
         raise ConflictError(
             _UNKNOWN,
-            extra={"code": "lip_sync_submit_unconfirmed" if job.kind == "lip_sync" else "video_submit_unconfirmed"},
+            extra={"code": f"{prefix}_submit_unconfirmed"},
         )
     label = _kind_label(job.kind)
     raise ConflictError(
         f"原{label}任务已结束，请重新发起新的{label}任务",
-        extra={"code": "lip_sync_job_terminal" if job.kind == "lip_sync" else "video_job_terminal"},
+        extra={"code": f"{prefix}_job_terminal"},
     )
 
 
@@ -76,12 +89,16 @@ def _identity(job: AiExternalJob, execution=None):
 
 
 def _parse_inputs(kind: str, raw: dict):
-    return LipSyncInputs.parse(raw) if kind == "lip_sync" else VideoInputs.parse(raw)
+    if kind == "lip_sync":
+        return LipSyncInputs.parse(raw)
+    if kind == "video_tool":
+        return VideoToolInputs.parse(raw)
+    return VideoInputs.parse(raw)
 
 
 async def _validate_input_references(db: AsyncSession, kind: str, args, *, actor_id: int, project_id: int | None,
                                      provider: str, model: str) -> None:
-    if kind == "lip_sync":
+    if kind in ("lip_sync", "video_tool"):
         async for _ in args.references(db, actor_id, project_id, provider, model):
             pass
     else:
@@ -104,7 +121,7 @@ async def create_job(
     source_kind: str = "ai.video_probe",
 ) -> str:
     """与任务受理同事务；私有配置只能归发起人，作品配置必须携带服务端冻结绑定。"""
-    if kind not in ("video", "lip_sync"):
+    if kind not in ("video", "lip_sync", "video_tool"):
         raise BadRequestError("不支持的外部任务类型")
     label = _kind_label(kind)
     args = _parse_inputs(kind, request)
@@ -176,6 +193,14 @@ def _provider(ctx: TaskContext, cfg: AIConfig, kind: str = "video"):
     api_key = ctx.cipher.decrypt(cfg.api_key_enc)
     if kind == "lip_sync":
         return build_lip_sync_provider(
+            cfg.provider,
+            api_key,
+            cfg.base_url,
+            ctx.settings.ai_request_timeout,
+            allow_private=ctx.settings.allow_private_ai_endpoints,
+        )
+    if kind == "video_tool":
+        return build_video_tool_provider(
             cfg.provider,
             api_key,
             cfg.base_url,
@@ -305,7 +330,7 @@ async def _verify_multipart_pre_upload(ctx, execution, job_id: str) -> None:
     async with ctx.sessionmaker() as db:
         job = await _job(db, execution, job_id)
         if job.state != "submitting":
-            raise ConflictError("对口型任务提交状态已变化")
+            raise ConflictError(f"{_kind_label(job.kind)}任务提交状态已变化")
         await _config(db, ctx, job)
         args = _parse_inputs(job.kind, job.request["inputs"])
         await _validate_input_references(
@@ -333,7 +358,7 @@ async def _watch_multipart_guard(ctx, execution, job_id: str) -> None:
         async with ctx.sessionmaker() as db:
             job = await _job(db, execution, job_id, for_update=False)
             if job.state != "submitting":
-                raise ConflictError("对口型任务状态已变化")
+                raise ConflictError(f"{_kind_label(job.kind)}任务状态已变化")
             await _config(db, ctx, job)
 
 
@@ -354,7 +379,7 @@ async def _submit(ctx, execution, job_id, provider, request, *, kind: str = "vid
         remaining = max(1.0, (as_utc(job.deadline_at) - now).total_seconds())
         await db.commit()
 
-    use_multipart = kind == "lip_sync" and provider.uses_multipart_upload(request)
+    use_multipart = kind in ("lip_sync", "video_tool") and provider.uses_multipart_upload(request)
     try:
         if use_multipart:
             # 流式大文件上传绝不长持 DB 锁：前置短事务核验后释放锁，并由并行守卫实时监听取消与撤权。
@@ -372,7 +397,7 @@ async def _submit(ctx, execution, job_id, provider, request, *, kind: str = "vid
                     if watch_task in done:
                         # 守卫先退出意味着触发取消、撤权或配置变化，强制中止上传并抛出原异常。
                         watch_task.result()
-                        raise ConflictError("对口型任务状态已变化")
+                        raise ConflictError(f"{_kind_label(kind)}任务状态已变化")
                     external_id = submit_task.result()
             finally:
                 for task_item in (submit_task, watch_task):
@@ -383,12 +408,12 @@ async def _submit(ctx, execution, job_id, provider, request, *, kind: str = "vid
             async with asyncio.timeout(remaining), _dispatch(ctx, execution, job_id, "submitting"):
                 external_id = await provider.submit(request)
     except TimeoutError:
-        code = "lip_sync_timeout" if kind == "lip_sync" else "video_timeout"
+        code = f"{_kind_code_prefix(kind)}_timeout"
         await _fail(ctx, execution, job_id, code, f"提交{_kind_label(kind)}任务超时。{_UNKNOWN}", state="expired")
     except AIEndpointError:
         raise
     except AIProviderError as exc:
-        code = "lip_sync_submit_failed" if kind == "lip_sync" else "video_submit_failed"
+        code = f"{_kind_code_prefix(kind)}_submit_failed"
         await _fail(ctx, execution, job_id, code, f"{exc}。{_UNKNOWN}")
 
     # 收据必须在后续业务动作之前保存。执行者可能刚失去租约；只允许补记一次厂商返回的事实。
@@ -409,7 +434,9 @@ async def _submit(ctx, execution, job_id, provider, request, *, kind: str = "vid
                 update(AiExternalJob)
                 .where(
                     AiExternalJob.id == job_id,
-                    AiExternalJob.error_code.in_(("video_cancel_unconfirmed", "lip_sync_cancel_unconfirmed")),
+                    AiExternalJob.error_code.in_(
+                        ("video_cancel_unconfirmed", "lip_sync_cancel_unconfirmed", "video_tool_cancel_unconfirmed")
+                    ),
                     AiExternalJob.external_id.is_(None),
                 )
                 .values(
@@ -564,6 +591,32 @@ async def _drive_one(ctx, job_id, execution, emit):
                 await _fail(
                     ctx, execution, job_id, "lip_sync_timeout", f"准备或提交对口型任务超时。{_UNKNOWN}", state="expired"
                 )
+        elif kind == "video_tool":
+            parsed = VideoToolInputs.parse(job_inputs)
+            try:
+                async with asyncio.timeout(remaining):
+                    await emit("正在准备待增强视频素材", 3)
+                    async with parsed.open_request(
+                        ctx.sessionmaker,
+                        model=job_model,
+                        actor=job_actor,
+                        project=job_project,
+                        provider=job_provider,
+                        media_dir=ctx.settings.media_dir,
+                        job_id=job_id,
+                        execution_key=execution.execution_key,
+                    ) as request:
+                        await emit("正在向视频后处理服务提交任务", 5)
+                        await _submit(ctx, execution, job_id, provider, request, kind="video_tool")
+            except TimeoutError:
+                await _fail(
+                    ctx,
+                    execution,
+                    job_id,
+                    "video_tool_timeout",
+                    f"准备或提交视频后处理任务超时。{_UNKNOWN}",
+                    state="expired",
+                )
         else:
             async with ctx.sessionmaker() as db:
                 request = await VideoInputs.parse(job_inputs).to_request(
@@ -581,17 +634,17 @@ async def _drive_one(ctx, job_id, execution, emit):
             remaining = (as_utc(job.deadline_at) - datetime.now(UTC)).total_seconds()
             external_id = job.external_id
         if remaining <= 0:
-            timeout_code = "lip_sync_timeout" if kind == "lip_sync" else "video_timeout"
+            timeout_code = f"{_kind_code_prefix(kind)}_timeout"
             await _fail(ctx, execution, job_id, timeout_code, f"等待{label}生成超时", state="expired")
         try:
             async with asyncio.timeout(remaining), _dispatch(ctx, execution, job_id, "submitted"):
                 poll = await provider.poll(external_id)
-        except (VideoTransientError, LipSyncTransientError, TimeoutError):
+        except (VideoTransientError, LipSyncTransientError, VideoToolTransientError, TimeoutError):
             failures += 1
         else:
             failures = 0
             if poll.state == "failed":
-                fail_code = "lip_sync_provider_failed" if kind == "lip_sync" else "video_provider_failed"
+                fail_code = f"{_kind_code_prefix(kind)}_provider_failed"
                 await _fail(ctx, execution, job_id, fail_code, poll.error_message or f"厂商{label}处理失败")
             if poll.state == "succeeded":
                 await emit(f"正在保存{label}结果视频", 95)
@@ -600,7 +653,7 @@ async def _drive_one(ctx, job_id, execution, emit):
                     async with asyncio.timeout(max(0, remaining)):
                         return await _publish(ctx, execution, job_id, provider, poll)
                 except TimeoutError:
-                    timeout_code = "lip_sync_timeout" if kind == "lip_sync" else "video_timeout"
+                    timeout_code = f"{_kind_code_prefix(kind)}_timeout"
                     await _fail(ctx, execution, job_id, timeout_code, f"下载或保存{label}视频超时", state="expired")
             progress = min(94, max(5, poll.progress or 5))
             async with ctx.sessionmaker() as db:
@@ -608,7 +661,10 @@ async def _drive_one(ctx, job_id, execution, emit):
                 if job.state == "submitted" and job.progress != progress:
                     job.progress = progress
                     await db.commit()
-            await emit(f"等待厂商生成{label}" if kind == "lip_sync" else "等待厂商生成视频", progress)
+            await emit(
+                f"等待服务处理{label}" if kind in ("lip_sync", "video_tool") else "等待厂商生成视频",
+                progress,
+            )
         delay = min(30, _POLL_INTERVAL * 2 ** min(failures, 3)) * random.uniform(0.9, 1.1)
         await asyncio.sleep(min(delay, max(0, (as_utc(job.deadline_at) - datetime.now(UTC)).total_seconds())))
 
@@ -634,12 +690,12 @@ async def drive(
                     row = await _job(db, execution, job_id)
                     label = _kind_label(row.kind)
                     detail = f"作者共享{label}模型接口不可用，请联系作者" if row.payer_id != row.actor_id else str(exc)
-                    code = "lip_sync_endpoint_unavailable" if row.kind == "lip_sync" else "video_endpoint_unavailable"
+                    code = f"{_kind_code_prefix(row.kind)}_endpoint_unavailable"
                 await _fail(ctx, execution, job_id, code, detail)
             except AIProviderError as exc:
                 async with ctx.sessionmaker() as db:
                     row = await _job(db, execution, job_id)
-                    code = "lip_sync_provider_failed" if row.kind == "lip_sync" else "video_provider_failed"
+                    code = f"{_kind_code_prefix(row.kind)}_provider_failed"
                 await _fail(ctx, execution, job_id, code, str(exc))
 
     workers = [asyncio.create_task(run(job_id)) for job_id in job_ids]
@@ -713,9 +769,7 @@ async def cancel_jobs(
             external_id = job.external_id
             label = _kind_label(job.kind)
             if job.state == "submitting" and external_id is None:
-                unconfirmed_code = (
-                    "lip_sync_cancel_unconfirmed" if job.kind == "lip_sync" else "video_cancel_unconfirmed"
-                )
+                unconfirmed_code = f"{_kind_code_prefix(job.kind)}_cancel_unconfirmed"
                 job.state, job.error_code, job.error_message = "failed", unconfirmed_code, _UNKNOWN
             else:
                 job.state, job.error_message = "cancelled", f"{label}任务已取消"

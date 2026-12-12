@@ -8,6 +8,7 @@ import {
   ScissorOutlined,
   SettingOutlined,
   SoundOutlined,
+  ThunderboltOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons'
 import { Alert, Badge, Button, Popover, Select, Space, Spin, Tooltip, Typography } from 'antd'
@@ -22,6 +23,7 @@ import {
   type CanvasModelSlot as CanvasModelSlotKey,
   type CanvasModelType,
   type ImageToolSlot,
+  type VideoToolSlot,
 } from './canvasModels'
 import type { CanvasModelSettingsState } from './useCanvasModelSettings'
 
@@ -59,6 +61,20 @@ const IMAGE_TOOL_SUB_SLOTS: ReadonlyArray<SubSlotItem<ImageToolSlot>> = [
     slot: 'image_upscale',
     label: '超分模型',
     hint: '用于图像工坊「AI 超分」的专有引擎；留空时使用默认图像后处理模型，不回退图片主槽位。',
+  },
+]
+
+/** 视频槽位旁的专有后处理细分槽位（类型 video_tool），供视频「画质增强」AI 超分与云端插帧使用。 */
+const VIDEO_TOOL_SUB_SLOTS: ReadonlyArray<SubSlotItem<VideoToolSlot>> = [
+  {
+    slot: 'video_upscale',
+    label: '超分模型（1080p / 4K）',
+    hint: '用于视频「AI 超分」；留空时使用默认视频后处理模型，绝不回退视频生成主槽位。',
+  },
+  {
+    slot: 'video_interpolate',
+    label: '插帧模型（云端 60fps）',
+    hint: '用于视频「云端专有插帧」；留空时使用默认视频后处理模型（本地 FFmpeg 插帧无需模型）。',
   },
 ]
 
@@ -247,10 +263,97 @@ function ImageToolSubTrigger({
   )
 }
 
+function VideoToolSubTrigger({
+  videoToolConfigs,
+  loadingCatalog,
+  settings,
+}: {
+  videoToolConfigs: readonly AIConfig[]
+  loadingCatalog: boolean
+  settings: CanvasModelSettingsState
+}) {
+  const setCount = VIDEO_TOOL_SUB_SLOTS.filter((item) => settings.values?.[item.slot] != null).length
+  const unavailable = VIDEO_TOOL_SUB_SLOTS.some((item) => settings.unavailable.includes(item.slot))
+  const defaultTool = videoToolConfigs.find((cfg) => cfg.is_default) ?? null
+  const ownerFallback = useAIModelSource('video_tool') === 'owner' && videoToolConfigs.length === 0
+  const placeholder = defaultTool
+    ? `默认：${formatConfigDisplay(defaultTool)}`
+    : videoToolConfigs.length > 0
+      ? '未指定（弹窗内手动选择）'
+      : ownerFallback
+        ? '作者授权默认'
+        : '未配置视频后处理模型'
+  return (
+    <Popover
+      trigger="click"
+      placement="bottomRight"
+      title="视频超分 / 插帧模型（可选）"
+      content={
+        <div className="drama-canvas-audio-subslots">
+          {VIDEO_TOOL_SUB_SLOTS.map((item) => (
+            <SubSlotSelector
+              key={item.slot}
+              slot={item.slot}
+              label={item.label}
+              hint={item.hint}
+              configs={videoToolConfigs}
+              loadingCatalog={loadingCatalog}
+              settings={settings}
+              placeholder={placeholder}
+            />
+          ))}
+          {videoToolConfigs.length === 0 && ownerFallback && (
+            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+              未配置本人视频后处理模型，云端超分/插帧将使用作者授权默认模型并产生作者费用；如需自定义可前往{' '}
+              <Link to="/settings/ai" target="_blank" rel="noopener noreferrer">
+                模型配置
+              </Link>{' '}
+              添加本人配置。
+            </Typography.Text>
+          )}
+          {videoToolConfigs.length === 0 && !ownerFallback && (
+            <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+              尚未添加「视频后处理」模型，可前往{' '}
+              <Link to="/settings/ai" target="_blank" rel="noopener noreferrer">
+                模型配置
+              </Link>{' '}
+              添加自托管或兼容视频后处理服务后点击刷新（本地 FFmpeg 60fps 插帧无需模型）。
+            </Typography.Text>
+          )}
+        </div>
+      }
+    >
+      <Tooltip
+        title={
+          unavailable
+            ? '视频超分/插帧专用模型配置待确认，点击查看并处理'
+            : setCount > 0
+              ? `已指定 ${setCount} 项视频超分/插帧专用模型`
+              : '单独设置视频 AI 超分与云端 60fps 插帧模型（可选）'
+        }
+      >
+        <Badge dot={unavailable || setCount > 0} status={unavailable ? 'warning' : 'processing'} size="small">
+          <Button
+            size="small"
+            type="text"
+            className="drama-canvas-audio-subslot-btn"
+            data-subslot-trigger="video_tool"
+            icon={unavailable ? <ExclamationCircleOutlined /> : <ThunderboltOutlined />}
+            aria-label="配置视频超分与插帧模型"
+          >
+            超分/插帧
+          </Button>
+        </Badge>
+      </Tooltip>
+    </Popover>
+  )
+}
+
 function CanvasModelSlot({
   type,
   configs,
   toolConfigs,
+  videoToolConfigs,
   loaded,
   loadingCatalog,
   settings,
@@ -259,6 +362,8 @@ function CanvasModelSlot({
   configs: readonly AIConfig[]
   /** 图像后处理（image_tool）配置，仅图片槽位旁的「抠图/超分」细分弹层使用 */
   toolConfigs: readonly AIConfig[]
+  /** 视频后处理（video_tool）配置，仅视频槽位旁的「超分/插帧」细分弹层使用 */
+  videoToolConfigs: readonly AIConfig[]
   loaded: boolean
   loadingCatalog: boolean
   settings: CanvasModelSettingsState
@@ -330,6 +435,12 @@ function CanvasModelSlot({
       </Popover>
     ) : type === 'image' ? (
       <ImageToolSubTrigger toolConfigs={toolConfigs} loadingCatalog={loadingCatalog} settings={settings} />
+    ) : type === 'video' ? (
+      <VideoToolSubTrigger
+        videoToolConfigs={videoToolConfigs}
+        loadingCatalog={loadingCatalog}
+        settings={settings}
+      />
     ) : null
 
   if (isUnavailable) {
@@ -442,11 +553,12 @@ export interface CanvasModelBarProps {
   onRefresh?: () => Promise<void> | void
 }
 
-/** 画布顶部模型动态切换条：文本、图片（含抠图/超分细分）、视频、音频/配音（含配乐/音效细分）、对口型。 */
+/** 画布顶部模型动态切换条：文本、图片（含抠图/超分细分）、视频（含超分/插帧细分）、音频/配音（含配乐/音效细分）、对口型。 */
 export default function CanvasModelBar({ settings, aiConfigs, onRefresh }: CanvasModelBarProps) {
   const loaded = useAIConfigStore((s) => s.loaded)
   const loadingCatalog = useAIConfigStore((s) => s.loading)
   const toolConfigs = aiConfigs.filter((cfg) => cfg.model_type === 'image_tool')
+  const videoToolConfigs = aiConfigs.filter((cfg) => cfg.model_type === 'video_tool')
 
   const handleRefresh = () => {
     if (onRefresh) {
@@ -466,6 +578,7 @@ export default function CanvasModelBar({ settings, aiConfigs, onRefresh }: Canva
               type={type}
               configs={aiConfigs.filter((cfg) => cfg.model_type === type)}
               toolConfigs={toolConfigs}
+              videoToolConfigs={videoToolConfigs}
               loaded={loaded}
               loadingCatalog={loadingCatalog}
               settings={settings}

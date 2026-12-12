@@ -2,6 +2,7 @@ from app.ai.providers.base import AIProviderError
 
 from .aliyun_wan import WanVideo
 from .base import VideoCapabilities, VideoPoll, VideoProvider, VideoRequest, VideoTransientError
+from .kling import KlingVideo
 from .minimax import MiniMaxVideo
 from .openai_video import OpenAIVideo
 from .volcengine import VolcengineVideo
@@ -21,6 +22,7 @@ _PROVIDERS = {
     "openai_compat": OpenAIVideo,
     "minimax": MiniMaxVideo,
     "aliyun_wan": WanVideo,
+    "kling": KlingVideo,
 }
 
 

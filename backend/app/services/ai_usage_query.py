@@ -152,7 +152,7 @@ def _usage_summary(visible):
         and_(c.model_type == "text", or_(c.input_tokens.is_(None), c.output_tokens.is_(None))),
         and_(c.model_type == "embedding", c.input_tokens.is_(None)),
         and_(c.model_type.in_(("image", "image_tool")), c.image_count.is_(None)),
-        and_(c.model_type.in_(("video", "lip_sync")), c.video_seconds.is_(None)),
+        and_(c.model_type.in_(("video", "lip_sync", "video_tool")), c.video_seconds.is_(None)),
         and_(
             c.model_type == "audio",
             c.audio_chars.is_(None),
@@ -177,7 +177,13 @@ def _usage_summary(visible):
         func.coalesce(func.sum(case((c.model_type == "image_tool", c.image_count), else_=null())), 0).label(
             "total_image_tool_count",
         ),
-        func.coalesce(func.sum(c.video_seconds), 0).label("total_video_seconds"),
+        # 视频生成/对口型秒数与视频后处理（video_tool）秒数分开汇总。
+        func.coalesce(
+            func.sum(case((c.model_type.in_(("video", "lip_sync")), c.video_seconds), else_=null())), 0
+        ).label("total_video_seconds"),
+        func.coalesce(
+            func.sum(case((c.model_type == "video_tool", c.video_seconds), else_=null())), 0
+        ).label("total_video_tool_seconds"),
         func.coalesce(func.sum(c.audio_chars), 0).label("total_audio_chars"),
         func.coalesce(func.sum(c.audio_duration_ms), 0).label("total_audio_duration_ms"),
         func.coalesce(func.sum(c.audio_calls), 0).label("total_audio_calls"),
@@ -266,6 +272,7 @@ async def list_usage(
             image_count=first["total_image_count"],
             image_tool_count=first["total_image_tool_count"],
             video_seconds=first["total_video_seconds"],
+            video_tool_seconds=first["total_video_tool_seconds"],
             audio_chars=first["total_audio_chars"],
             audio_duration_ms=first["total_audio_duration_ms"],
             audio_calls=first["total_audio_calls"],

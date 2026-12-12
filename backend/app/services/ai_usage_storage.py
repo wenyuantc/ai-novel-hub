@@ -269,7 +269,11 @@ def _normalized(model_type: str, measurement: UsageMeasurement) -> UsageMeasurem
     output_tokens, output_source = _reported(measurement.output_tokens, measurement.output_source, MAX_TOKENS)
     image_count, image_source = _reported(measurement.image_count, measurement.image_source, MAX_IMAGES)
     seconds = measurement.video_seconds
-    if model_type not in ("video", "lip_sync") or type(seconds) is not int or not 0 <= seconds <= MAX_VIDEO_SECONDS:
+    if (
+        model_type not in ("video", "lip_sync", "video_tool")
+        or type(seconds) is not int
+        or not 0 <= seconds <= MAX_VIDEO_SECONDS
+    ):
         seconds = None
     audio_chars = _bounded_int(measurement.audio_chars, MAX_AUDIO_CHARS) if model_type == "audio" else None
     audio_duration_ms = (
@@ -301,7 +305,7 @@ def _price_measurement(
         # 图像后处理按「每次处理」计价，复用图片单价与张数计量（一次处理计 1）。
         components = ((measurement.image_count, image_price_nano),)
         denominator = 1
-    elif model_type in ("video", "lip_sync"):
+    elif model_type in ("video", "lip_sync", "video_tool"):
         components = ((measurement.video_seconds, video_price_nano),)
         denominator = 1
     elif model_type == "embedding":
@@ -389,7 +393,7 @@ def _validate_rates(
             valid = input_price_nano is not None and output_price_nano is None and image_price_nano is None
         case "image" | "image_tool":
             valid = image_price_nano is not None and input_price_nano is None and output_price_nano is None
-        case "video" | "lip_sync":
+        case "video" | "lip_sync" | "video_tool":
             valid = video_price_nano is not None and all(
                 rate is None for rate in (input_price_nano, output_price_nano, image_price_nano)
             )
@@ -412,7 +416,7 @@ def _validate_rates(
     if (
         not valid
         or (model_type != "text" and cached_input_price_nano is not None)
-        or (model_type not in ("video", "lip_sync") and video_price_nano is not None)
+        or (model_type not in ("video", "lip_sync", "video_tool") and video_price_nano is not None)
         or (model_type != "audio" and any(rate is not None for rate in audio_rates))
     ):
         raise ValueError("单价须与模型计量单位匹配")

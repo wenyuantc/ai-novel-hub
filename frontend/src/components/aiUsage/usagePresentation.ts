@@ -102,6 +102,14 @@ export function imageSummaryLabel(imageCount: number, imageToolCount: number): s
   return parts.length ? `已记录${parts.join('，')}` : null
 }
 
+/** 汇总中的视频生成/对口型秒数与视频后处理秒数分开展示。 */
+export function videoSummaryLabel(videoSeconds: number, videoToolSeconds: number): string | null {
+  const parts: string[] = []
+  if (videoSeconds > 0) parts.push(`视频 ${videoSeconds.toLocaleString('zh-CN')} 秒`)
+  if (videoToolSeconds > 0) parts.push(`视频后处理 ${videoToolSeconds.toLocaleString('zh-CN')} 秒`)
+  return parts.length ? `已记录${parts.join('，')}` : null
+}
+
 /** Decimal 字符串原样发送，金额上下界同时检查整数与小数位。 */
 export function validUsageDecimal(value: string, maximum: number, allowZero = true): boolean {
   if (!/^\d{1,10}(?:\.\d{1,9})?$/.test(value)) return false

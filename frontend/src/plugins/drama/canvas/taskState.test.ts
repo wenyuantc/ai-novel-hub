@@ -122,6 +122,13 @@ describe('画布节点任务状态更新', () => {
     expect(canFollowCanvasTask(makeTask(), { canEdit: true, canUseAI: false })).toBe(false)
     expect(canFollowCanvasTask(makeTask(), { canEdit: true, canUseAI: true })).toBe(true)
     expect(canFollowCanvasTask(makeTask({ kind: 'drama.image' }), { canEdit: true, canUseAI: true })).toBe(false)
+
+    // 视频画质增强任务含本地 FFmpeg 免费插帧模式：无 AI 权限的编辑者仍可追踪，查看者不可追踪
+    const enhance = makeTask({ kind: 'drama.canvas_video_enhance' })
+    expect(isCurrentCanvasTask(enhance, 5, 9)).toBe(true)
+    expect(isCurrentCanvasTask(enhance, 5, 8)).toBe(false)
+    expect(canFollowCanvasTask(enhance, { canEdit: true, canUseAI: false })).toBe(true)
+    expect(canFollowCanvasTask(enhance, { canEdit: false, canUseAI: true })).toBe(false)
   })
 
   it('通过 latest_result.task_id 把后台活动任务匹配回对应节点', () => {
@@ -201,6 +208,7 @@ describe('派生视频擦除的双节点恢复与清理', () => {
   it('从目标待完成结果恢复来源和目标，普通生成不读取擦除来源', () => {
     const nodes = [videoNode('source'), videoNode('target', eraseResult('source'))]
     expect(matchTaskToNodeIds(makeTask({ kind: 'drama.canvas_video_erase' }), nodes)).toEqual(['target', 'source'])
+    expect(matchTaskToNodeIds(makeTask({ kind: 'drama.canvas_video_enhance' }), nodes)).toEqual(['target', 'source'])
     expect(matchTaskToNodeIds(makeTask(), nodes)).toEqual(['target'])
     expect(matchTaskToNodeIds(makeTask({ id: 99, kind: 'drama.canvas_video_erase' }), nodes)).toEqual([])
     expect(matchTaskToNodeIds(makeTask({ kind: 'drama.canvas_video_erase' }), [videoNode('target', eraseResult('target'))]))

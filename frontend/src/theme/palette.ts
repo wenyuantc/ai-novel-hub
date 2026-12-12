@@ -215,6 +215,25 @@ export interface CanvasComparePalette {
   labelText: string
 }
 
+export interface CanvasEdgePalette {
+  motionRef: string
+  styleRef: string
+  lipSyncSource: string
+}
+
+export interface CanvasMotionBrushPalette {
+  stageBg: string
+  stageBorder: string
+  regions: readonly [string, string, string, string, string, string]
+  staticFill: string
+  staticStroke: string
+  handleFill: string
+  handleStroke: string
+  curveOutline: string
+  playheadDot: string
+  playheadHalo: string
+}
+
 export interface ChartPalette {
   primary: string
   success: string
@@ -247,6 +266,10 @@ export interface ChartPalette {
   canvasCompare: CanvasComparePalette
   /** 轻量 WebGL 3D 导演台配色（视口、白模、骨骼偶与机位视锥唯一色彩源） */
   canvasStage3d: CanvasStage3DPalette
+  /** V2V 与视频源连线语义色 */
+  canvasEdges: CanvasEdgePalette
+  /** 首帧运动轨迹笔刷配色（6 组主体色 + 静止锁区 + 控制柄与预览光点） */
+  canvasMotionBrush: CanvasMotionBrushPalette
 }
 
 const LIGHT: ChartPalette = {
@@ -401,6 +424,23 @@ const LIGHT: ChartPalette = {
     dockStatusOk: '#2b7a52',
     dockStatusErr: '#c23b3b',
   },
+  canvasEdges: {
+    motionRef: '#0e9aa7',
+    styleRef: '#8757c7',
+    lipSyncSource: '#285548',
+  },
+  canvasMotionBrush: {
+    stageBg: '#eceee6',
+    stageBorder: '#cfd5c9',
+    regions: ['#e05252', '#1d8cd8', '#2a9d62', '#d98a1f', '#8a56cc', '#0e9aa7'],
+    staticFill: 'rgba(40, 59, 51, 0.42)',
+    staticStroke: '#283b33',
+    handleFill: '#fffefb',
+    handleStroke: '#283b33',
+    curveOutline: 'rgba(255, 254, 249, 0.92)',
+    playheadDot: '#fffefb',
+    playheadHalo: 'rgba(40, 59, 51, 0.55)',
+  },
 }
 
 const DARK: ChartPalette = {
@@ -554,6 +594,23 @@ const DARK: ChartPalette = {
     dockShadow: 'rgba(0, 0, 0, 0.45)',
     dockStatusOk: '#68c28c',
     dockStatusErr: '#f07171',
+  },
+  canvasEdges: {
+    motionRef: '#36cfc9',
+    styleRef: '#b996eb',
+    lipSyncSource: '#a9c6af',
+  },
+  canvasMotionBrush: {
+    stageBg: '#161c19',
+    stageBorder: '#3b473d',
+    regions: ['#f26b6b', '#4fa8f5', '#4cc78d', '#f0ab42', '#b388f5', '#36cfc9'],
+    staticFill: 'rgba(229, 234, 223, 0.30)',
+    staticStroke: '#e5eadf',
+    handleFill: '#1f2823',
+    handleStroke: '#e5eadf',
+    curveOutline: 'rgba(18, 24, 21, 0.88)',
+    playheadDot: '#fffef9',
+    playheadHalo: 'rgba(255, 254, 249, 0.48)',
   },
 }
 

@@ -1349,6 +1349,24 @@
   font-weight: 600;
 }
 
+.drama-canvas-edge-role-btn.is-active.is-motion_ref {
+  background: var(--color-accent);
+  color: var(--color-primary-foreground);
+  font-weight: 600;
+}
+
+.drama-canvas-edge-role-btn.is-active.is-style_ref {
+  background: var(--color-warning);
+  color: var(--color-primary-foreground);
+  font-weight: 600;
+}
+
+.drama-canvas-edge-role-btn.is-active.is-default {
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+  font-weight: 600;
+}
+
 .drama-canvas-edge-role-badge {
   display: inline-flex;
   align-items: center;
@@ -1391,6 +1409,18 @@
   border-color: var(--color-primary);
   color: var(--color-primary);
   background: color-mix(in srgb, var(--color-primary) 10%, var(--color-surface-raised));
+}
+
+.drama-canvas-edge-role-badge.is-motion_ref {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 12%, var(--color-surface-raised));
+}
+
+.drama-canvas-edge-role-badge.is-style_ref {
+  border-color: var(--color-warning);
+  color: var(--color-warning);
+  background: color-mix(in srgb, var(--color-warning) 12%, var(--color-surface-raised));
 }
 
 .drama-canvas-edge-delete-btn {

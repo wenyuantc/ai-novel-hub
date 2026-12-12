@@ -43,6 +43,10 @@ from app.plugins.drama.canvas_schemas import (
     CanvasStage3DRenderOut,
     CanvasStage3DVideoCapabilitiesOut,
     CanvasSummaryOut,
+    CanvasVideoCapabilitiesOut,
+    CanvasVideoEnhanceCapabilitiesOut,
+    CanvasVideoEnhanceOut,
+    CanvasVideoEnhanceRequest,
     CanvasVideoEraseCapabilitiesOut,
     CanvasVideoEraseRequest,
     CanvasVideoLipSyncCapabilitiesOut,
@@ -68,6 +72,7 @@ from app.plugins.drama.services import (
     canvas_refs,
     canvas_run,
     canvas_storyboard,
+    canvas_video_enhance,
     canvas_video_erase,
     canvas_workflows,
     canvas_writeback,
@@ -257,6 +262,19 @@ async def get_canvas_stage3d_video_capabilities(
     return await canvas_run.get_stage3d_video_capabilities(db, user.id, cid)
 
 
+@router.get("/canvases/{cid}/video/capabilities", response_model=CanvasVideoCapabilitiesOut)
+async def get_canvas_video_capabilities(
+    cid: ResourceId,
+    user: CurrentUser,
+    db: DbDep,
+    settings: SettingsDep,
+    ai_config_id: int | None = Query(default=None, gt=0),
+):
+    return await canvas_run.get_video_capabilities(
+        db, user.id, cid, ai_config_id=ai_config_id, settings=settings
+    )
+
+
 @router.post("/canvases/{cid}/nodes/{nid}/promote", status_code=201, response_model=CanvasPromoteOut)
 async def promote_node_result(
     cid: ResourceId,
@@ -424,6 +442,31 @@ async def erase_canvas_node_video(
     engine: TaskEngineDep,
 ):
     return await canvas_video_erase.start_video_erase(db, engine, user.id, cid, nid, body)
+
+
+@router.get("/canvases/{cid}/video-enhance/capabilities", response_model=CanvasVideoEnhanceCapabilitiesOut)
+async def canvas_video_enhance_capabilities(
+    cid: ResourceId,
+    user: CurrentUser,
+    db: DbDep,
+    settings: SettingsDep,
+    ai_config_id: int | None = Query(default=None, gt=0, le=2_147_483_647),
+):
+    return await canvas_video_enhance.get_video_enhance_capabilities(
+        db, user.id, cid, ai_config_id=ai_config_id, settings=settings
+    )
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/enhance-video", status_code=202, response_model=CanvasVideoEnhanceOut)
+async def enhance_canvas_node_video(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasVideoEnhanceRequest,
+    user: EditorUser,
+    db: DbDep,
+    engine: TaskEngineDep,
+):
+    return await canvas_video_enhance.start_video_enhance(db, engine, user.id, cid, nid, body)
 
 
 @router.get("/canvases/{cid}/lip-sync/capabilities", response_model=CanvasVideoLipSyncCapabilitiesOut)

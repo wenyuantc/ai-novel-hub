@@ -34,7 +34,7 @@ async def _post(client, **kw):
 @pytest.mark.parametrize(("body", "message"), [
     ({**_TOOL, "provider": "anthropic", "api_key": "sk-x"}, "该提供方不支持图像后处理模型"),
     ({**_TOOL, "provider": "gemini", "api_key": "sk-x"}, "该提供方不支持图像后处理模型"),
-    ({**_TOOL, "provider": "kling", "api_key": "sk-x"}, "该提供方仅支持对口型模型"),
+    ({**_TOOL, "provider": "kling", "api_key": "sk-x"}, "可灵仅支持视频或对口型模型"),
     ({**_TOOL, "provider": "stability", "model_type": "image", "api_key": "sk-x"}, "该提供方仅支持图像后处理模型"),
     ({**_TOOL, "provider": "self_hosted_image", "model_type": "text"}, "该提供方仅支持图像后处理模型"),
     ({**_TOOL, "provider": "self_hosted_image", "base_url": None}, "自托管图像后处理服务的 Base URL"),

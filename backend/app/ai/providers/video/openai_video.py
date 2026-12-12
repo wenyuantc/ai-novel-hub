@@ -25,7 +25,9 @@ class OpenAIVideo(VideoProvider):
     @staticmethod
     def capabilities(model):
         resolutions = ("720p", "1080p") if "pro" in model.lower() else ("720p",)
-        return VideoCapabilities(1, (4, 20), resolutions, ("16:9", "9:16"), False)
+        return VideoCapabilities(
+            1, (4, 20), resolutions, ("16:9", "9:16"), False, allowed_durations=(4, 8, 12, 16, 20)
+        )
 
     def validate(self, request):
         super().validate(request)

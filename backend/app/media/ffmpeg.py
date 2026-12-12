@@ -122,6 +122,90 @@ async def _probe(path: str | Path, *, settings=None) -> dict:
     return result
 
 
+MAX_INTERPOLATE_DURATION_MS = 60_000
+MAX_INTERPOLATE_SOURCE_FPS = 58.0
+
+
+@dataclass(frozen=True)
+class VideoMetadata:
+    """FFprobe 解析出的视频基础元数据（分辨率、帧率、时长与是否含音轨）。"""
+
+    width: int
+    height: int
+    fps: float
+    duration_ms: int
+    has_audio: bool
+
+
+def _parse_fraction_fps(raw: object) -> float | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text or text == "0/0":
+        return None
+    if "/" in text:
+        num_s, _, den_s = text.partition("/")
+        try:
+            num = float(num_s)
+            den = float(den_s)
+        except ValueError:
+            return None
+        if den <= 0:
+            return None
+        value = num / den
+    else:
+        try:
+            value = float(text)
+        except ValueError:
+            return None
+    if not math.isfinite(value) or value <= 0 or value > 240:
+        return None
+    return value
+
+
+async def probe_video_metadata(path: str | Path, *, settings=None) -> VideoMetadata:
+    """使用 FFprobe 读取视频真实宽高、平均帧率、时长（毫秒）与音轨存在性。"""
+    source = await asyncio.to_thread(os.path.abspath, path)
+    raw = await _run(
+        "ffprobe",
+        [
+            "-show_entries",
+            "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate",
+            "-of",
+            "json",
+            source,
+        ],
+        deadline=30,
+        settings=settings,
+    )
+    try:
+        result = json.loads(raw)
+        seconds = float(result["format"]["duration"])
+        if not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError
+        streams = result.get("streams") or []
+        video = next((item for item in streams if item.get("codec_type") == "video"), None)
+        if video is None:
+            raise ValueError
+        width = int(video["width"])
+        height = int(video["height"])
+        if width <= 0 or height <= 0:
+            raise ValueError
+        fps = _parse_fraction_fps(video.get("avg_frame_rate")) or _parse_fraction_fps(video.get("r_frame_rate"))
+        if fps is None:
+            raise ValueError
+        has_audio = any(item.get("codec_type") == "audio" for item in streams)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise FfmpegError("无法读取视频分辨率或帧率，请检查视频文件是否完整") from exc
+    return VideoMetadata(
+        width=width,
+        height=height,
+        fps=round(fps, 3),
+        duration_ms=max(1, round(seconds * 1000)),
+        has_audio=has_audio,
+    )
+
+
 async def probe_duration(path: str | Path, *, settings=None) -> int:
     return max(1, round(float((await _probe(path, settings=settings))["format"]["duration"]) * 1000))
 
@@ -812,6 +896,62 @@ async def erase_video_regions(
     ]
     try:
         await _run("ffmpeg", args, settings=settings)
+        return await probe_duration(target_abs, settings=settings)
+    except BaseException:
+        await asyncio.shield(asyncio.to_thread(Path(target_abs).unlink, missing_ok=True))
+        raise
+
+
+async def interpolate_video_frames(
+    source: str | Path,
+    out: str | Path,
+    *,
+    target_fps: int = 60,
+    settings=None,
+    deadline: float = 600.0,
+) -> int:
+    """使用 FFmpeg minterpolate 执行本地运动补偿插帧，规范输出 H.264 yuv420p（保留原音轨，无音轨时不强造音轨）。"""
+    if target_fps != 60:
+        raise FfmpegError("本地 FFmpeg 插帧当前仅支持 60fps 目标帧率")
+    meta = await probe_video_metadata(source, settings=settings)
+    if meta.duration_ms > MAX_INTERPOLATE_DURATION_MS:
+        raise FfmpegError("本地 FFmpeg 插帧仅支持 60 秒以内的视频，更长视频请改用专有云端视频后处理模型")
+    if meta.fps >= MAX_INTERPOLATE_SOURCE_FPS:
+        raise FfmpegError(f"源视频帧率已达 {meta.fps:.1f}fps，无需再执行 60fps 插帧")
+    src_abs, target_abs = await asyncio.gather(
+        asyncio.to_thread(os.path.abspath, source),
+        asyncio.to_thread(os.path.abspath, out),
+    )
+    if src_abs == target_abs:
+        raise FfmpegError("插帧结果必须使用独立的视频文件")
+    args = [
+        "-y",
+        "-i",
+        src_abs,
+        "-map",
+        "0:v:0",
+    ]
+    if meta.has_audio:
+        args += ["-map", "0:a:0", "-c:a", "aac", "-b:a", "192k"]
+    else:
+        args += ["-an"]
+    args += [
+        "-vf",
+        f"minterpolate=fps={target_fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1,format=yuv420p",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-crf",
+        "20",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        target_abs,
+    ]
+    try:
+        await _run("ffmpeg", args, deadline=deadline, settings=settings)
         return await probe_duration(target_abs, settings=settings)
     except BaseException:
         await asyncio.shield(asyncio.to_thread(Path(target_abs).unlink, missing_ok=True))

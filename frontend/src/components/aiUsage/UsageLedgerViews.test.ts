@@ -166,6 +166,48 @@ it('图像后处理按「处理 N 次」展示并以每次处理单价计价，�
   expect(summary(3)).not.toContain('图像后处理')
 })
 
+it('视频后处理按秒计价并展示「每秒视频后处理」，汇总与视频生成秒数分开', () => {
+  const vtool: UsageRow = {
+    ...baseline,
+    provider: 'self_hosted_video',
+    model: 'realesrgan-x4',
+    model_type: 'video_tool',
+    kind: 'drama.canvas_video_enhance',
+    input_tokens: null,
+    cached_input_tokens: null,
+    output_tokens: null,
+    video_seconds: 6,
+    estimated_cost: '0.72',
+    per_video_second: '0.12',
+    input_per_million: null,
+    output_per_million: null,
+    cached_input_per_million: null,
+    price_period: 'fixed',
+  }
+  const html = renderDetail(vtool)
+  expect(html).toContain('视频后处理 6 秒')
+  expect(html).toContain('每秒视频后处理')
+  expect(html).not.toContain('tokens')
+  expect(renderDetail({ ...vtool, pricing_status: 'private' })).not.toContain('每秒视频后处理')
+
+  const summary = (video_seconds: number, video_tool_seconds?: number) => renderToStaticMarkup(
+    createElement(UsageLedgerSummary, {
+      data: {
+        items: [vtool], total: 1, page: 1, page_size: 20, tracking_since: null,
+        summary: {
+          input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, video_seconds, video_tool_seconds, image_count: 0,
+          costs: [], unknown_usage_calls: 0, unpriced_calls: 0,
+        },
+      },
+    }),
+  )
+  expect(summary(5, 8)).toContain('已记录视频 5 秒，视频后处理 8 秒')
+  expect(summary(0, 8)).toContain('已记录视频后处理 8 秒')
+  // 旧后端省略 video_tool_seconds：保持原有视频秒数展示
+  expect(summary(5)).toContain('已记录视频 5 秒')
+  expect(summary(5)).not.toContain('视频后处理')
+})
+
 describe('调用账单的缓存命中', () => {
   it('在输入总量中展示命中用量、归属档位及零元单价', () => {
     const data: UsagePage = {

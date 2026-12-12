@@ -8,7 +8,10 @@ import {
   buildForceOverwriteOps,
   buildNoteSettings,
   canAcceptIncoming,
+  cloneCameraControlSettings,
   cloneNodeSettings,
+  defaultEdgeRoleForConnection,
+  edgeRoleLabel,
   isStage3DRenderedDerived,
   isStage3DRenderedSnapshot,
   isStage3DRenderedVideo,
@@ -26,7 +29,16 @@ import {
   resolveAudioResultMode,
   validateConnection,
 } from './model'
-import type { CanvasDetail, CanvasEdge, CanvasNode, CanvasOp, CanvasTimeline, NodeType, RefType } from './types'
+import type {
+  CanvasDetail,
+  CanvasEdge,
+  CanvasNode,
+  CanvasOp,
+  CanvasTimeline,
+  EdgeRole,
+  NodeType,
+  RefType,
+} from './types'
 import { chartPalette, SUBTITLE_STYLE_DEFAULTS } from '../../../theme/palette'
 import { contrastRatio } from '../../../utils/shelf'
 
@@ -83,7 +95,8 @@ describe('画布连线与成环规则（前后端共享用例）', () => {
         type: n.type as NodeType,
         ref_type: (n.ref_type ?? null) as RefType | null,
       }))
-      const result = validateConnection(nodes, tc.edges as CanvasEdge[], tc.source, tc.target)
+      const role = ((tc as { role?: EdgeRole }).role ?? 'default') as EdgeRole
+      const result = validateConnection(nodes, tc.edges as CanvasEdge[], tc.source, tc.target, role)
       expect(result.ok).toBe(tc.allowed)
     })
   }
@@ -94,6 +107,58 @@ describe('画布连线与成环规则（前后端共享用例）', () => {
     expect(outputKind({ type: 'image', ref_type: 'look' })).toBe('image')
     expect(outputKind({ type: 'video', ref_type: null })).toBe('video')
     expect(outputKind({ type: 'video', ref_type: 'shot' })).toBe('text')
+  })
+
+  it('video -> video 智能默认角色、标签与 camera_control 深拷贝/工作流保留', () => {
+    const srcVid = makeNode('v1', 'video')
+    const dstNormal = makeNode('v2', 'video')
+    const dstLipSync = makeNode('v3', 'video', { settings: { video_mode: 'lip_sync' } })
+    const img = makeNode('i1', 'image')
+
+    expect(defaultEdgeRoleForConnection(srcVid, dstNormal)).toBe('motion_ref')
+    expect(defaultEdgeRoleForConnection(srcVid, dstLipSync)).toBe('default')
+    expect(defaultEdgeRoleForConnection(img, dstNormal)).toBe('default')
+
+    expect(edgeRoleLabel('motion_ref', 'video', 'video')).toBe('动作参考')
+    expect(edgeRoleLabel('style_ref', 'video', 'video')).toBe('视频重绘')
+    expect(edgeRoleLabel('default', 'video', 'video')).toBe('源视频')
+
+    const cc = { preset: 'simple' as const, horizontal: 3, zoom: -2 }
+    const clonedCc = cloneCameraControlSettings(cc)
+    expect(clonedCc).toEqual(cc)
+    clonedCc.horizontal = -5
+    expect(cc.horizontal).toBe(3)
+
+    const srcSettings = {
+      ai_config_id: 42,
+      camera_control: cc,
+      motion_strength: 0.75,
+      video_quality_mode: 'pro' as const,
+      negative_prompt: 'blurry',
+      character_orientation: 'video' as const,
+      subject_binding: true,
+    }
+    const clonedSettings = cloneNodeSettings(srcSettings)
+    expect(clonedSettings.camera_control).toEqual(cc)
+    clonedSettings.camera_control!.zoom = 8
+    expect(cc.zoom).toBe(-2)
+
+    const v2WithParams = makeNode('v2', 'video', { settings: srcSettings })
+    const wf = extractWorkflowGraph(
+      [srcVid, v2WithParams],
+      [{ source_id: 'v1', target_id: 'v2', role: 'motion_ref' }],
+      [],
+      new Set(['v1', 'v2']),
+    )
+    expect(wf).not.toBeNull()
+    const exportedTarget = wf!.graph.nodes.find((n) => n.settings?.motion_strength === 0.75)
+    expect(exportedTarget?.settings.ai_config_id).toBeUndefined()
+    expect(exportedTarget?.settings.camera_control).toEqual(cc)
+    expect(exportedTarget?.settings.video_quality_mode).toBe('pro')
+    expect(exportedTarget?.settings.negative_prompt).toBe('blurry')
+    expect(exportedTarget?.settings.character_orientation).toBe('video')
+    expect(exportedTarget?.settings.subject_binding).toBe(true)
+    expect(wf!.graph.edges[0]?.role).toBe('motion_ref')
   })
 })
 
