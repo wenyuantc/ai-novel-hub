@@ -1211,3 +1211,27 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 107: 画布图像工坊 SAM 智能选区（点击/框选） (TODO 45)
+<!-- trellis-session: v=2 fp=0a4012f74e51f342 -->
+
+**Date**: 2026-12-14
+**Task**: 画布图像工坊 SAM 智能选区（点击/框选） (TODO 45)
+**Branch**: `main`
+
+### Summary
+
+完成 TODO #45：在通用图像后处理协议 v1 落地 POST /v1/images/segment 与 /v1/images/capabilities segment 显式能力解析、单通道硬边 L PNG 蒙版规整及 LLMProvider 三层安全/计量包装；新增画布零迁移能力探测（按画布抠图子槽位 > 默认 > 其余通用配置排序，协作者作者回退严格脱敏）与同步分割接口（独立账本 kind=drama.canvas_segment，保持 Alembic 0099 与单书备份 v28）；前端图像工坊升级为有序 MaskAction[] 动作栈与离屏二值覆盖画布硬边合成，支持正/负点击与框选组合单次请求、画笔混编修补及 0-64px 向内羽化闭环；同步规范、README 与 TODOS。门禁：ruff 0 告警，WSL 定向 138 passed / 3 skipped、关联回归 506 passed / 60 skipped（仅 WSL 缺 ffmpeg 致既有 video_enhance 3 例未跑二进制），前端 lint/build/主包隔离与 Vitest 343 文件 2601 passed。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b9529ae0` | feat(ai): 落地通用图像后处理协议 v1 segment 分割接口与三层计量包装 |
+| `612184b7` | feat(drama): 支持画布图像工坊 SAM 点击与框选智能选区 |
+| `83e0353b` | docs: 同步 SAM 智能选区开发规范、README 与待办清单 |
+
+### Status
+
+[OK] **Completed**
