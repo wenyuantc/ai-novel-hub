@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../../api/client'
 import { CanvasSyncController } from './controller'
 import { applyOpsLocally } from './model'
-import type { CanvasDetail, CanvasNode, CanvasOp } from './types'
+import type { CanvasDetail, CanvasNode, CanvasOp, CanvasOpsCommittedEvent } from './types'
 
 function makeNode(id: string, text = '', x = 0, y = 0): CanvasNode {
   return {
@@ -255,6 +255,196 @@ describe('CanvasSyncController 非法几何参数防护', () => {
     expect(await ctrl.flush()).toBe(true)
     expect(submitOps).toHaveBeenCalledTimes(1)
     expect(submitOps).toHaveBeenCalledWith(1, [{ op: 'update_node', id: 'n1', text: '合法正文' }])
+    ctrl.dispose()
+  })
+})
+
+function makeRemoteEvent(
+  partial: Partial<CanvasOpsCommittedEvent> & Pick<CanvasOpsCommittedEvent, 'from_revision' | 'revision' | 'ops'>,
+): CanvasOpsCommittedEvent {
+  return {
+    type: 'ops_committed',
+    canvas_id: 1,
+    actor_id: 2,
+    actor_name: '协作者B',
+    client_id: 'remote-client',
+    stale_map: null,
+    ...partial,
+  }
+}
+
+describe('CanvasSyncController 实时协同增量同步（applyRemoteOps）', () => {
+  it('忽略本端自回声与过期修订号，连续增量自动前推并忽略远端 set_viewport', () => {
+    const base = makeCanvas([makeNode('n1', '初始', 10, 20), makeNode('n2', '下游', 100, 20)], 1)
+    const ctrl = new CanvasSyncController({ initial: base, submitOps: async () => base })
+
+    // 自回声忽略
+    expect(
+      ctrl.applyRemoteOps(
+        makeRemoteEvent({
+          from_revision: 1,
+          revision: 2,
+          client_id: 'my-client',
+          ops: [{ op: 'update_node', id: 'n1', text: '自回声' }],
+        }),
+        'my-client',
+      ),
+    ).toBe('ignored')
+    expect(ctrl.getSnapshot().serverCanvas.revision).toBe(1)
+
+    // 过期版本忽略
+    expect(
+      ctrl.applyRemoteOps(
+        makeRemoteEvent({
+          from_revision: 0,
+          revision: 1,
+          ops: [{ op: 'update_node', id: 'n1', text: '旧版本' }],
+        }),
+        'my-client',
+      ),
+    ).toBe('ignored')
+
+    // 连续增量前推 + stale_map 同步 + 忽略远端 set_viewport
+    expect(
+      ctrl.applyRemoteOps(
+        makeRemoteEvent({
+          from_revision: 1,
+          revision: 2,
+          ops: [
+            { op: 'update_node', id: 'n1', x: 240, y: 180, text: '远端更新' },
+            { op: 'set_viewport', x: 999, y: 888, zoom: 2 },
+          ],
+          stale_map: { n2: [true, '上游节点已更新'] },
+        }),
+        'my-client',
+      ),
+    ).toBe('applied')
+
+    const snap = ctrl.getSnapshot()
+    expect(snap.serverCanvas.revision).toBe(2)
+    expect(snap.localCanvas.revision).toBe(2)
+    expect(snap.localCanvas.viewport).toEqual({ x: 0, y: 0, zoom: 1 })
+    expect(snap.localCanvas.nodes.find((n) => n.id === 'n1')).toMatchObject({ x: 240, y: 180, text: '远端更新' })
+    expect(snap.localCanvas.nodes.find((n) => n.id === 'n2')).toMatchObject({ is_stale: true, stale_reason: '上游节点已更新' })
+    ctrl.dispose()
+  })
+
+  it('本地编辑节点 B 同时远端修改节点 A 时无感前推并在最新修订号上自动重放', async () => {
+    const base = makeCanvas([makeNode('n1', 'A原文', 0, 0), makeNode('n2', 'B原文', 200, 0)], 1)
+    const calls: Array<{ revision: number; ops: CanvasOp[] }> = []
+    const ctrl: CanvasSyncController = new CanvasSyncController({
+      initial: base,
+      debounceMs: 500,
+      submitOps: async (revision, ops): Promise<CanvasDetail> => {
+        calls.push({ revision, ops })
+        const cur = ctrl.getSnapshot().serverCanvas
+        return { ...applyOpsLocally(cur, ops), revision: revision + 1 }
+      },
+    })
+
+    ctrl.enqueue({ op: 'update_node', id: 'n2', text: '我改了B' })
+    const outcome = ctrl.applyRemoteOps(
+      makeRemoteEvent({
+        from_revision: 1,
+        revision: 2,
+        ops: [{ op: 'update_node', id: 'n1', text: '同事改了A' }],
+      }),
+      'local-a',
+    )
+    expect(outcome).toBe('applied')
+    expect(ctrl.getSnapshot().conflict).toBeNull()
+    expect(ctrl.getSnapshot().serverCanvas.revision).toBe(2)
+    expect(ctrl.getSnapshot().localCanvas.nodes.find((n) => n.id === 'n1')?.text).toBe('同事改了A')
+    expect(ctrl.getSnapshot().localCanvas.nodes.find((n) => n.id === 'n2')?.text).toBe('我改了B')
+
+    expect(await ctrl.flush()).toBe(true)
+    expect(calls).toEqual([{ revision: 2, ops: [{ op: 'update_node', id: 'n2', text: '我改了B' }] }])
+    expect(ctrl.getSnapshot().serverCanvas.revision).toBe(3)
+    ctrl.dispose()
+  })
+
+  it('双端同时改同一节点文本时转入冲突态并完整保留本地草稿', () => {
+    const base = makeCanvas([makeNode('n1', '原文')], 1)
+    const ctrl = new CanvasSyncController({ initial: base, debounceMs: 500, submitOps: async () => base })
+
+    ctrl.enqueue({ op: 'update_node', id: 'n1', text: '我的本地版本' })
+    const outcome = ctrl.applyRemoteOps(
+      makeRemoteEvent({
+        from_revision: 1,
+        revision: 2,
+        ops: [{ op: 'update_node', id: 'n1', text: '同事的远端版本' }],
+      }),
+      'local-a',
+    )
+    expect(outcome).toBe('conflict')
+    const snap = ctrl.getSnapshot()
+    expect(snap.saveStatus).toBe('conflict')
+    expect(snap.localCanvas.nodes[0].text).toBe('我的本地版本')
+    expect(snap.conflict?.serverCanvas.revision).toBe(2)
+    expect(snap.conflict?.serverCanvas.nodes[0].text).toBe('同事的远端版本')
+    expect(snap.conflict?.replay.conflicts).toHaveLength(1)
+    ctrl.dispose()
+  })
+
+  it('HTTP flush 在途期间收到的远端提交先暂存，待在途返回后按序排空应用', async () => {
+    const base = makeCanvas([makeNode('n1', '初始A'), makeNode('n2', '初始B')], 1)
+    let releaseFlush!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseFlush = resolve
+    })
+    const ctrl = new CanvasSyncController({
+      initial: base,
+      submitOps: async (revision, ops) => {
+        await gate
+        return { ...applyOpsLocally(base, ops), revision: revision + 1 }
+      },
+    })
+
+    ctrl.enqueue({ op: 'update_node', id: 'n1', text: '我的提交' })
+    const flushPromise = ctrl.flush()
+    expect(ctrl.getSnapshot().inFlightOps).toHaveLength(1)
+
+    // 在途期间收到一条后续远端提交（2 -> 3）
+    const outcome = ctrl.applyRemoteOps(
+      makeRemoteEvent({
+        from_revision: 2,
+        revision: 3,
+        ops: [{ op: 'update_node', id: 'n2', text: '远端紧随提交' }],
+      }),
+      'local-a',
+    )
+    expect(outcome).toBe('buffered')
+    expect(ctrl.getSnapshot().serverCanvas.revision).toBe(1)
+
+    releaseFlush()
+    expect(await flushPromise).toBe(true)
+    const snap = ctrl.getSnapshot()
+    expect(snap.serverCanvas.revision).toBe(3)
+    expect(snap.localCanvas.nodes.find((n) => n.id === 'n1')?.text).toBe('我的提交')
+    expect(snap.localCanvas.nodes.find((n) => n.id === 'n2')?.text).toBe('远端紧随提交')
+    ctrl.dispose()
+  })
+
+  it('存在版本缺口时回调 onRevisionGap 拉取完整快照', () => {
+    const base = makeCanvas([makeNode('n1', '初始')], 1)
+    const onRevisionGap = vi.fn()
+    const ctrl = new CanvasSyncController({
+      initial: base,
+      submitOps: async () => base,
+      onRevisionGap,
+    })
+
+    const outcome = ctrl.applyRemoteOps(
+      makeRemoteEvent({
+        from_revision: 3,
+        revision: 4,
+        ops: [{ op: 'update_node', id: 'n1', text: '跳号版本' }],
+      }),
+      'local-a',
+    )
+    expect(outcome).toBe('gap')
+    expect(onRevisionGap).toHaveBeenCalledOnce()
+    expect(ctrl.getSnapshot().serverCanvas.revision).toBe(1)
     ctrl.dispose()
   })
 })

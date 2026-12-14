@@ -21,9 +21,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type DragEvent,
+  type FocusEvent as ReactFocusEvent,
   type MouseEvent as ReactMouseEvent,
   type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { useResolvedTheme } from '../../../theme/themeStore'
 import { usePalette } from '../../../theme/usePalette'
@@ -31,6 +34,7 @@ import { AudioCanvasNode } from './CanvasAudioNode'
 import CanvasContextMenu, { type CanvasMenuState } from './CanvasContextMenu'
 import { DramaCanvasEdge } from './CanvasEdge'
 import { CanvasMiniMap } from './CanvasMiniMap'
+import { CanvasCollabCursors } from './CanvasCollabCursors'
 import { CanvasCommentPins } from './CanvasCommentPins'
 import { NoteCanvasNode } from './CanvasNoteNode'
 import { GroupCanvasNode, ImageCanvasNode, TextCanvasNode, VideoCanvasNode } from './CanvasNodes'
@@ -59,7 +63,17 @@ import {
 import type { NodeTaskState } from './taskState'
 import type { CanvasCommentControls } from './reviewTypes'
 import { isValidCanvasCoord, isValidCanvasDim, overlayLiveNodes, type ResizeDraft } from './resize'
-import type { CanvasCommentThread, CanvasDetail, CanvasViewport, EdgeRole, NodeType } from './types'
+import type {
+  CanvasCommentThread,
+  CanvasDetail,
+  CanvasDragPreviewItem,
+  CanvasRemoteCursor,
+  CanvasRemoteDragPreview,
+  CanvasSoftLockItem,
+  CanvasViewport,
+  EdgeRole,
+  NodeType,
+} from './types'
 
 const CANVAS_NODE_TYPES = {
   text: TextCanvasNode,
@@ -101,6 +115,13 @@ export interface CanvasGraphProps {
   onCommentPlacementEnd?: () => void
   onSelectComment?: (comment: CanvasCommentThread) => void
   focusedCommentId?: number | null
+  collabCursors?: readonly CanvasRemoteCursor[]
+  collabLocks?: Readonly<Record<string, readonly CanvasSoftLockItem[]>>
+  collabDragPreviews?: readonly CanvasRemoteDragPreview[]
+  localConnectionId?: string | null
+  onCursorMove?: (x: number | null, y: number | null) => void
+  onDragPreview?: (nodes: CanvasDragPreviewItem[], groups: CanvasDragPreviewItem[]) => void
+  onStageNodeFocus?: (nodeId: string | null, field?: string | null) => void
   shortcutsBlocked?: boolean
   canvas: CanvasDetail
   selectedNodeId: string | null
@@ -192,6 +213,13 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     onDropRef,
     onDropWorkflow,
     onDropLocalFiles,
+    collabCursors,
+    collabLocks,
+    collabDragPreviews,
+    localConnectionId = null,
+    onCursorMove,
+    onDragPreview,
+    onStageNodeFocus,
   } = props
 
   const resolved = useResolvedTheme()
@@ -222,12 +250,65 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   const selectedGroupIdsRef = useRef(selectedGroupIds)
   const dragPositionsRef = useRef(dragPositions)
   const activeResizeIdsRef = useRef<Set<string>>(new Set())
+  const hadLocalPreviewRef = useRef(false)
 
   useEffect(() => { canvasRef.current = canvas }, [canvas])
   useEffect(() => { measuredSizesRef.current = measuredSizes }, [measuredSizes])
   useEffect(() => { selectedNodeIdsRef.current = selectedNodeIds }, [selectedNodeIds])
   useEffect(() => { selectedGroupIdsRef.current = selectedGroupIds }, [selectedGroupIds])
   useEffect(() => { dragPositionsRef.current = dragPositions }, [dragPositions])
+
+  useEffect(() => {
+    if (!onDragPreview) return
+    if (!canEdit) {
+      if (hadLocalPreviewRef.current) {
+        hadLocalPreviewRef.current = false
+        onDragPreview([], [])
+      }
+      return
+    }
+    const groupsById = new Map((canvasRef.current.groups ?? []).map((g) => [g.id, g]))
+    const nodesById = new Map(canvasRef.current.nodes.map((n) => [n.id, n]))
+    const ids = new Set<string>([...Object.keys(dragPositions), ...Object.keys(resizeDrafts)])
+    if (ids.size === 0) {
+      if (hadLocalPreviewRef.current) {
+        hadLocalPreviewRef.current = false
+        onDragPreview([], [])
+      }
+      return
+    }
+    const previewNodes: CanvasDragPreviewItem[] = []
+    const previewGroups: CanvasDragPreviewItem[] = []
+    for (const id of ids) {
+      const pos = dragPositions[id]
+      const resize = resizeDrafts[id]
+      const group = groupsById.get(id)
+      if (group) {
+        const x = resize?.x ?? pos?.x ?? group.x
+        const y = resize?.y ?? pos?.y ?? group.y
+        const item: CanvasDragPreviewItem = { id, x, y }
+        if (resize?.width !== undefined) item.width = resize.width
+        if (resize?.height !== undefined) item.height = resize.height
+        previewGroups.push(item)
+        continue
+      }
+      const node = nodesById.get(id)
+      if (!node) continue
+      const x = resize?.x ?? pos?.x ?? node.x
+      const y = resize?.y ?? pos?.y ?? node.y
+      const item: CanvasDragPreviewItem = { id, x, y }
+      if (resize?.width !== undefined) item.width = resize.width
+      if (resize?.height !== undefined) item.height = resize.height
+      previewNodes.push(item)
+    }
+    if (previewNodes.length > 0 || previewGroups.length > 0) {
+      hadLocalPreviewRef.current = true
+      onDragPreview(previewNodes, previewGroups)
+    } else if (hadLocalPreviewRef.current) {
+      hadLocalPreviewRef.current = false
+      onDragPreview([], [])
+    }
+  }, [canEdit, dragPositions, resizeDrafts, onDragPreview])
 
   // 连线拖放新建 & 端点改接状态引用
   const connectStartRef = useRef<{ nodeId: string; handleType: 'source' | 'target' } | null>(null)
@@ -356,6 +437,16 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     return stats
   }, [canvas.nodes, canvas.edges])
 
+  const remoteLockByNode = useMemo(() => {
+    const map = new Map<string, CanvasSoftLockItem>()
+    if (!collabLocks) return map
+    for (const [nodeId, list] of Object.entries(collabLocks)) {
+      const primary = list.find((item) => !localConnectionId || item.connection_id !== localConnectionId)
+      if (primary) map.set(nodeId, primary)
+    }
+    return map
+  }, [collabLocks, localConnectionId])
+
   const stableNodes = useMemo<CanvasFlowNode[]>(() => {
     const groupMemberCount = new Map<string, { total: number; runnable: number }>()
     for (const g of canvas.groups ?? []) groupMemberCount.set(g.id, { total: 0, runnable: 0 })
@@ -423,6 +514,10 @@ function CanvasGraphInner(props: CanvasGraphProps) {
                   : node.type === 'image'
                     ? 250
                     : 260
+      const lock = remoteLockByNode.get(node.id)
+      const lockSeat = lock
+        ? palette.canvasCollab.seats[Math.abs(lock.color_index) % palette.canvasCollab.seats.length]
+        : null
       return {
         id: node.id,
         type: node.type,
@@ -436,6 +531,15 @@ function CanvasGraphInner(props: CanvasGraphProps) {
         selected: selectedNodeIds.has(node.id),
         draggable: canEdit,
         connectable: canEdit && node.type !== 'note',
+        ...(lockSeat
+          ? {
+              className: 'has-collab-soft-lock',
+              style: {
+                '--collab-lock-border': lockSeat.border,
+                '--collab-lock-halo': lockSeat.halo,
+              } as CSSProperties,
+            }
+          : {}),
         data: {
           node,
           taskState: tasksByNode[node.id] ?? null,
@@ -461,11 +565,33 @@ function CanvasGraphInner(props: CanvasGraphProps) {
     submittingNodes,
     groupRunProgress,
     portStats,
+    remoteLockByNode,
+    palette,
   ])
 
+  const { effectiveDragPositions, effectiveResizeDrafts } = useMemo(() => {
+    if (!collabDragPreviews || collabDragPreviews.length === 0) {
+      return { effectiveDragPositions: dragPositions, effectiveResizeDrafts: resizeDrafts }
+    }
+    const nextPos: Record<string, { x: number; y: number }> = { ...dragPositions }
+    const nextResize: Record<string, ResizeDraft> = { ...resizeDrafts }
+    for (const preview of collabDragPreviews) {
+      if (localConnectionId && preview.connection_id === localConnectionId) continue
+      for (const item of [...preview.groups, ...preview.nodes]) {
+        if (item.id in dragPositions || item.id in resizeDrafts) continue
+        if (item.width !== undefined || item.height !== undefined) {
+          nextResize[item.id] = { x: item.x, y: item.y, width: item.width, height: item.height }
+        } else {
+          nextPos[item.id] = { x: item.x, y: item.y }
+        }
+      }
+    }
+    return { effectiveDragPositions: nextPos, effectiveResizeDrafts: nextResize }
+  }, [collabDragPreviews, localConnectionId, dragPositions, resizeDrafts])
+
   const rfNodes = useMemo<CanvasFlowNode[]>(
-    () => overlayLiveNodes(stableNodes, dragPositions, resizeDrafts),
-    [stableNodes, dragPositions, resizeDrafts],
+    () => overlayLiveNodes(stableNodes, effectiveDragPositions, effectiveResizeDrafts),
+    [stableNodes, effectiveDragPositions, effectiveResizeDrafts],
   )
 
   const rfEdges = useMemo<CanvasFlowEdge[]>(() => {
@@ -1152,6 +1278,47 @@ function CanvasGraphInner(props: CanvasGraphProps) {
   const handleToggleMinimap = useCallback(() => setMinimapVisible((v) => !v), [])
   const handleCloseMinimap = useCallback(() => setMinimapVisible(false), [])
 
+  const handleStagePointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (!canEdit || !onCursorMove) return
+      const pos = rf.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+      if (isValidCanvasCoord(pos.x) && isValidCanvasCoord(pos.y)) {
+        onCursorMove(pos.x, pos.y)
+      }
+    },
+    [canEdit, onCursorMove, rf],
+  )
+
+  const handleStagePointerLeave = useCallback(() => {
+    if (!canEdit || !onCursorMove) return
+    onCursorMove(null, null)
+  }, [canEdit, onCursorMove])
+
+  const handleStageFocusCapture = useCallback(
+    (event: ReactFocusEvent<HTMLDivElement>) => {
+      if (!canEdit || !onStageNodeFocus || !isEditableTarget(event.target)) return
+      const el = event.target as HTMLElement
+      const nodeId = el.closest('.react-flow__node[data-id]')?.getAttribute('data-id') ?? null
+      if (!nodeId) return
+      if ((canvasRef.current.groups ?? []).some((g) => g.id === nodeId)) return
+      onStageNodeFocus(nodeId, el.tagName.toLowerCase())
+    },
+    [canEdit, onStageNodeFocus],
+  )
+
+  const handleStageBlurCapture = useCallback(
+    (event: ReactFocusEvent<HTMLDivElement>) => {
+      if (!onStageNodeFocus) return
+      const related = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null
+      const nextNodeId =
+        related && isEditableTarget(related)
+          ? related.closest('.react-flow__node[data-id]')?.getAttribute('data-id') ?? null
+          : null
+      if (!nextNodeId) onStageNodeFocus(null, null)
+    },
+    [onStageNodeFocus],
+  )
+
   return (
     <CanvasNodeActionContext.Provider value={actions}>
       <div
@@ -1161,6 +1328,10 @@ function CanvasGraphInner(props: CanvasGraphProps) {
         onDragLeave={onDragLeave}
         onDrop={onDrop}
         onDoubleClick={onStageDoubleClick}
+        onPointerMove={handleStagePointerMove}
+        onPointerLeave={handleStagePointerLeave}
+        onFocusCapture={handleStageFocusCapture}
+        onBlurCapture={handleStageBlurCapture}
       >
         <ReactFlow
           nodes={rfNodes}
@@ -1255,6 +1426,15 @@ function CanvasGraphInner(props: CanvasGraphProps) {
               }}
             />
           )}
+
+          {(collabCursors?.length || (collabLocks && Object.keys(collabLocks).length > 0)) ? (
+            <CanvasCollabCursors
+              cursors={collabCursors ?? []}
+              locks={collabLocks ?? {}}
+              nodes={rfNodes}
+              localConnectionId={localConnectionId}
+            />
+          ) : null}
 
           {minimapVisible && (
             <CanvasMiniMap

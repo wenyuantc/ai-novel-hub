@@ -22,7 +22,13 @@ import {
   type CanvasLimits,
 } from './model'
 import { sanitizeCanvasOp } from './resize'
-import type { CanvasConflictState, CanvasDetail, CanvasOp, CanvasSources } from './types'
+import type {
+  CanvasConflictState,
+  CanvasDetail,
+  CanvasOp,
+  CanvasOpsCommittedEvent,
+  CanvasSources,
+} from './types'
 
 export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
@@ -48,7 +54,10 @@ export interface CanvasControllerOptions {
   limits?: CanvasLimits
   submitOps: (revision: number, ops: CanvasOp[]) => Promise<CanvasDetail>
   onChange?: (snapshot: CanvasControllerSnapshot) => void
+  onRevisionGap?: () => void
 }
+
+export type RemoteOpsApplyOutcome = 'ignored' | 'buffered' | 'applied' | 'conflict' | 'gap'
 
 export class CanvasSyncController {
   private serverCanvas: CanvasDetail
@@ -66,6 +75,8 @@ export class CanvasSyncController {
   private readonly debounceMs: number
   private submitOps: (revision: number, ops: CanvasOp[]) => Promise<CanvasDetail>
   private readonly onChange?: (snapshot: CanvasControllerSnapshot) => void
+  private onRevisionGap?: () => void
+  private bufferedRemoteOps: Array<{ event: CanvasOpsCommittedEvent; localClientId: string | null }> = []
   private timer: ReturnType<typeof setTimeout> | null = null
   private disposed = false
 
@@ -77,6 +88,7 @@ export class CanvasSyncController {
     this.debounceMs = options.debounceMs ?? 450
     this.submitOps = options.submitOps
     this.onChange = options.onChange
+    this.onRevisionGap = options.onRevisionGap
   }
 
   setSources(sources: CanvasSources | null): void {
@@ -100,6 +112,10 @@ export class CanvasSyncController {
 
   setSubmitOps(submitOps: (revision: number, ops: CanvasOp[]) => Promise<CanvasDetail>): void {
     this.submitOps = submitOps
+  }
+
+  setOnRevisionGap(onRevisionGap: (() => void) | undefined): void {
+    this.onRevisionGap = onRevisionGap
   }
 
   getSnapshot(): CanvasControllerSnapshot {
@@ -264,6 +280,10 @@ export class CanvasSyncController {
       this.serverCanvas = updated
       this.inFlightOps = []
       this.recomputeLocal()
+      this.drainBufferedRemoteOps()
+      if (this.conflict !== null) {
+        return false
+      }
       if (this.pendingOps.length > 0) {
         this.saveStatus = 'dirty'
         this.emit()
@@ -284,6 +304,8 @@ export class CanvasSyncController {
           this.serverCanvas = latestServer
           this.pendingOps = replay.validOps
           this.recomputeLocal()
+          this.drainBufferedRemoteOps()
+          if (this.conflict !== null) return false
           if (this.pendingOps.length === 0) {
             this.saveStatus = 'saved'
             this.notice = '已自动同步服务端最新画布'
@@ -308,6 +330,7 @@ export class CanvasSyncController {
         this.saveStatus = 'conflict'
         this.error = '画布已在其他位置被修改，部分本地改动无法自动合并，请选择处理方式。'
         this.emit()
+        this.drainBufferedRemoteOps()
         return false
       }
       // 其他错误（网络波动等）：保留队列供重试，绝不丢内容
@@ -316,6 +339,7 @@ export class CanvasSyncController {
       this.saveStatus = 'error'
       this.error = errorMessage(err)
       this.emit()
+      this.drainBufferedRemoteOps()
       return false
     }
   }
@@ -347,6 +371,7 @@ export class CanvasSyncController {
     if (!this.conflict) return
     const latest = this.conflict.serverCanvas
     this.clearTimer()
+    this.bufferedRemoteOps = []
     this.conflict = null
     this.serverCanvas = latest
     this.localCanvas = latest
@@ -389,7 +414,9 @@ export class CanvasSyncController {
    */
   mergeServerSnapshot(fresh: CanvasDetail): void {
     if (this.disposed) return
-    if (fresh.revision < this.serverCanvas.revision) return
+    const currentHead = this.conflict ? this.conflict.serverCanvas : this.serverCanvas
+    if (fresh.revision < currentHead.revision) return
+    this.bufferedRemoteOps = []
     if (this.conflict !== null) {
       const replay = replayOpsOnServer(fresh, this.conflict.pendingOps, this.serverCanvas, this.sources, this.limits)
       this.conflict = { ...this.conflict, serverCanvas: fresh, replay }
@@ -401,9 +428,110 @@ export class CanvasSyncController {
     this.emit()
   }
 
+  /**
+   * 消费来自 WebSocket 的权威提交增量（ops_committed）：
+   * - 忽略本端自回声与旧修订号；
+   * - 在途 HTTP flush 期间先暂存，待在途返回后再按序号排空，不污染 baseBeforeFlush；
+   * - 连续增量直接本地前推并尝试无感重放未提交 pendingOps，冲突时无损转入三方合并态；
+   * - 出现版本缺口时回调 onRevisionGap 拉取完整快照兜底。
+   */
+  applyRemoteOps(event: CanvasOpsCommittedEvent, localClientId: string | null = null): RemoteOpsApplyOutcome {
+    if (this.disposed) return 'ignored'
+    if (localClientId && event.client_id && event.client_id === localClientId) return 'ignored'
+    const headCanvas = this.conflict ? this.conflict.serverCanvas : this.serverCanvas
+    if (event.revision <= headCanvas.revision) return 'ignored'
+
+    if (this.inFlightOps.length > 0) {
+      if (!this.bufferedRemoteOps.some((item) => item.event.revision === event.revision)) {
+        this.bufferedRemoteOps.push({ event, localClientId })
+        this.bufferedRemoteOps.sort((a, b) => a.event.from_revision - b.event.from_revision || a.event.revision - b.event.revision)
+      }
+      return 'buffered'
+    }
+
+    if (event.from_revision !== headCanvas.revision) {
+      this.bufferedRemoteOps = []
+      this.onRevisionGap?.()
+      return 'gap'
+    }
+
+    const effectiveOps = event.ops.filter((op) => op.op !== 'set_viewport')
+    let nextServer = applyOpsLocally(headCanvas, effectiveOps, this.sources)
+    if (event.stale_map) {
+      const staleMap = event.stale_map
+      nextServer = {
+        ...nextServer,
+        nodes: nextServer.nodes.map((node) => {
+          const entry = staleMap[node.id]
+          if (!entry) return node
+          const [isStale, staleReason] = entry
+          if (node.is_stale === isStale && (node.stale_reason ?? '') === staleReason) return node
+          return { ...node, is_stale: isStale, stale_reason: staleReason }
+        }),
+      }
+    }
+    nextServer = { ...nextServer, revision: event.revision }
+
+    if (this.conflict !== null) {
+      const replay = replayOpsOnServer(nextServer, this.conflict.pendingOps, this.serverCanvas, this.sources, this.limits)
+      this.conflict = { ...this.conflict, serverCanvas: nextServer, replay }
+      this.emit()
+      return 'conflict'
+    }
+
+    if (this.pendingOps.length === 0) {
+      this.serverCanvas = nextServer
+      this.localCanvas = nextServer
+      this.emit()
+      return 'applied'
+    }
+
+    const prevServer = this.serverCanvas
+    const replay = replayOpsOnServer(nextServer, this.pendingOps, prevServer, this.sources, this.limits)
+    if (replay.canAutoReplay) {
+      this.serverCanvas = nextServer
+      this.pendingOps = replay.validOps
+      this.recomputeLocal()
+      if (this.pendingOps.length === 0) {
+        this.clearTimer()
+        this.saveStatus = 'saved'
+      }
+      this.emit()
+      return 'applied'
+    }
+
+    this.clearTimer()
+    const preservedLocal = applyOpsLocally(prevServer, this.pendingOps, this.sources)
+    this.localCanvas = preservedLocal
+    this.conflict = {
+      serverCanvas: nextServer,
+      localCanvas: preservedLocal,
+      pendingOps: this.pendingOps,
+      replay,
+    }
+    this.saveStatus = 'conflict'
+    this.error = '协作者刚修改了同一节点内容，您的本地未保存改动已完整保留，请选择处理方式。'
+    this.emit()
+    return 'conflict'
+  }
+
+  private drainBufferedRemoteOps(): boolean {
+    if (this.disposed || this.inFlightOps.length > 0 || this.bufferedRemoteOps.length === 0) return false
+    const queued = this.bufferedRemoteOps
+    this.bufferedRemoteOps = []
+    let appliedAny = false
+    for (const item of queued) {
+      const outcome = this.applyRemoteOps(item.event, item.localClientId)
+      if (outcome === 'applied' || outcome === 'conflict') appliedAny = true
+      if (outcome === 'gap') break
+    }
+    return appliedAny
+  }
+
   /** 直接替换为明确服务端结果（如 duplicateNode 返回的新画布）。 */
   acceptServerCanvas(fresh: CanvasDetail): void {
     if (this.disposed || fresh.revision < this.serverCanvas.revision) return
+    this.bufferedRemoteOps = []
     this.serverCanvas = fresh
     this.recomputeLocal()
     this.emit()
@@ -417,6 +545,7 @@ export class CanvasSyncController {
    */
   reconcileServerCanvas(fresh: CanvasDetail, baseBeforeRequest: CanvasDetail): void {
     if (this.disposed || fresh.revision < this.serverCanvas.revision) return
+    this.bufferedRemoteOps = []
     if (this.conflict !== null) {
       const replay = replayOpsOnServer(fresh, this.conflict.pendingOps, baseBeforeRequest, this.sources, this.limits)
       this.conflict = { ...this.conflict, serverCanvas: fresh, replay }
@@ -464,6 +593,7 @@ export class CanvasSyncController {
 
   dispose(): void {
     this.disposed = true
+    this.bufferedRemoteOps = []
     this.clearTimer()
   }
 }

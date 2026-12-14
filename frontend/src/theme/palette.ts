@@ -234,6 +234,34 @@ export interface CanvasMotionBrushPalette {
   playheadHalo: string
 }
 
+export interface CanvasCollabSeatTone {
+  solid: string
+  softBg: string
+  border: string
+  halo: string
+  textOnSolid: string
+  badgeText: string
+}
+
+export interface CanvasCollabPalette {
+  seats: readonly [
+    CanvasCollabSeatTone,
+    CanvasCollabSeatTone,
+    CanvasCollabSeatTone,
+    CanvasCollabSeatTone,
+    CanvasCollabSeatTone,
+    CanvasCollabSeatTone,
+    CanvasCollabSeatTone,
+    CanvasCollabSeatTone,
+  ]
+  statusConnected: string
+  statusReconnecting: string
+  statusOffline: string
+  readonlyBg: string
+  readonlyText: string
+  readonlyBorder: string
+}
+
 export interface ChartPalette {
   primary: string
   success: string
@@ -270,6 +298,8 @@ export interface ChartPalette {
   canvasEdges: CanvasEdgePalette
   /** 首帧运动轨迹笔刷配色（6 组主体色 + 静止锁区 + 控制柄与预览光点） */
   canvasMotionBrush: CanvasMotionBrushPalette
+  /** 短剧画布多人实时协同配色（8 组高辨识席位色 + 在线连接态 + 只读查看者角标） */
+  canvasCollab: CanvasCollabPalette
 }
 
 const LIGHT: ChartPalette = {
@@ -441,6 +471,24 @@ const LIGHT: ChartPalette = {
     playheadDot: '#fffefb',
     playheadHalo: 'rgba(40, 59, 51, 0.55)',
   },
+  canvasCollab: {
+    seats: [
+      { solid: '#285548', softBg: 'rgba(40, 85, 72, 0.12)', border: '#2f6e5b', halo: 'rgba(40, 85, 72, 0.24)', textOnSolid: '#fffef9', badgeText: '#1e463a' },
+      { solid: '#2463a8', softBg: 'rgba(36, 99, 168, 0.12)', border: '#2f72bd', halo: 'rgba(36, 99, 168, 0.24)', textOnSolid: '#fffef9', badgeText: '#1c4d85' },
+      { solid: '#b87018', softBg: 'rgba(184, 112, 24, 0.14)', border: '#c98022', halo: 'rgba(184, 112, 24, 0.24)', textOnSolid: '#fffef9', badgeText: '#7c480a' },
+      { solid: '#7648b3', softBg: 'rgba(118, 72, 179, 0.12)', border: '#8757c7', halo: 'rgba(118, 72, 179, 0.24)', textOnSolid: '#fffef9', badgeText: '#553088' },
+      { solid: '#bd4457', softBg: 'rgba(189, 68, 87, 0.12)', border: '#cf5367', halo: 'rgba(189, 68, 87, 0.24)', textOnSolid: '#fffef9', badgeText: '#8c2939' },
+      { solid: '#13828f', softBg: 'rgba(19, 130, 143, 0.12)', border: '#1b96a4', halo: 'rgba(19, 130, 143, 0.24)', textOnSolid: '#fffef9', badgeText: '#0e6069' },
+      { solid: '#c45828', softBg: 'rgba(196, 88, 40, 0.12)', border: '#d46838', halo: 'rgba(196, 88, 40, 0.24)', textOnSolid: '#fffef9', badgeText: '#8c3b16' },
+      { solid: '#4654b0', softBg: 'rgba(70, 84, 176, 0.12)', border: '#5867c4', halo: 'rgba(70, 84, 176, 0.24)', textOnSolid: '#fffef9', badgeText: '#313d87' },
+    ],
+    statusConnected: '#2f8a57',
+    statusReconnecting: '#c98b2c',
+    statusOffline: '#8c968e',
+    readonlyBg: '#eceee6',
+    readonlyText: '#556159',
+    readonlyBorder: '#c9d0c5',
+  },
 }
 
 const DARK: ChartPalette = {
@@ -611,6 +659,24 @@ const DARK: ChartPalette = {
     curveOutline: 'rgba(18, 24, 21, 0.88)',
     playheadDot: '#fffef9',
     playheadHalo: 'rgba(255, 254, 249, 0.48)',
+  },
+  canvasCollab: {
+    seats: [
+      { solid: '#52b88d', softBg: 'rgba(82, 184, 141, 0.18)', border: '#66cc9f', halo: 'rgba(82, 184, 141, 0.30)', textOnSolid: '#12241c', badgeText: '#a8e6ca' },
+      { solid: '#5b9be6', softBg: 'rgba(91, 155, 230, 0.18)', border: '#75b0f0', halo: 'rgba(91, 155, 230, 0.30)', textOnSolid: '#112136', badgeText: '#b5d6fa' },
+      { solid: '#e6a847', softBg: 'rgba(230, 168, 71, 0.18)', border: '#f0b85e', halo: 'rgba(230, 168, 71, 0.30)', textOnSolid: '#2b1e0a', badgeText: '#f7d69e' },
+      { solid: '#a682e6', softBg: 'rgba(166, 130, 230, 0.18)', border: '#b897f0', halo: 'rgba(166, 130, 230, 0.30)', textOnSolid: '#1f1333', badgeText: '#d9c6fa' },
+      { solid: '#e3788b', softBg: 'rgba(227, 120, 139, 0.18)', border: '#ed91a2', halo: 'rgba(227, 120, 139, 0.30)', textOnSolid: '#2e1017', badgeText: '#f7bcc7' },
+      { solid: '#47c4cf', softBg: 'rgba(71, 196, 207, 0.18)', border: '#64d4de', halo: 'rgba(71, 196, 207, 0.30)', textOnSolid: '#0e282b', badgeText: '#a8edf2' },
+      { solid: '#eb8859', softBg: 'rgba(235, 136, 89, 0.18)', border: '#f29e74', halo: 'rgba(235, 136, 89, 0.30)', textOnSolid: '#2e160a', badgeText: '#fac4aa' },
+      { solid: '#8493eb', softBg: 'rgba(132, 147, 235, 0.18)', border: '#9aa7f2', halo: 'rgba(132, 147, 235, 0.30)', textOnSolid: '#141936', badgeText: '#c7cffc' },
+    ],
+    statusConnected: '#68c28c',
+    statusReconnecting: '#e6be73',
+    statusOffline: '#8c998e',
+    readonlyBg: '#303b33',
+    readonlyText: '#c1cbb7',
+    readonlyBorder: '#4f5d51',
   },
 }
 

@@ -895,3 +895,83 @@ export interface CanvasVideoEnhanceOut {
   node: CanvasNode
   result: CanvasResult
 }
+
+export type CanvasCollabRole = 'owner' | 'editor' | 'viewer'
+
+export type CanvasCollabConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'offline'
+
+export interface CanvasCollabMember {
+  user_id: number
+  username: string
+  role: CanvasCollabRole
+  can_edit: boolean
+  color_index: number
+  focus_node_id: string | null
+  connection_count: number
+}
+
+export interface CanvasSoftLockItem {
+  connection_id: string
+  user_id: number
+  username: string
+  color_index: number
+  field?: string | null
+}
+
+export interface CanvasRemoteCursor {
+  connection_id: string
+  user_id: number
+  username: string
+  color_index: number
+  x: number
+  y: number
+  updated_at: number
+}
+
+export interface CanvasDragPreviewItem {
+  id: string
+  x: number
+  y: number
+  width?: number
+  height?: number
+}
+
+export interface CanvasRemoteDragPreview {
+  connection_id: string
+  user_id: number
+  username: string
+  color_index: number
+  nodes: CanvasDragPreviewItem[]
+  groups: CanvasDragPreviewItem[]
+  updated_at: number
+}
+
+export interface CanvasOpsCommittedEvent {
+  type: 'ops_committed'
+  canvas_id: number
+  from_revision: number
+  revision: number
+  actor_id: number
+  actor_name: string
+  client_id: string | null
+  ops: CanvasOp[]
+  stale_map: Record<string, [boolean, string]> | null
+}
+
+export type CanvasChangedReason = 'canvas_meta' | 'structure' | 'result' | 'task' | 'comments' | 'deleted'
+
+export interface CanvasChangedEvent {
+  type: 'canvas_changed'
+  canvas_id: number
+  revision: number
+  reason: CanvasChangedReason
+  actor_id: number | null
+  client_id: string | null
+  node_ids: string[]
+  name?: string
+  task?: {
+    id: number | null
+    kind: string
+    status: string
+  }
+}

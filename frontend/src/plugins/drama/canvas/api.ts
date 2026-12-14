@@ -99,10 +99,16 @@ export const canvasApi = {
       isCurrent,
     }),
 
-  applyOps: (canvasId: number, revision: number, ops: CanvasOp[], isCurrent?: () => boolean) =>
+  applyOps: (
+    canvasId: number,
+    revision: number,
+    ops: CanvasOp[],
+    isCurrent?: () => boolean,
+    clientId?: string | null,
+  ) =>
     dramaWrite<CanvasDetail>(`${BASE}/canvases/${canvasId}/ops`, {
       method: 'POST',
-      body: { revision, ops },
+      body: clientId ? { revision, ops, client_id: clientId } : { revision, ops },
       isCurrent,
     }),
 

@@ -92,6 +92,7 @@ import type {
   CanvasNode,
   CanvasNodeSettings,
   CanvasResult,
+  CanvasSoftLockItem,
   CanvasSources,
   CanvasVideoCapabilities,
   CharacterOrientation,
@@ -251,6 +252,7 @@ export default function NodeDetailsPanel({
   canComment = false,
   onOpenComments,
   onOpenVideoReview,
+  softLocks = [],
 }: {
   canvasId: number
   node: CanvasNode
@@ -289,6 +291,7 @@ export default function NodeDetailsPanel({
   canComment?: boolean
   onOpenComments?: (nodeId: string) => void
   onOpenVideoReview?: (nodeId: string) => void
+  softLocks?: readonly CanvasSoftLockItem[]
 }) {
   const { message } = App.useApp()
   const configsLoading = useAIConfigStore((s) => s.loading)
@@ -441,6 +444,15 @@ export default function NodeDetailsPanel({
     onSettingsChange(node.id, next)
   }
 
+  const softLockSummary = useMemo(() => {
+    if (!softLocks || softLocks.length === 0) return ''
+    const names = Array.from(new Set(softLocks.map((item) => item.username).filter(Boolean)))
+    if (names.length === 0) return ''
+    return names.length === 1
+      ? `${names[0]} 正在编辑此节点`
+      : `${names.slice(0, 2).join('、')}${names.length > 2 ? ` 等 ${names.length} 人` : ''}正在编辑此节点`
+  }, [softLocks])
+
   if (isNote) {
     return (
       <div className="drama-canvas-note-details" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -448,6 +460,13 @@ export default function NodeDetailsPanel({
           <Typography.Text strong>便签详情</Typography.Text>
           <Button size="small" type="text" icon={<CloseOutlined />} aria-label="关闭便签详情" onClick={onClose} />
         </div>
+        {softLockSummary && (
+          <Alert
+            type="info"
+            showIcon
+            message={`${softLockSummary}（提示性提醒，您仍可正常编辑；若修改同一字段将自动进入三方合并）`}
+          />
+        )}
         <CanvasNoteEditor
           node={node}
           canEdit={capabilities.canEdit}
@@ -490,6 +509,14 @@ export default function NodeDetailsPanel({
         </Space>
         <Button size="small" type="text" icon={<CloseOutlined />} aria-label="关闭节点详情" onClick={onClose} />
       </div>
+
+      {softLockSummary && (
+        <Alert
+          type="info"
+          showIcon
+          message={`${softLockSummary}（提示性提醒，您仍可正常编辑；若修改同一字段将自动进入三方合并）`}
+        />
+      )}
 
       {canComment && (
         <Space wrap size={6}>

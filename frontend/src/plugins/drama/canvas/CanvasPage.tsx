@@ -37,7 +37,7 @@ import {
   Typography,
 } from 'antd'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ApiError, buildUrl, errorMessage } from '../../../api/client'
 import { taskApi } from '../../../api/tasks'
 import MediaVideo from '../../../components/media/MediaVideo'
@@ -45,6 +45,7 @@ import { usePublishAgentContext } from '../../../hooks/useAgentPageContext'
 import { useLoader } from '../../../hooks/useLoader'
 import { useAIModelSource } from '../../../hooks/useAIModelSource'
 import { useAIConfigStore } from '../../../stores/aiConfigs'
+import { useAuthStore } from '../../../stores/auth'
 import {
   DRAMA_CANVAS_AGENT_EVENT,
   requestOpenProjectAgent,
@@ -54,6 +55,7 @@ import PageScope, { LoadError, type Access } from '../components/PageScope'
 import { useDramaSettings } from '../settings'
 import { canvasApi } from './api'
 import CanvasGraph, { type CanvasGraphHandle } from './CanvasGraph'
+import { CanvasCollabBar } from './CanvasCollabBar'
 import { CanvasCommentsDrawer } from './CanvasCommentsDrawer'
 import { resolveCommentJumpAction } from './comments'
 import CanvasSourcesPanel, { type CanvasSidebarTab } from './CanvasSources'
@@ -128,12 +130,16 @@ import NodeDetailsPanel from './NodeDetails'
 import { canvasCapabilities, matchTaskToNodeIds } from './taskState'
 import { useCanvasModelSettings } from './useCanvasModelSettings'
 import type {
+  CanvasChangedEvent,
   CanvasCharacterSheetRequest,
+  CanvasCollabMember,
   CanvasDetail,
   CanvasImageEditRequest,
   CanvasLightingSettings,
   CanvasNodeSettings,
   CanvasOp,
+  CanvasOpsCommittedEvent,
+  CanvasRemoteCursor,
   CanvasViewport,
   CanvasVideoEnhanceRequest,
   CanvasVideoEraseRequest,
@@ -146,6 +152,7 @@ import type {
   ScriptShotItem,
 } from './types'
 import { useCanvasTasks, type CanvasTaskOutcome } from './useCanvasTasks'
+import { useCanvasCollab } from './useCanvasCollab'
 import { useCanvasComments } from './useCanvasComments'
 import type { CanvasAudioSeekRequest, CanvasCommentAnchor, CanvasCommentControls, CanvasVideoReviewTarget, ImageReviewTarget } from './reviewTypes'
 import type { CanvasCommentThread } from './types'
@@ -193,6 +200,8 @@ function CanvasWorkspace({
   access: Access
 }) {
   const { message } = App.useApp()
+  const navigate = useNavigate()
+  const currentUserId = useAuthStore((state) => state.user?.id ?? null)
   const settings = useDramaSettings()
   const screens = Grid.useBreakpoint()
   const isCompact = !screens.lg
@@ -308,12 +317,15 @@ function CanvasWorkspace({
   const [saveWfBusy, setSaveWfBusy] = useState(false)
   const [clipboard, setClipboard] = useState<SubgraphClipboard | null>(null)
   const [groupRunProgress, setGroupRunProgress] = useState<Record<string, string>>({})
+  const [stageFocus, setStageFocus] = useState<{ nodeId: string; field: string | null } | null>(null)
+  const [collabClientId] = useState(() => `c-${createNodeId()}`)
 
   const graphHandleRef = useRef<CanvasGraphHandle | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const uploadNodeIdRef = useRef<string | null>(null)
   const pasteOffsetStepRef = useRef(0)
   const groupRunsRef = useRef<Record<string, { aborted: boolean; activeNodeIds: Set<string> }>>({})
+  const isMultiPeerRef = useRef(false)
 
   const [controller] = useState(
     () =>
@@ -321,7 +333,7 @@ function CanvasWorkspace({
         initial: normalizedInitial,
         limits: settings,
         debounceMs: 450,
-        submitOps: (revision, ops) => canvasApi.applyOps(cid, revision, ops, canEditNow),
+        submitOps: (revision, ops) => canvasApi.applyOps(cid, revision, ops, canEditNow, collabClientId),
         onChange: (next) => setSnapshot(next),
       }),
   )
@@ -331,8 +343,10 @@ function CanvasWorkspace({
   }, [controller, settings])
 
   useEffect(() => {
-    controller.setSubmitOps((revision, ops) => canvasApi.applyOps(cid, revision, ops, canEditNow))
-  }, [controller, cid, canEditNow])
+    controller.setSubmitOps((revision, ops) =>
+      canvasApi.applyOps(cid, revision, ops, canEditNow, collabClientId),
+    )
+  }, [controller, cid, canEditNow, collabClientId])
 
   useEffect(() => {
     controller.setSources(sourcesLoader.data ?? null)
@@ -437,6 +451,10 @@ function CanvasWorkspace({
   const refreshFromServer = useCallback(() => {
     void refreshFromServerAsync()
   }, [refreshFromServerAsync])
+
+  useEffect(() => {
+    controller.setOnRevisionGap(refreshFromServer)
+  }, [controller, refreshFromServer])
 
   const tasks = useCanvasTasks({
     pid,
@@ -621,7 +639,10 @@ function CanvasWorkspace({
         ...nodeMoves.map((m) => ({ op: 'update_node' as const, id: m.id, x: m.x, y: m.y })),
       ]
       if (ops.length > 0) {
-        controller.enqueue(ops, { label: groupMoves.length > 0 ? '移动分组' : '移动节点' })
+        controller.enqueue(ops, {
+          label: groupMoves.length > 0 ? '移动分组' : '移动节点',
+          immediate: isMultiPeerRef.current,
+        })
       }
     },
     [canEditNow, controller],
@@ -634,7 +655,10 @@ function CanvasWorkspace({
       const src = cur.nodes.find((n) => n.id === sourceId)
       const dst = cur.nodes.find((n) => n.id === targetId)
       const role: EdgeRole = src && dst ? defaultEdgeRoleForConnection(src, dst) : 'default'
-      controller.enqueue([{ op: 'add_edge', source_id: sourceId, target_id: targetId, role }], { label: '新建连线' })
+      controller.enqueue([{ op: 'add_edge', source_id: sourceId, target_id: targetId, role }], {
+        label: '新建连线',
+        immediate: isMultiPeerRef.current,
+      })
     },
     [canEditNow, controller],
   )
@@ -657,7 +681,7 @@ function CanvasWorkspace({
         { op: 'delete_edge', source_id: oldSourceId, target_id: oldTargetId },
         { op: 'add_edge', source_id: newSourceId, target_id: newTargetId, role },
       ]
-      controller.enqueue(ops, { label: '改接连线' })
+      controller.enqueue(ops, { label: '改接连线', immediate: isMultiPeerRef.current })
       message.success('已改接连线')
     },
     [canEditNow, controller, message],
@@ -666,7 +690,10 @@ function CanvasWorkspace({
   const handleDeleteEdge = useCallback(
     (sourceId: string, targetId: string) => {
       if (!canEditNow()) return
-      controller.enqueue({ op: 'delete_edge', source_id: sourceId, target_id: targetId }, { label: '断开连线' })
+      controller.enqueue(
+        { op: 'delete_edge', source_id: sourceId, target_id: targetId },
+        { label: '断开连线', immediate: isMultiPeerRef.current },
+      )
     },
     [canEditNow, controller],
   )
@@ -729,7 +756,7 @@ function CanvasWorkspace({
           ops.push({ op: 'update_node', id: dst.id, settings: nextSettings })
         }
       }
-      controller.enqueue(ops, { label: `连线设为${edgeRoleLabel(role)}` })
+      controller.enqueue(ops, { label: `连线设为${edgeRoleLabel(role)}`, immediate: isMultiPeerRef.current })
     },
     [canEditNow, controller, message],
   )
@@ -782,7 +809,10 @@ function CanvasWorkspace({
         message.warning('正在生成的节点无法删除，请先取消生成。')
       }
       if (ops.length > 0) {
-        controller.enqueue(ops, { label: nodeIds.length > 0 ? '删除节点' : groupIds.length > 0 ? '解除分组' : '断开连线' })
+        controller.enqueue(ops, {
+          label: nodeIds.length > 0 ? '删除节点' : groupIds.length > 0 ? '解除分组' : '断开连线',
+          immediate: isMultiPeerRef.current,
+        })
         if (selectedNodeId && nodeIds.includes(selectedNodeId) && !blocked.includes(selectedNodeId)) {
           setSelectedNodeId(null)
           setInspectorOpen(false)
@@ -802,12 +832,14 @@ function CanvasWorkspace({
   const handleViewportCommit = useCallback(
     (viewport: CanvasViewport) => {
       if (!canEditNow()) return
+      // 决策 D1：多人实时协同或协作者会话下解耦个人视口平移/缩放，避免递增全局 revision
+      if (access.role !== 'owner' || isMultiPeerRef.current) return
       controller.enqueue(
         { op: 'set_viewport', x: viewport.x, y: viewport.y, zoom: viewport.zoom },
         { recordUndo: false },
       )
     },
-    [canEditNow, controller],
+    [access.role, canEditNow, controller],
   )
 
   const handleTextChange = useCallback(
@@ -841,7 +873,10 @@ function CanvasWorkspace({
       if (!cur) return
       const patch = buildNodeResizePatch(cur, rect)
       if (!patch) return
-      controller.enqueue({ op: 'update_node', id: nodeId, ...patch }, { label: '调整节点尺寸' })
+      controller.enqueue({ op: 'update_node', id: nodeId, ...patch }, {
+        label: '调整节点尺寸',
+        immediate: isMultiPeerRef.current,
+      })
     },
     [canEditNow, controller],
   )
@@ -1218,6 +1253,146 @@ function CanvasWorkspace({
     previousMediaVersion.current = mediaVersion
     void refreshComments()
   }, [mediaVersion, refreshComments])
+
+  const handleCollabWelcome = useCallback(
+    (serverRevision: number) => {
+      if (serverRevision > controller.getSnapshot().serverCanvas.revision) {
+        refreshFromServer()
+      }
+    },
+    [controller, refreshFromServer],
+  )
+
+  const handleCollabOpsCommitted = useCallback(
+    (event: CanvasOpsCommittedEvent) => {
+      controller.applyRemoteOps(event, collabClientId)
+    },
+    [controller, collabClientId],
+  )
+
+  const handleCollabCanvasChanged = useCallback(
+    (event: CanvasChangedEvent) => {
+      if (event.reason === 'deleted') {
+        message.warning('该画布已被删除')
+        navigate(`/projects/${pid}/features/drama/${sid}`, { replace: true })
+        return
+      }
+      if (event.reason === 'comments') {
+        if (review.canComment) void refreshComments()
+        return
+      }
+      if (event.reason === 'task') {
+        void refreshFromServerAsync().then((ok) => {
+          if (ok) void syncActiveTasks(controller.getSnapshot().serverCanvas.nodes)
+        })
+        if (event.task?.kind === 'drama.canvas_export') {
+          void exportController.loadExports()
+        }
+        return
+      }
+      if (event.client_id && event.client_id === collabClientId) return
+      if (event.reason === 'canvas_meta' && typeof event.name === 'string') {
+        setCanvasName(event.name)
+      }
+      refreshFromServer()
+    },
+    [
+      message,
+      navigate,
+      pid,
+      sid,
+      review.canComment,
+      refreshComments,
+      refreshFromServerAsync,
+      syncActiveTasks,
+      controller,
+      exportController,
+      collabClientId,
+      refreshFromServer,
+    ],
+  )
+
+  const handleCollabRoleDowngraded = useCallback(() => {
+    message.info('您的协作权限已变更为只读查看')
+  }, [message])
+
+  const collab = useCanvasCollab({
+    pid,
+    cid,
+    access,
+    clientId: collabClientId,
+    onWelcome: handleCollabWelcome,
+    onOpsCommitted: handleCollabOpsCommitted,
+    onCanvasChanged: handleCollabCanvasChanged,
+    onRoleDowngraded: handleCollabRoleDowngraded,
+  })
+
+  const hasOtherPeers = useMemo(() => {
+    if (collab.members.length > 1) return true
+    return (collab.members[0]?.connection_count ?? 0) > 1
+  }, [collab.members])
+
+  useEffect(() => {
+    isMultiPeerRef.current = hasOtherPeers
+  }, [hasOtherPeers])
+
+  const activeFocusTarget = useMemo<{ nodeId: string | null; field: string | null }>(() => {
+    if (!capabilities.canEdit) return { nodeId: null, field: null }
+    if (stageFocus) return stageFocus
+    if (imageStudioTarget) return { nodeId: imageStudioTarget.nodeId, field: 'image_studio' }
+    if (directorRigNodeId) return { nodeId: directorRigNodeId, field: 'director_rig' }
+    if (stage3dModalTarget) return { nodeId: stage3dModalTarget.nodeId, field: 'stage3d' }
+    if (lightingModalNodeId) return { nodeId: lightingModalNodeId, field: 'lighting' }
+    if (characterSheetNodeId) return { nodeId: characterSheetNodeId, field: 'character_sheet' }
+    if (videoEraseNodeId) return { nodeId: videoEraseNodeId, field: 'video_erase' }
+    if (videoEnhanceNodeId) return { nodeId: videoEnhanceNodeId, field: 'video_enhance' }
+    if (videoLipSyncNodeId) return { nodeId: videoLipSyncNodeId, field: 'lip_sync' }
+    if (motionBrushNodeId) return { nodeId: motionBrushNodeId, field: 'motion_brush' }
+    if (inspectorOpen && selectedNodeId) return { nodeId: selectedNodeId, field: 'inspector' }
+    return { nodeId: null, field: null }
+  }, [
+    capabilities.canEdit,
+    stageFocus,
+    imageStudioTarget,
+    directorRigNodeId,
+    stage3dModalTarget,
+    lightingModalNodeId,
+    characterSheetNodeId,
+    videoEraseNodeId,
+    videoEnhanceNodeId,
+    videoLipSyncNodeId,
+    motionBrushNodeId,
+    inspectorOpen,
+    selectedNodeId,
+  ])
+
+  const setFocusedNode = collab.setFocusedNode
+  useEffect(() => {
+    setFocusedNode(activeFocusTarget.nodeId, activeFocusTarget.field)
+  }, [setFocusedNode, activeFocusTarget.nodeId, activeFocusTarget.field])
+
+  const handleStageNodeFocus = useCallback((nodeId: string | null, field: string | null = null) => {
+    setStageFocus(nodeId ? { nodeId, field } : null)
+  }, [])
+
+  const handleFocusCollabMember = useCallback(
+    (member: CanvasCollabMember, cursor: CanvasRemoteCursor | null) => {
+      if (member.focus_node_id && canvas.nodes.some((n) => n.id === member.focus_node_id)) {
+        graphHandleRef.current?.focusNode(member.focus_node_id)
+        return
+      }
+      if (cursor) {
+        graphHandleRef.current?.focusPoint(cursor.x, cursor.y)
+      }
+    },
+    [canvas.nodes],
+  )
+
+  const selectedNodeSoftLocks = useMemo(() => {
+    if (!selectedNode) return []
+    const list = collab.locks[selectedNode.id] ?? []
+    return collab.connectionId ? list.filter((item) => item.connection_id !== collab.connectionId) : list
+  }, [selectedNode, collab.locks, collab.connectionId])
 
   const handleOpenComments = useCallback((nodeId?: string) => {
     if (!review.canComment) return
@@ -2810,6 +2985,15 @@ function CanvasWorkspace({
             {canvas.nodes.length}/{settings.max_nodes_per_canvas} 节点
             {(canvas.groups ?? []).length > 0 ? ` · ${(canvas.groups ?? []).length} 分组` : ''}
           </Typography.Text>
+          <CanvasCollabBar
+            enabled={collab.enabled}
+            status={collab.status}
+            members={collab.members}
+            cursors={collab.cursors}
+            currentUserId={currentUserId}
+            nodes={canvas.nodes}
+            onFocusMember={handleFocusCollabMember}
+          />
         </div>
 
         {showCanvasModels && (
@@ -3087,6 +3271,13 @@ function CanvasWorkspace({
           onCommentPlacementEnd={endCommentPlacement}
           onSelectComment={handleSelectCommentPin}
           focusedCommentId={selectedCommentId}
+          collabCursors={collab.cursors}
+          collabLocks={collab.locks}
+          collabDragPreviews={collab.dragPreviews}
+          localConnectionId={collab.connectionId}
+          onCursorMove={collab.enabled ? collab.sendCursor : undefined}
+          onDragPreview={collab.enabled ? collab.sendDragPreview : undefined}
+          onStageNodeFocus={collab.enabled ? handleStageNodeFocus : undefined}
           shortcutsBlocked={commentsOpen || Boolean(videoReviewTarget) || Boolean(previewTarget)
             || renameOpen || shortcutsOpen || Boolean(imageStudioTarget) || Boolean(directorRigNodeId)
             || Boolean(stage3dModalTarget) || Boolean(lightingModalNodeId) || Boolean(characterSheetNodeId)
@@ -3183,6 +3374,7 @@ function CanvasWorkspace({
               canComment={review.canComment}
               onOpenComments={handleOpenComments}
               onOpenVideoReview={handleOpenVideoReview}
+              softLocks={selectedNodeSoftLocks}
             />
           </aside>
         )}
@@ -3327,6 +3519,7 @@ function CanvasWorkspace({
               canComment={review.canComment}
               onOpenComments={handleOpenComments}
               onOpenVideoReview={handleOpenVideoReview}
+              softLocks={selectedNodeSoftLocks}
           />
         </Drawer>
       )}

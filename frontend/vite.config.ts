@@ -12,6 +12,7 @@ export default defineConfig({
       '/api': {
         target: backend,
         changeOrigin: true,
+        ws: true,
         // SSE：禁止代理层压缩/缓冲，保证增量实时到达
         configure: (proxy) => {
           proxy.on('proxyRes', (proxyRes) => {
