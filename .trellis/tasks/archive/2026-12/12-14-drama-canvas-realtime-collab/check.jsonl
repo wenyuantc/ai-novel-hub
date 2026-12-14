@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端 ruff/pytest、认证安全与测试隔离门禁"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "核对画布 ops、审片权限与任务联动契约"}
+{"file": ".trellis/spec/backend/task-stream-peers.md", "reason": "核对协作者撤权与降级零泄露契约"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核对前端构建分包、Vitest 与 palette 零硬编码色值门禁"}
+{"file": ".trellis/tasks/12-14-drama-canvas-realtime-collab/research/codebase-survey.md", "reason": "核对旁路广播覆盖与 FastAPI WebSocket 会话池陷阱"}

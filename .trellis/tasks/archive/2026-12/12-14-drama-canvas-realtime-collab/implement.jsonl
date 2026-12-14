@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端分层、测试门禁与规范总索引"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧无限创作画布 ops、权限、批注与后台任务既有契约"}
+{"file": ".trellis/spec/backend/task-stream-peers.md", "reason": "第 22 项与 C4 协作者实时流逐帧授权与跨进程唤醒契约"}
+{"file": ".trellis/spec/backend/deployment-migrations.md", "reason": "第 25 项多 worker / 多实例部署配置规范"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端目录、懒加载分包与状态管理总索引"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端 lint/build/test、零硬编码颜色与分包门禁"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "WebSocket 跨层事件负载与状态同步边界检查"}
+{"file": ".trellis/tasks/12-14-drama-canvas-realtime-collab/research/codebase-survey.md", "reason": "TODO #44 代码库实证调研与技术陷阱清单"}
