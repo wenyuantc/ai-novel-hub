@@ -262,6 +262,18 @@ export interface CanvasCollabPalette {
   readonlyBorder: string
 }
 
+/** 画布图像工坊 SAM 智能选区（正/负点击点与框选矩形）叠加配色 */
+export interface CanvasSegmentPalette {
+  positiveFill: string
+  positiveStroke: string
+  negativeFill: string
+  negativeStroke: string
+  boxStroke: string
+  boxFill: string
+  markerText: string
+  markerHalo: string
+}
+
 export interface ChartPalette {
   primary: string
   success: string
@@ -300,6 +312,8 @@ export interface ChartPalette {
   canvasMotionBrush: CanvasMotionBrushPalette
   /** 短剧画布多人实时协同配色（8 组高辨识席位色 + 在线连接态 + 只读查看者角标） */
   canvasCollab: CanvasCollabPalette
+  /** 图像工坊 SAM 智能选区正/负样本点与框选框配色 */
+  canvasSegment: CanvasSegmentPalette
 }
 
 const LIGHT: ChartPalette = {
@@ -489,6 +503,16 @@ const LIGHT: ChartPalette = {
     readonlyText: '#556159',
     readonlyBorder: '#c9d0c5',
   },
+  canvasSegment: {
+    positiveFill: '#237804',
+    positiveStroke: '#ffffff',
+    negativeFill: '#cf1322',
+    negativeStroke: '#ffffff',
+    boxStroke: '#1677ff',
+    boxFill: 'rgba(22, 119, 255, 0.14)',
+    markerText: '#ffffff',
+    markerHalo: 'rgba(0, 0, 0, 0.28)',
+  },
 }
 
 const DARK: ChartPalette = {
@@ -677,6 +701,16 @@ const DARK: ChartPalette = {
     readonlyBg: '#303b33',
     readonlyText: '#c1cbb7',
     readonlyBorder: '#4f5d51',
+  },
+  canvasSegment: {
+    positiveFill: '#52c41a',
+    positiveStroke: '#141a16',
+    negativeFill: '#ff4d4f',
+    negativeStroke: '#141a16',
+    boxStroke: '#4fa8f5',
+    boxFill: 'rgba(79, 168, 245, 0.18)',
+    markerText: '#ffffff',
+    markerHalo: 'rgba(0, 0, 0, 0.48)',
   },
 }
 

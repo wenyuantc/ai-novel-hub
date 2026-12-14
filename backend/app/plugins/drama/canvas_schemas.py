@@ -1188,6 +1188,75 @@ class CanvasImageEditOut(StrictModel):
     canvas: CanvasDetailOut | None = None
 
 
+SegmentPromptKind = Literal["point", "box"]
+_StrictUnitFloat = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False, strict=True)]
+
+
+class CanvasImageSegmentModelOut(StrictModel):
+    id: int
+    name: str
+    provider: str
+    model: str
+    instance_key: str
+    prompts: list[SegmentPromptKind]
+    is_default: bool = False
+
+
+class CanvasImageSegmentCapabilitiesOut(StrictModel):
+    available: bool = False
+    default_config_id: int | None = None
+    using_owner_default: bool = False
+    prompts: list[SegmentPromptKind] = Field(default_factory=list)
+    models: list[CanvasImageSegmentModelOut] = Field(default_factory=list)
+
+
+class CanvasSegmentPointPrompt(StrictModel):
+    type: Literal["point"]
+    x: _StrictUnitFloat
+    y: _StrictUnitFloat
+    label: Annotated[int, Field(ge=0, le=1, strict=True)]
+
+
+class CanvasSegmentBoxPrompt(StrictModel):
+    type: Literal["box"]
+    x: _StrictUnitFloat
+    y: _StrictUnitFloat
+    w: _StrictUnitFloat
+    h: _StrictUnitFloat
+
+    @model_validator(mode="after")
+    def check_box_bounds(self):
+        if self.w <= 0.0 or self.h <= 0.0:
+            raise ValueError("框选矩形的宽高必须大于 0")
+        if self.x + self.w > 1.0 + 1e-6 or self.y + self.h > 1.0 + 1e-6:
+            raise ValueError("框选矩形超出图片归一化边界")
+        return self
+
+
+CanvasSegmentPrompt = Annotated[
+    CanvasSegmentPointPrompt | CanvasSegmentBoxPrompt,
+    Field(discriminator="type"),
+]
+
+
+class CanvasImageSegmentRequest(StrictModel):
+    prompts: list[CanvasSegmentPrompt] = Field(min_length=1, max_length=32)
+    result_id: PositiveId | None = None
+    ai_config_id: PositiveId | None = None
+    expected_config_instance_key: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+    )
+
+
+class CanvasImageSegmentOut(StrictModel):
+    mask_data_url: str
+    width: int
+    height: int
+    input_downscaled: bool = False
+    model_source: Literal["actor", "owner"] = "actor"
+
+
 class CanvasCharacterSheetRequest(StrictModel):
     sheet_type: CharacterSheetMode = "turnaround_3view"
     result_id: PositiveId | None = None

@@ -1,10 +1,13 @@
 import {
+  AimOutlined,
+  BorderOutlined,
   BulbOutlined,
   ClearOutlined,
   ExpandOutlined,
   HighlightOutlined,
   ScissorOutlined,
   SwapOutlined,
+  ThunderboltOutlined,
   UndoOutlined,
   ZoomInOutlined,
 } from '@ant-design/icons'
@@ -17,6 +20,7 @@ import {
   Progress,
   Radio,
   Segmented,
+  Select,
   Slider,
   Space,
   Spin,
@@ -31,18 +35,37 @@ import {
   useReducer,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
 import { Link } from 'react-router-dom'
 import { buildUrl, errorMessage } from '../../../api/client'
+import { isAbortError } from '../../../api/sse'
 import type { AIConfig, Task } from '../../../api/types'
 import { useModalWidth } from '../../../hooks/useIsMobile'
 import { usePalette } from '../../../theme/usePalette'
+import { canvasApi } from './api'
 import { previewImageToolConfig } from './canvasModels'
 import CanvasImageModelPicker from './CanvasImageModelPicker'
 import CanvasLightingControls from './CanvasLightingControls'
 import ImageCompareSlider from './ImageCompareSlider'
+import {
+  appendPointPrompt,
+  clearSegmentPrompts,
+  extractBinaryMaskAlpha,
+  hasAnySelectedPixel,
+  hasMaskEditHistory,
+  MAX_SEGMENT_PROMPTS,
+  normalizeDragBox,
+  pointerToNormalized,
+  resolveActiveSegmentCapability,
+  shouldProbeSegmentCapabilities,
+  summarizeSegmentPrompts,
+  undoSegmentPrompt,
+  upsertBoxPrompt,
+  type NormalizedPoint,
+} from './imageSegment'
 import {
   AUTHOR_DEFAULT_TOOL_CAPABILITY,
   computeUpscaleTarget,
@@ -75,8 +98,11 @@ import {
 import type { NodeTaskState } from './taskState'
 import type {
   CanvasImageEditRequest,
+  CanvasImageSegmentCapabilities,
   CanvasLightingSettings,
   CanvasNode,
+  CanvasSegmentBoxPrompt,
+  CanvasSegmentPrompt,
   ImageAspectRatio,
   ImageEditEngine,
   ImageEditMode,
@@ -85,15 +111,73 @@ import type {
 
 type StudioTab = Exclude<ImageEditMode, 'camera_angle'>
 type ToolOperation = 'remove_bg' | 'upscale'
+type InpaintTool = 'brush' | 'eraser' | 'smart_point' | 'smart_box'
 
-interface Stroke {
+interface StrokeAction {
+  kind: 'stroke'
   tool: 'brush' | 'eraser'
   radius: number
   points: Array<{ x: number; y: number }>
 }
 
+interface SegmentMaskAction {
+  kind: 'segment_mask'
+  id: string
+  /** 与源图同比例的离屏硬边二值掩码（选中像素 alpha=255，背景 alpha=0） */
+  canvas: HTMLCanvasElement
+}
+
+type MaskAction = StrokeAction | SegmentMaskAction
+
+/** 将后端返回的单通道灰度蒙版 PNG Data URL 解码为离屏硬边二值掩码画布（选中 alpha=255，未选 alpha=0）。 */
+function decodeBinaryMaskCanvas(dataUrl: string): Promise<HTMLCanvasElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => {
+      const w = img.naturalWidth
+      const h = img.naturalHeight
+      if (!(w > 0 && h > 0)) {
+        reject(new Error('智能选区蒙版尺寸无效'))
+        return
+      }
+      const rawCanvas = document.createElement('canvas')
+      rawCanvas.width = w
+      rawCanvas.height = h
+      const rctx = rawCanvas.getContext('2d')
+      if (!rctx) {
+        reject(new Error('无法创建离屏蒙版画布'))
+        return
+      }
+      rctx.drawImage(img, 0, 0)
+      const imgData = rctx.getImageData(0, 0, w, h)
+      const binaryAlpha = extractBinaryMaskAlpha(imgData.data)
+      const outCanvas = document.createElement('canvas')
+      outCanvas.width = w
+      outCanvas.height = h
+      const octx = outCanvas.getContext('2d')
+      if (!octx) {
+        reject(new Error('无法创建离屏蒙版画布'))
+        return
+      }
+      const outData = octx.createImageData(w, h)
+      for (let i = 0; i < binaryAlpha.length; i += 1) {
+        const offset = i * 4
+        outData.data[offset] = 255
+        outData.data[offset + 1] = 255
+        outData.data[offset + 2] = 255
+        outData.data[offset + 3] = binaryAlpha[i]
+      }
+      octx.putImageData(outData, 0, 0)
+      resolve(outCanvas)
+    }
+    img.onerror = () => reject(new Error('无法解码智能选区蒙版图片'))
+    img.src = dataUrl
+  })
+}
+
 export interface CanvasImageStudioModalProps {
   open: boolean
+  canvasId?: number
   node: CanvasNode
   mediaObjectId: string
   imageConfigs: readonly AIConfig[]
@@ -128,6 +212,7 @@ const PHASE_TITLES = {
 
 export default function CanvasImageStudioModal({
   open,
+  canvasId,
   node,
   mediaObjectId,
   imageConfigs,
@@ -150,10 +235,21 @@ export default function CanvasImageStudioModal({
   const [prompt, setPrompt] = useState('')
   const [outputMode, setOutputMode] = useState<'new_version' | 'new_node'>(isRef ? 'new_node' : 'new_version')
   const [brushSize, setBrushSize] = useState(28)
-  const [tool, setTool] = useState<'brush' | 'eraser'>('brush')
+  const [tool, setTool] = useState<InpaintTool>('brush')
   const [inverted, setInverted] = useState(false)
-  const [strokes, setStrokes] = useState<Stroke[]>([])
+  const [maskActions, setMaskActions] = useState<MaskAction[]>([])
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 640, h: 360 })
+  // SAM 智能选区（按 /v1/images/capabilities 显式声明开放；未声明时隐藏入口）
+  const [segmentCapsEntry, setSegmentCapsEntry] = useState<{
+    canvasId: number
+    caps: CanvasImageSegmentCapabilities
+  } | null>(null)
+  const [selectedSegmentConfigId, setSelectedSegmentConfigId] = useState<number | null>(null)
+  const [segmentPolarity, setSegmentPolarity] = useState<1 | 0>(1)
+  const [segmentPrompts, setSegmentPrompts] = useState<CanvasSegmentPrompt[]>([])
+  const [draftBox, setDraftBox] = useState<CanvasSegmentBoxPrompt | null>(null)
+  const [segmenting, setSegmenting] = useState(false)
+  const [segmentError, setSegmentError] = useState('')
   // 本次工坊固定处理打开时显示的源图版本（「调整参数再来一次」不会改为处理新结果）
   const [sourceResultId] = useState<number | null>(() =>
     !isRef && node.current_result?.status === 'ready' && node.current_result.media_object_id === mediaObjectId
@@ -191,16 +287,59 @@ export default function CanvasImageStudioModal({
   const modalWidth = useModalWidth(phase.phase === 'compare' ? 880 : 760)
 
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const coverageCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const drawingRef = useRef(false)
-  const activeStrokeRef = useRef<Stroke | null>(null)
+  const activeStrokeRef = useRef<StrokeAction | null>(null)
+  const boxStartRef = useRef<NormalizedPoint | null>(null)
+  const segmentAbortRef = useRef<AbortController | null>(null)
+  const segmentSeqRef = useRef(0)
   // 弹窗卸载后忽略迟到的提交结果与完成回调（任务本身不受影响）
   const aliveRef = useRef(true)
   useEffect(() => {
     aliveRef.current = true
     return () => {
       aliveRef.current = false
+      segmentAbortRef.current?.abort()
     }
   }, [])
+
+  // 按需零成本探测画布可用的 SAM 智能选区能力（仅在存在通用协议 image_tool 配置或作者授权回退时发起）
+  const canProbeSegment =
+    open && canvasId != null && shouldProbeSegmentCapabilities(imageToolConfigs, imageToolOwnerFallback)
+  useEffect(() => {
+    if (!canProbeSegment || canvasId == null) return
+    const controller = new AbortController()
+    let active = true
+    void canvasApi
+      .imageSegmentCapabilities(canvasId, {
+        signal: controller.signal,
+        isCurrent: () => active && aliveRef.current,
+      })
+      .then((caps) => {
+        if (!active || !aliveRef.current) return
+        setSegmentCapsEntry({ canvasId, caps })
+        setSelectedSegmentConfigId((prev) =>
+          prev != null && caps.models.some((m) => m.id === prev) ? prev : caps.default_config_id,
+        )
+      })
+      .catch((err: unknown) => {
+        if (!active || !aliveRef.current || isAbortError(err)) return
+        setSegmentCapsEntry(null)
+      })
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [canProbeSegment, canvasId])
+
+  const segmentCaps = canProbeSegment && segmentCapsEntry?.canvasId === canvasId ? segmentCapsEntry.caps : null
+  const activeSegCap = resolveActiveSegmentCapability(segmentCaps, selectedSegmentConfigId)
+  const effectiveTool: InpaintTool =
+    tool === 'smart_point' && (!activeSegCap.available || !activeSegCap.prompts.includes('point'))
+      ? 'brush'
+      : tool === 'smart_box' && (!activeSegCap.available || !activeSegCap.prompts.includes('box'))
+        ? 'brush'
+        : tool
 
   const imgSrc = buildUrl('/media/' + encodeURIComponent(mediaObjectId))
 
@@ -227,53 +366,80 @@ export default function CanvasImageStudioModal({
     return () => observer.disconnect()
   }, [inpaintImg])
 
+  /** 先在离屏二值覆盖画布合成全部画笔/橡皮/智能选区与反选，再统一着半透明红色显示，消除重叠深浅块并保证硬边导出。 */
   const redrawMask = useCallback(
-    (list: Stroke[], isInverted: boolean) => {
+    (list: MaskAction[], isInverted: boolean) => {
       const canvas = maskCanvasRef.current
       if (!canvas) return
       const ctx = canvas.getContext('2d')
       if (!ctx) return
-      ctx.clearRect(0, 0, canvas.width, canvas.height)
-      ctx.save()
-      ctx.lineCap = 'round'
-      ctx.lineJoin = 'round'
 
-      if (isInverted) {
-        ctx.fillStyle = palette.danger
-        ctx.globalAlpha = 0.45
-        ctx.fillRect(0, 0, canvas.width, canvas.height)
-        ctx.globalAlpha = 1
+      let coverage = coverageCanvasRef.current
+      if (!coverage) {
+        coverage = document.createElement('canvas')
+        coverageCanvasRef.current = coverage
       }
+      if (coverage.width !== canvas.width || coverage.height !== canvas.height) {
+        coverage.width = canvas.width
+        coverage.height = canvas.height
+      }
+      const cctx = coverage.getContext('2d')
+      if (!cctx) return
 
-      for (const stroke of list) {
-        if (stroke.points.length === 0) continue
-        const erase = isInverted ? stroke.tool === 'brush' : stroke.tool === 'eraser'
-        ctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over'
-        ctx.strokeStyle = palette.danger
-        ctx.fillStyle = palette.danger
-        ctx.globalAlpha = erase ? 1 : 0.48
-        ctx.lineWidth = stroke.radius * 2
-        if (stroke.points.length === 1) {
-          ctx.beginPath()
-          ctx.arc(stroke.points[0].x, stroke.points[0].y, stroke.radius, 0, Math.PI * 2)
-          ctx.fill()
+      cctx.clearRect(0, 0, coverage.width, coverage.height)
+      cctx.save()
+      cctx.lineCap = 'round'
+      cctx.lineJoin = 'round'
+      cctx.fillStyle = palette.danger
+      cctx.strokeStyle = palette.danger
+      cctx.globalAlpha = 1
+
+      for (const action of list) {
+        if (action.kind === 'segment_mask') {
+          cctx.globalCompositeOperation = 'source-over'
+          cctx.imageSmoothingEnabled = false
+          cctx.drawImage(action.canvas, 0, 0, coverage.width, coverage.height)
+          continue
+        }
+        if (action.points.length === 0) continue
+        cctx.globalCompositeOperation = action.tool === 'eraser' ? 'destination-out' : 'source-over'
+        cctx.lineWidth = action.radius * 2
+        if (action.points.length === 1) {
+          cctx.beginPath()
+          cctx.arc(action.points[0].x, action.points[0].y, action.radius, 0, Math.PI * 2)
+          cctx.fill()
         } else {
-          ctx.beginPath()
-          ctx.moveTo(stroke.points[0].x, stroke.points[0].y)
-          for (let i = 1; i < stroke.points.length; i += 1) {
-            ctx.lineTo(stroke.points[i].x, stroke.points[i].y)
+          cctx.beginPath()
+          cctx.moveTo(action.points[0].x, action.points[0].y)
+          for (let i = 1; i < action.points.length; i += 1) {
+            cctx.lineTo(action.points[i].x, action.points[i].y)
           }
-          ctx.stroke()
+          cctx.stroke()
         }
       }
+
+      if (isInverted) {
+        cctx.globalCompositeOperation = 'xor'
+        cctx.fillRect(0, 0, coverage.width, coverage.height)
+      }
+      cctx.restore()
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      ctx.save()
+      ctx.fillStyle = palette.danger
+      ctx.globalAlpha = 0.48
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.globalCompositeOperation = 'destination-in'
+      ctx.globalAlpha = 1
+      ctx.drawImage(coverage, 0, 0)
       ctx.restore()
     },
     [palette.danger],
   )
 
   useEffect(() => {
-    redrawMask(strokes, inverted)
-  }, [strokes, inverted, naturalSize, tab, redrawMask])
+    redrawMask(maskActions, inverted)
+  }, [maskActions, inverted, naturalSize, tab, redrawMask])
 
   const canvasCoords = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = maskCanvasRef.current
@@ -287,46 +453,186 @@ export default function CanvasImageStudioModal({
     }
   }
 
-  const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    event.currentTarget.setPointerCapture(event.pointerId)
-    drawingRef.current = true
-    const pt = canvasCoords(event)
-    const stroke: Stroke = { tool, radius: brushSize / 2, points: [pt] }
-    activeStrokeRef.current = stroke
-    setStrokes((prev) => [...prev, stroke])
+  const normalizedCoords = (event: ReactPointerEvent<HTMLCanvasElement>): NormalizedPoint | null => {
+    const canvas = maskCanvasRef.current
+    if (!canvas) return null
+    return pointerToNormalized(event.clientX, event.clientY, canvas.getBoundingClientRect())
   }
 
-  const onPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!drawingRef.current || !activeStrokeRef.current) return
-    const pt = canvasCoords(event)
-    activeStrokeRef.current.points.push(pt)
-    redrawMask([...strokes.slice(0, -1), activeStrokeRef.current], inverted)
-  }
-
-  const onPointerUp = () => {
-    if (!drawingRef.current) return
-    drawingRef.current = false
-    if (activeStrokeRef.current) {
-      const done = { ...activeStrokeRef.current, points: [...activeStrokeRef.current.points] }
-      activeStrokeRef.current = null
-      setStrokes((prev) => [...prev.slice(0, -1), done])
+  const onCanvasContextMenu = (event: ReactMouseEvent<HTMLCanvasElement>) => {
+    if (effectiveTool === 'smart_point' || effectiveTool === 'smart_box') {
+      event.preventDefault()
     }
   }
 
-  /** 将当前可见涂抹画布导出为标准 OpenAI 编辑蒙版 PNG（涂抹区 alpha=0，保留区 alpha=255）；羽化由服务端合成，蒙版保持硬边。 */
+  const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (segmenting || submitting) return
+    if (effectiveTool === 'smart_point') {
+      if (event.button !== 0 && event.button !== 2) return
+      const pt = normalizedCoords(event)
+      if (!pt) return
+      const label: 0 | 1 = event.button === 2 || event.altKey ? 0 : segmentPolarity
+      setSegmentError('')
+      setSegmentPrompts((prev) => {
+        const res = appendPointPrompt(prev, pt, label)
+        if (res.limitReached) setSegmentError(`单次智能选区最多标记 ${MAX_SEGMENT_PROMPTS} 个提示`)
+        return res.prompts
+      })
+      return
+    }
+    if (effectiveTool === 'smart_box') {
+      if (event.button !== 0) return
+      const pt = normalizedCoords(event)
+      if (!pt) return
+      event.currentTarget.setPointerCapture(event.pointerId)
+      boxStartRef.current = pt
+      setDraftBox(null)
+      setSegmentError('')
+      return
+    }
+    if (event.button !== 0) return
+    event.currentTarget.setPointerCapture(event.pointerId)
+    drawingRef.current = true
+    const pt = canvasCoords(event)
+    const stroke: StrokeAction = { kind: 'stroke', tool: effectiveTool, radius: brushSize / 2, points: [pt] }
+    activeStrokeRef.current = stroke
+    setMaskActions((prev) => [...prev, stroke])
+  }
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (effectiveTool === 'smart_box' && boxStartRef.current) {
+      const pt = normalizedCoords(event)
+      if (!pt) return
+      setDraftBox(normalizeDragBox(boxStartRef.current, pt))
+      return
+    }
+    if (!drawingRef.current || !activeStrokeRef.current) return
+    const pt = canvasCoords(event)
+    activeStrokeRef.current.points.push(pt)
+    redrawMask([...maskActions.slice(0, -1), activeStrokeRef.current], inverted)
+  }
+
+  const onPointerUp = (event?: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (boxStartRef.current) {
+      const start = boxStartRef.current
+      boxStartRef.current = null
+      const end = event ? normalizedCoords(event) : null
+      const box = end ? normalizeDragBox(start, end) : draftBox
+      setDraftBox(null)
+      if (box) {
+        setSegmentPrompts((prev) => {
+          const res = upsertBoxPrompt(prev, box)
+          if (res.limitReached) setSegmentError(`单次智能选区最多标记 ${MAX_SEGMENT_PROMPTS} 个提示`)
+          return res.prompts
+        })
+      }
+      return
+    }
+    if (!drawingRef.current) return
+    drawingRef.current = false
+    if (activeStrokeRef.current) {
+      const done: StrokeAction = { ...activeStrokeRef.current, points: [...activeStrokeRef.current.points] }
+      activeStrokeRef.current = null
+      setMaskActions((prev) => [...prev.slice(0, -1), done])
+    }
+  }
+
+  const handleRunSegment = useCallback(async () => {
+    if (
+      canvasId == null ||
+      !activeSegCap.available ||
+      segmentPrompts.length === 0 ||
+      segmenting ||
+      submitting
+    ) {
+      return
+    }
+    segmentAbortRef.current?.abort()
+    const controller = new AbortController()
+    segmentAbortRef.current = controller
+    const seq = segmentSeqRef.current + 1
+    segmentSeqRef.current = seq
+    setSegmenting(true)
+    setSegmentError('')
+    try {
+      const result = await canvasApi.segmentImage(
+        canvasId,
+        node.id,
+        {
+          prompts: segmentPrompts,
+          ...(sourceResultId != null ? { result_id: sourceResultId } : {}),
+          ai_config_id: activeSegCap.usingOwnerDefault ? null : activeSegCap.configId,
+          ...(activeSegCap.expectedInstanceKey
+            ? { expected_config_instance_key: activeSegCap.expectedInstanceKey }
+            : {}),
+        },
+        {
+          signal: controller.signal,
+          isCurrent: () => aliveRef.current && segmentSeqRef.current === seq,
+        },
+      )
+      const maskCanvas = await decodeBinaryMaskCanvas(result.mask_data_url)
+      if (!aliveRef.current || segmentSeqRef.current !== seq) return
+      setMaskActions((prev) => [...prev, { kind: 'segment_mask', id: `seg-${Date.now()}-${seq}`, canvas: maskCanvas }])
+      setSegmentPrompts(clearSegmentPrompts())
+      setDraftBox(null)
+    } catch (err: unknown) {
+      if (!aliveRef.current || segmentSeqRef.current !== seq || isAbortError(err)) return
+      // 分割失败时清晰提示原因，并无损保留既有手工蒙版与待识别提示。
+      setSegmentError(errorMessage(err))
+    } finally {
+      if (aliveRef.current && segmentSeqRef.current === seq) {
+        setSegmenting(false)
+      }
+    }
+  }, [activeSegCap, canvasId, node.id, segmentPrompts, segmenting, sourceResultId, submitting])
+
+  // 在智能选区模式下按 Enter 一键触发「识别选区」（焦点在输入框时忽略）
+  useEffect(() => {
+    if (
+      !open ||
+      phase.phase !== 'editing' ||
+      tab !== 'inpaint' ||
+      (effectiveTool !== 'smart_point' && effectiveTool !== 'smart_box') ||
+      segmentPrompts.length === 0 ||
+      segmenting ||
+      submitting
+    ) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Enter' || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return
+      }
+      event.preventDefault()
+      void handleRunSegment()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [effectiveTool, handleRunSegment, open, phase.phase, segmentPrompts.length, segmenting, submitting, tab])
+
+  /** 将离屏二值覆盖画布导出为标准 OpenAI 硬边蒙版 PNG（选区 alpha=0，保留区 alpha=255）；羽化由服务端合成。 */
   const exportMaskDataUrl = (): string | null => {
-    const view = maskCanvasRef.current
-    if (!view || strokes.length === 0) return null
+    if (!hasMaskEditHistory(maskActions.length, inverted)) return null
+    redrawMask(maskActions, inverted)
+    const coverage = coverageCanvasRef.current
+    if (!coverage) return null
+    const cctx = coverage.getContext('2d')
+    if (!cctx) return null
+    const imgData = cctx.getImageData(0, 0, coverage.width, coverage.height)
+    if (!hasAnySelectedPixel(imgData.data)) return null
     const out = document.createElement('canvas')
-    out.width = view.width
-    out.height = view.height
+    out.width = coverage.width
+    out.height = coverage.height
     const octx = out.getContext('2d')
     if (!octx) return null
-    // 先铺满不透明保护层，再把涂抹画布的有色区挖空为 alpha=0
+    // 先铺满 100% 不透明保护层，再以 100% 不透明二值覆盖层挖空为硬边 alpha=0
     octx.fillStyle = palette.nodeBg
     octx.fillRect(0, 0, out.width, out.height)
     octx.globalCompositeOperation = 'destination-out'
-    octx.drawImage(view, 0, 0)
+    octx.drawImage(coverage, 0, 0)
     return out.toDataURL('image/png')
   }
 
@@ -405,7 +711,7 @@ export default function CanvasImageStudioModal({
       }
       const maskUrl = exportMaskDataUrl()
       if (!maskUrl) {
-        setError('请先在图片上用画笔涂抹需要重绘的区域')
+        setError('请先在图片上用画笔涂抹或智能选区标记需要重绘的区域')
         return
       }
       req.mask_data_url = maskUrl
@@ -610,24 +916,51 @@ export default function CanvasImageStudioModal({
                 <div className="drama-canvas-studio-tools">
                   <Radio.Group
                     size="small"
-                    value={tool}
-                    onChange={(e) => setTool(e.target.value)}
+                    value={effectiveTool}
+                    disabled={segmenting || submitting}
+                    onChange={(e) => setTool(e.target.value as InpaintTool)}
                     optionType="button"
                     options={[
                       { value: 'brush', label: '画笔涂抹' },
                       { value: 'eraser', label: '橡皮擦' },
+                      ...(activeSegCap.available && activeSegCap.prompts.includes('point')
+                        ? [
+                            {
+                              value: 'smart_point',
+                              label: (
+                                <span>
+                                  <AimOutlined /> 点击选区
+                                </span>
+                              ),
+                            },
+                          ]
+                        : []),
+                      ...(activeSegCap.available && activeSegCap.prompts.includes('box')
+                        ? [
+                            {
+                              value: 'smart_box',
+                              label: (
+                                <span>
+                                  <BorderOutlined /> 框选选区
+                                </span>
+                              ),
+                            },
+                          ]
+                        : []),
                     ]}
                   />
-                  <div className="drama-canvas-studio-slider">
-                    <span>笔刷 {brushSize}px</span>
-                    <Slider
-                      min={8}
-                      max={84}
-                      value={brushSize}
-                      onChange={setBrushSize}
-                      style={{ width: 110, margin: '0 8px' }}
-                    />
-                  </div>
+                  {(effectiveTool === 'brush' || effectiveTool === 'eraser') && (
+                    <div className="drama-canvas-studio-slider">
+                      <span>笔刷 {brushSize}px</span>
+                      <Slider
+                        min={8}
+                        max={84}
+                        value={brushSize}
+                        onChange={setBrushSize}
+                        style={{ width: 110, margin: '0 8px' }}
+                      />
+                    </div>
+                  )}
                   <div className="drama-canvas-studio-slider">
                     <span>边缘羽化 {featherPx}px</span>
                     <Slider
@@ -642,16 +975,17 @@ export default function CanvasImageStudioModal({
                   <Button
                     size="small"
                     icon={<UndoOutlined />}
-                    disabled={strokes.length === 0}
-                    onClick={() => setStrokes((prev) => prev.slice(0, -1))}
+                    disabled={maskActions.length === 0 || segmenting}
+                    onClick={() => setMaskActions((prev) => prev.slice(0, -1))}
                   >
-                    撤销笔触
+                    撤销上一步
                   </Button>
                   <Button
                     size="small"
                     icon={<SwapOutlined />}
                     type={inverted ? 'primary' : 'default'}
                     ghost={inverted}
+                    disabled={segmenting}
                     onClick={() => setInverted((v) => !v)}
                   >
                     反选区域
@@ -659,15 +993,108 @@ export default function CanvasImageStudioModal({
                   <Button
                     size="small"
                     icon={<ClearOutlined />}
-                    disabled={strokes.length === 0 && !inverted}
+                    disabled={maskActions.length === 0 && !inverted && segmentPrompts.length === 0}
                     onClick={() => {
-                      setStrokes([])
+                      setMaskActions([])
                       setInverted(false)
+                      setSegmentPrompts(clearSegmentPrompts())
+                      setDraftBox(null)
+                      setSegmentError('')
                     }}
                   >
                     清空
                   </Button>
                 </div>
+
+                {activeSegCap.available &&
+                  (effectiveTool === 'smart_point' ||
+                    effectiveTool === 'smart_box' ||
+                    segmentPrompts.length > 0 ||
+                    Boolean(segmentError)) && (
+                    <div className="drama-canvas-segment-bar" data-testid="canvas-segment-bar">
+                      <div className="drama-canvas-segment-bar-row">
+                        <Space size={8} wrap>
+                          {effectiveTool === 'smart_point' && (
+                            <Segmented<1 | 0>
+                              size="small"
+                              disabled={segmenting}
+                              value={segmentPolarity}
+                              onChange={(val) => setSegmentPolarity(val)}
+                              options={[
+                                { value: 1, label: '+ 正向点' },
+                                { value: 0, label: '− 排除点' },
+                              ]}
+                            />
+                          )}
+                          {segmentCaps && segmentCaps.models.length > 1 && (
+                            <Select<number>
+                              size="small"
+                              style={{ minWidth: 160 }}
+                              disabled={segmenting}
+                              aria-label="智能选区分割模型"
+                              value={activeSegCap.configId ?? undefined}
+                              onChange={(next) => {
+                                setSelectedSegmentConfigId(next)
+                                setSegmentError('')
+                              }}
+                              options={segmentCaps.models.map((item) => ({
+                                value: item.id,
+                                label: item.model ? `${item.name} · ${item.model}` : item.name,
+                              }))}
+                            />
+                          )}
+                          {activeSegCap.usingOwnerDefault && <Tag color="geekblue">作者授权模型</Tag>}
+                          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                            {summarizeSegmentPrompts(segmentPrompts).text}
+                          </Typography.Text>
+                        </Space>
+                        <Space size={6} wrap>
+                          <Button
+                            size="small"
+                            disabled={segmentPrompts.length === 0 || segmenting}
+                            onClick={() => setSegmentPrompts((prev) => undoSegmentPrompt(prev))}
+                          >
+                            撤销标记
+                          </Button>
+                          <Button
+                            size="small"
+                            disabled={segmentPrompts.length === 0 || segmenting}
+                            onClick={() => {
+                              setSegmentPrompts(clearSegmentPrompts())
+                              setDraftBox(null)
+                              setSegmentError('')
+                            }}
+                          >
+                            清空标记
+                          </Button>
+                          <Button
+                            size="small"
+                            type="primary"
+                            icon={<ThunderboltOutlined />}
+                            loading={segmenting}
+                            disabled={segmentPrompts.length === 0 || submitting}
+                            onClick={() => void handleRunSegment()}
+                          >
+                            识别选区
+                          </Button>
+                        </Space>
+                      </div>
+                      <Typography.Text type="secondary" style={{ fontSize: 11 }}>
+                        {effectiveTool === 'smart_box'
+                          ? '在图上拖拽框选主体（可切换点击选区补打正/负样本点），点击「识别选区」或按 Enter 一次性请求并叠加到蒙版（计 1 次后处理费用）。'
+                          : '左键按当前极性打点，右键或 Alt+左键直接打排除点；全部标记好后点击「识别选区」或按 Enter 一次性请求并叠加到蒙版（计 1 次后处理费用）。'}
+                      </Typography.Text>
+                      {segmentError && (
+                        <Alert
+                          type="error"
+                          showIcon
+                          closable
+                          message={segmentError}
+                          onClose={() => setSegmentError('')}
+                        />
+                      )}
+                    </div>
+                  )}
 
                 <div className="drama-canvas-inpaint-stage">
                   <div className="drama-canvas-inpaint-layer">
@@ -694,11 +1121,76 @@ export default function CanvasImageStudioModal({
                       height={naturalSize.h}
                       className="drama-canvas-inpaint-mask"
                       style={featherBlur > 0 ? { filter: `blur(${featherBlur}px)` } : undefined}
+                      onContextMenu={onCanvasContextMenu}
                       onPointerDown={onPointerDown}
                       onPointerMove={onPointerMove}
                       onPointerUp={onPointerUp}
-                      onPointerLeave={onPointerUp}
+                      onPointerLeave={() => onPointerUp()}
                     />
+                    {activeSegCap.available && (segmentPrompts.length > 0 || draftBox != null) && (
+                      <svg
+                        className="drama-canvas-segment-overlay"
+                        viewBox={`0 0 ${naturalSize.w} ${naturalSize.h}`}
+                        preserveAspectRatio="none"
+                        aria-hidden="true"
+                      >
+                        {segmentPrompts
+                          .filter((item): item is CanvasSegmentBoxPrompt => item.type === 'box')
+                          .map((box, index) => (
+                            <rect
+                              key={`seg-box-${index}`}
+                              x={box.x * naturalSize.w}
+                              y={box.y * naturalSize.h}
+                              width={box.w * naturalSize.w}
+                              height={box.h * naturalSize.h}
+                              fill={palette.canvasSegment.boxFill}
+                              stroke={palette.canvasSegment.boxStroke}
+                              strokeWidth={2}
+                              strokeDasharray="6 4"
+                            />
+                          ))}
+                        {draftBox && (
+                          <rect
+                            x={draftBox.x * naturalSize.w}
+                            y={draftBox.y * naturalSize.h}
+                            width={draftBox.w * naturalSize.w}
+                            height={draftBox.h * naturalSize.h}
+                            fill={palette.canvasSegment.boxFill}
+                            stroke={palette.canvasSegment.boxStroke}
+                            strokeWidth={2}
+                            strokeDasharray="4 3"
+                          />
+                        )}
+                        {segmentPrompts.map((item, index) => {
+                          if (item.type !== 'point') return null
+                          const cx = item.x * naturalSize.w
+                          const cy = item.y * naturalSize.h
+                          const positive = item.label === 1
+                          const fill = positive
+                            ? palette.canvasSegment.positiveFill
+                            : palette.canvasSegment.negativeFill
+                          const stroke = positive
+                            ? palette.canvasSegment.positiveStroke
+                            : palette.canvasSegment.negativeStroke
+                          return (
+                            <g key={`seg-pt-${index}`}>
+                              <circle cx={cx} cy={cy} r={10} fill={palette.canvasSegment.markerHalo} />
+                              <circle cx={cx} cy={cy} r={7.5} fill={fill} stroke={stroke} strokeWidth={2} />
+                              <text
+                                x={cx}
+                                y={cy + 3.5}
+                                textAnchor="middle"
+                                fontSize={11}
+                                fontWeight={700}
+                                fill={palette.canvasSegment.markerText}
+                              >
+                                {positive ? '+' : '−'}
+                              </text>
+                            </g>
+                          )
+                        })}
+                      </svg>
+                    )}
                   </div>
                 </div>
                 <Typography.Text type="secondary" style={{ fontSize: 11 }}>
@@ -1007,7 +1499,7 @@ export default function CanvasImageStudioModal({
         <Button disabled={submitting} onClick={onClose}>
           取消
         </Button>
-        <Button type="primary" loading={submitting} onClick={() => void handleConfirm()}>
+        <Button type="primary" loading={submitting} disabled={segmenting} onClick={() => void handleConfirm()}>
           {tab === 'lighting' ? '发起电影重打光' : '发起精修任务'}
         </Button>
       </Space>

@@ -4,7 +4,16 @@ from typing import Annotated
 
 from fastapi import APIRouter, Form, Path, Query, Request, Response, UploadFile
 
-from app.core.deps import CurrentUser, DbDep, EditorUser, SessionmakerDep, SettingsDep, TaskEngineDep
+from app.core.deps import (
+    CipherDep,
+    CurrentUser,
+    DbDep,
+    EditorUser,
+    FactoryDep,
+    SessionmakerDep,
+    SettingsDep,
+    TaskEngineDep,
+)
 from app.plugins.drama.api.episodes import ResourceId
 from app.plugins.drama.canvas_schemas import (
     CanvasCharacterSheetOut,
@@ -28,6 +37,9 @@ from app.plugins.drama.canvas_schemas import (
     CanvasGenerateGridRequest,
     CanvasImageEditOut,
     CanvasImageEditRequest,
+    CanvasImageSegmentCapabilitiesOut,
+    CanvasImageSegmentOut,
+    CanvasImageSegmentRequest,
     CanvasModelsOut,
     CanvasModelsPatch,
     CanvasOpsRequest,
@@ -66,6 +78,7 @@ from app.plugins.drama.services import (
     canvas_comments,
     canvas_export,
     canvas_image_edit,
+    canvas_image_segment,
     canvas_lip_sync,
     canvas_media,
     canvas_models,
@@ -409,6 +422,37 @@ async def edit_canvas_node_image(
     engine: TaskEngineDep,
 ):
     return await canvas_image_edit.start_image_edit(db, engine, user.id, cid, nid, body)
+
+
+@router.get("/canvases/{cid}/image-segment/capabilities", response_model=CanvasImageSegmentCapabilitiesOut)
+async def canvas_image_segment_capabilities(
+    cid: ResourceId,
+    user: CurrentUser,
+    db: DbDep,
+    cipher: CipherDep,
+    settings: SettingsDep,
+    response: Response,
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await canvas_image_segment.get_segment_capabilities(
+        db, user.id, cid, cipher=cipher, settings=settings
+    )
+
+
+@router.post("/canvases/{cid}/nodes/{nid}/segment-image", response_model=CanvasImageSegmentOut)
+async def segment_canvas_node_image(
+    cid: ResourceId,
+    nid: NodeId,
+    body: CanvasImageSegmentRequest,
+    user: EditorUser,
+    db: DbDep,
+    cipher: CipherDep,
+    factory: FactoryDep,
+    settings: SettingsDep,
+):
+    return await canvas_image_segment.segment_node_image(
+        db, user.id, cid, nid, body, cipher=cipher, factory=factory, settings=settings
+    )
 
 
 @router.post(

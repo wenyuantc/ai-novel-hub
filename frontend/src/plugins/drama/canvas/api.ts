@@ -21,6 +21,9 @@ import type {
   CanvasGenerateGridOut,
   CanvasImageEditOut,
   CanvasImageEditRequest,
+  CanvasImageSegmentCapabilities,
+  CanvasImageSegmentOut,
+  CanvasImageSegmentRequest,
   CanvasInputsPreview,
   CanvasOp,
   CanvasPromoteResult,
@@ -431,6 +434,27 @@ export const canvasApi = {
       method: 'POST',
       body,
       isCurrent,
+    }),
+
+  imageSegmentCapabilities: (
+    canvasId: number,
+    options: Pick<RequestOptions, 'signal' | 'isCurrent'> = {},
+  ) =>
+    request<CanvasImageSegmentCapabilities>(`${BASE}/canvases/${canvasId}/image-segment/capabilities`, {
+      method: 'GET',
+      ...options,
+    }),
+
+  segmentImage: (
+    canvasId: number,
+    nodeId: string,
+    body: CanvasImageSegmentRequest,
+    options: Pick<RequestOptions, 'signal' | 'isCurrent'> = {},
+  ) =>
+    dramaWrite<CanvasImageSegmentOut>(`${BASE}/canvases/${canvasId}/nodes/${nodeId}/segment-image`, {
+      method: 'POST',
+      body,
+      ...options,
     }),
 
   generateCharacterSheet: (

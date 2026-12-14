@@ -580,6 +580,58 @@ export interface CanvasImageEditOut {
   canvas: CanvasDetail | null
 }
 
+export type SegmentPromptKind = 'point' | 'box'
+
+export interface CanvasSegmentPointPrompt {
+  type: 'point'
+  x: number
+  y: number
+  label: 0 | 1
+}
+
+export interface CanvasSegmentBoxPrompt {
+  type: 'box'
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+export type CanvasSegmentPrompt = CanvasSegmentPointPrompt | CanvasSegmentBoxPrompt
+
+export interface CanvasImageSegmentModel {
+  id: number
+  name: string
+  provider: string
+  model: string
+  instance_key: string
+  prompts: SegmentPromptKind[]
+  is_default: boolean
+}
+
+export interface CanvasImageSegmentCapabilities {
+  available: boolean
+  default_config_id: number | null
+  using_owner_default: boolean
+  prompts: SegmentPromptKind[]
+  models: CanvasImageSegmentModel[]
+}
+
+export interface CanvasImageSegmentRequest {
+  prompts: CanvasSegmentPrompt[]
+  result_id?: number | null
+  ai_config_id?: number | null
+  expected_config_instance_key?: string | null
+}
+
+export interface CanvasImageSegmentOut {
+  mask_data_url: string
+  width: number
+  height: number
+  input_downscaled: boolean
+  model_source: 'actor' | 'owner'
+}
+
 export interface CanvasCharacterSheetRequest {
   sheet_type: CharacterSheetMode
   result_id?: number | null

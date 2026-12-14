@@ -579,6 +579,45 @@ def prepare_provider_inputs(
     return (ImageInput(source_bytes, source_mime or "image/png"),), None
 
 
+async def load_canvas_image_source(
+    db: AsyncSession,
+    series,
+    src,
+    result_id: int | None,
+) -> tuple[str, int | None, bytes, str]:
+    """读取画布图片节点或引用节点的冻结源图字节与真实 MIME（体积 ≤ MAX_COVER_BYTES）。"""
+    source_object_id: str | None = None
+    from_result_id: int | None = None
+    if src.ref_type is not None:
+        if result_id is not None:
+            raise BadRequestError("引用节点不支持选择画布历史结果")
+        refs = await canvas_refs.resolve_nodes(db, series, [src])
+        ref = refs.get(src.id)
+        if ref is None or ref.deleted or not ref.media_object_id:
+            raise BadRequestError("该引用节点尚无可用图片，无法进行精修")
+        source_object_id = ref.media_object_id
+    else:
+        rid = result_id if result_id is not None else src.current_result_id
+        if rid is None:
+            raise BadRequestError("该图片节点尚无已完成图片，无法进行精修")
+        res = await db.get(DramaCanvasResult, rid, populate_existing=True)
+        if res is None or res.node_id != src.id or res.status != "ready" or not res.media_object_id:
+            raise BadRequestError("所选图片结果未完成，无法进行精修")
+        source_object_id = res.media_object_id
+        from_result_id = res.id
+
+    src_obj = await videos.require_object(db, series.project_id, source_object_id, "image")
+    src_bytes = bytearray()
+    async with aclosing(await service.open_range(db, src_obj)) as chunks:
+        async for chunk in chunks:
+            src_bytes.extend(chunk)
+            if len(src_bytes) > MAX_COVER_BYTES:
+                raise BadRequestError("源图片体积超限")
+    raw = bytes(src_bytes)
+    mime = sniff_image(raw[:16]) or src_obj.mime or "image/png"
+    return source_object_id, from_result_id, raw, mime
+
+
 async def start_image_edit(
     db: AsyncSession,
     engine,
@@ -598,33 +637,9 @@ async def start_image_edit(
         raise BadRequestError("仅图片节点支持图像精修、电影重打光与导演机位重拍")
     await project_access.require_project(db, actor_id, series.project_id, "ai.use")
 
-    source_object_id: str | None = None
-    from_result_id: int | None = None
-    if src.ref_type is not None:
-        if body.result_id is not None:
-            raise BadRequestError("引用节点不支持选择画布历史结果")
-        refs = await canvas_refs.resolve_nodes(db, series, [src])
-        ref = refs.get(src.id)
-        if ref is None or ref.deleted or not ref.media_object_id:
-            raise BadRequestError("该引用节点尚无可用图片，无法进行精修")
-        source_object_id = ref.media_object_id
-    else:
-        rid = body.result_id if body.result_id is not None else src.current_result_id
-        if rid is None:
-            raise BadRequestError("该图片节点尚无已完成图片，无法进行精修")
-        res = await db.get(DramaCanvasResult, rid, populate_existing=True)
-        if res is None or res.node_id != src.id or res.status != "ready" or not res.media_object_id:
-            raise BadRequestError("所选图片结果未完成，无法进行精修")
-        source_object_id = res.media_object_id
-        from_result_id = res.id
-
-    src_obj = await videos.require_object(db, series.project_id, source_object_id, "image")
-    src_bytes = bytearray()
-    async with aclosing(await service.open_range(db, src_obj)) as chunks:
-        async for chunk in chunks:
-            src_bytes.extend(chunk)
-            if len(src_bytes) > MAX_COVER_BYTES:
-                raise BadRequestError("源图片体积超限")
+    source_object_id, from_result_id, src_bytes, _ = await load_canvas_image_source(
+        db, series, src, body.result_id
+    )
 
     output_mode = "new_node" if src.ref_type is not None else body.output_mode
     lighting_dict = body.lighting.model_dump(mode="json") if body.lighting is not None else None

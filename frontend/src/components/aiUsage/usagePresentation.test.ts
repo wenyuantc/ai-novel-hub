@@ -10,7 +10,9 @@ describe('AI 用量展示及筛选', () => {
   it('区分首次章节生成和批量重试，保留对应的筛选条件', () => {
     expect(usageKindLabel('chapter.generate')).toBe('章节生成')
     expect(usageKindLabel('chapter.generate.retry')).toBe('章节生成重试')
+    expect(usageKindLabel('drama.canvas_segment')).toBe('画布智能选区分割')
     expect(usageFilterQuery({ kind: 'chapter.generate.retry' }).kind).toBe('chapter.generate.retry')
+    expect(usageFilterQuery({ kind: 'drama.canvas_segment' }).kind).toBe('drama.canvas_segment')
   })
 
   it('自然日按北京时间换成 UTC 半开范围，包含结束日全天', () => {

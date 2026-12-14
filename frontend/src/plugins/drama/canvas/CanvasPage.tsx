@@ -3589,6 +3589,7 @@ function CanvasWorkspace({
         <CanvasImageStudioModal
           key={`${imageStudioNode.id}-${imageStudioTarget.mediaObjectId}`}
           open
+          canvasId={cid}
           node={imageStudioNode}
           mediaObjectId={imageStudioTarget.mediaObjectId}
           imageConfigs={imageConfigs}
