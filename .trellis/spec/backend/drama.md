@@ -687,3 +687,54 @@ weight = ImageChops.multiply(ImageChops.subtract(blurred, Image.new("L", painted
 
 - 错误：在路由/服务中尚未 `db.commit()` 就直接 `await bus.publish_room(...)`（事务回滚会向他人推送幽灵变更）；或在 WebSocket 路由函数里注入 `DbDep`（长连接占死连接池）；或在 `CanvasCollabCursors` 中订阅完整 `useViewport()`（每次平移触发全量重渲染）。
 - 正确：全部持久化变更统一经 `queue_ops_committed` / `queue_canvas_changed` 写入 SQLAlchemy `after_commit` 发件箱；WebSocket 仅在握手与复验时开启短生命周期 `sessionmaker()`；`<ViewportPortal>` 光标与软锁层只订阅 `useStore((s) => s.transform[2])`（zoom）。
+
+## 场景：画布图像工坊 SAM 智能选区（点击 / 框选，零迁移）
+
+### 1. 范围与触发
+
+修改画布智能选区能力探测与同步分割接口（`app/plugins/drama/api/canvas.py`、`app/plugins/drama/canvas_schemas.py`、`app/plugins/drama/services/canvas_image_segment.py`）、共享源图加载（`canvas_image_edit.load_canvas_image_source`）或前端图像工坊蒙版动作栈与智能选区交互（`CanvasImageStudioModal.tsx`、`imageSegment.ts`、`palette.ts::canvasSegment`）时遵守本契约。零数据库结构变更（保持 Alembic `0099` 与单书备份 `v28`，不给 `drama_canvas_model_preferences` 加列）。
+
+### 2. 接口与签名
+
+| 模块 / 接口 | 契约 |
+| --- | --- |
+| 零成本能力探测 | `GET /api/v1/plugins/drama/canvases/{cid}/image-segment/capabilities` → `CanvasImageSegmentCapabilitiesOut {available, default_config_id, using_owner_default, prompts, models}`，`Cache-Control: private, no-store` |
+| 受控同步分割 | `POST /api/v1/plugins/drama/canvases/{cid}/nodes/{nid}/segment-image`；请求 `CanvasImageSegmentRequest {prompts: [point|box] (1..32), result_id?, ai_config_id?, expected_config_instance_key?}` → `CanvasImageSegmentOut {mask_data_url, width, height, input_downscaled, model_source}` |
+| 公共源图读取 | `canvas_image_edit.load_canvas_image_source(db, series, src, result_id)`：普通图片节点、指定历史 `result_id` 与引用图片节点共用一套源图读取与体积守卫 |
+| 前端纯函数与配色 | `frontend/src/plugins/drama/canvas/imageSegment.ts`（归一化坐标、框选防微抖、提示队列、能力门控、二值掩码提取）+ `palette.canvasSegment`（明暗双主题零硬编码色值） |
+
+### 3. 数据、权限与执行契约
+
+- **零迁移自动匹配优先级**：不新增偏好列。打开工坊且存在通用协议 `image_tool` 配置（`self_hosted_image` / `openai_compat`，自动跳过 `stability`）或满足作者回退条件时才探测 `GET /v1/images/capabilities`（4s 短超时、至多 8 个候选并发、外呼前显式 `db.rollback()`）。排序优先级为「画布 `image_remove_bg` 子槽位（若声明 `segment`）> 本人默认 `image_tool`（若声明 `segment`）> 其余支持配置」；未显式声明 `segment`（含 404/405/501、超时、畸形声明、仅 Stability 或查看者）一律返回 `available=False` 并隐藏前端入口。
+- **协作者作者回退脱敏**：本人无 `image_tool` 配置且作品 `allow_owner_ai=True` 时，探测作者默认 `image_tool` 配置并仅返回 `{available: true, default_config_id: null, using_owner_default: true, prompts: [...], models: []}`，绝不泄露作者配置 ID、名称、模型名、地址或实例键。
+- **受控同步分割与中途撤权拦截**：校验 `EditorUser`、画布写权限、`ai.use`、仅图片节点、`resolve_project_model("image_tool", for_update=True)`、`expected_config_instance_key` 防复用 409（`drama_model_changed`）与静态能力校验；外呼前 `db.rollback()` 释放事务锁；通过 `collaboration_ai_guard.for_http` + `prepare_provider(..., usage_kind="drama.canvas_segment")` 完成三层包装、预算预检与按次计量；外呼结束后二次核验蒙版（`verify_segment_mask_output` 保证与源图精确同尺寸、单通道 `L` 硬边非空 PNG），并在返回前复验 `require_project` / `revalidate_project_model` / `require_visibility_stamp` 防止中途撤权后泄露蒙版。不修改节点 `settings`、不新增 `DramaCanvasResult`、不递增画布 `revision`。
+- **前端批量标记与离屏硬边二值合成**：局部重绘页采用「先组合标正/负点击点（支持右键 / Alt+左键快捷排除点）与框选矩形，点击『识别选区』或按回车发 1 次请求计 1 次费」模式。蒙版历史统一为有序 `MaskAction[]`（`stroke` / `segment_mask`），先在离屏覆盖画布按二值覆盖（`alpha ∈ {0, 255}`）重放全部画笔、橡皮、智能选区与反选，再统一着色为半透明红色预览，消除叠加深浅块；`exportMaskDataUrl()` 始终导出 100% 硬边（选中 `alpha=0`、保留 `alpha=255`）PNG，兼容纯智能选区（无手绘笔触）、画笔/橡皮混编修补、单步撤销/反选/清空与既有 0–64px 向内羽化合成；分割失败保留既有手工蒙版与待发送提示，不静默降级。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 结果 |
+| --- | --- |
+| 非图片节点 / `prompts` 为空或 >32 / 坐标越界或布尔值 | `400` / `422`，零出站 |
+| 选中 Stability 配置发起分割 | `400` `code="image_tool_capability"`，零出站 |
+| `expected_config_instance_key` 与绑定实例不符 | `409` `code="drama_model_changed"` |
+| 账号或作品预算不足 | `400` 提示预算不足，零出站 |
+| 查看者发起探测 / 分割 | 探测 `200 {available: false}`（零探测），分割 `403` |
+| 非成员发起探测 / 分割 | `404` |
+| 外呼中途协作者被移除或撤权 | 返回前复验拦截 `403`/`404`，不返回 `mask_data_url` |
+| 上游返回 404/422、彩色非灰度图、尺寸不符或全黑空选区 | `400` 脱敏提示；前端完整保留原手工蒙版与标记点 |
+
+### 5. 正常、基本与异常示例
+
+- 正常：在人物立于树林的图上点 2 个正向点 + 1 个背景负向点，点击「识别选区」以 1 次 `drama.canvas_segment` 计量获得贴合人物轮廓的单通道蒙版并叠加至蒙版栈，再用画笔补涂遗漏的佩剑并设 8px 羽化提交局部重绘，涂抹区外像素与原图逐像素一致。
+- 基本：未配置或后端未声明 `segment` 时，局部重绘页与之前一致，只展示画笔与橡皮，不发出多余分割请求。
+- 异常：多个通用后处理服务中某一个 404/超时，探测接口优雅忽略并保留可用服务；全部不可用时安全隐藏入口。
+
+### 6. 必需测试
+
+- 后端：`test_drama_canvas_image_segment.py`（Schema 边界、能力探测优先级/跳过 Stability/超时降级/零用量/查看者与陌生人/协作者作者回退零泄露、普通/指定历史/引用节点同步分割、账本 `drama.canvas_segment` 与 `drama.canvas` 区分及 `image_tool_count` 汇总、权限/409/预算/作者代付/中途撤权拦截、`SAM + 画笔 + 8px 羽化 Inpaint` 外区逐像素一致端到端闭环）、`test_image_tool_providers.py`、`test_image_tool_config_and_pricing.py`。
+- 前端：`imageSegment.test.ts`、`usagePresentation.test.ts`、`noHardcodedColors.test.ts`（零豁免），构建校验主包不静态引入画布或工坊。真实自托管 SAM 服务轮廓贴合度与真实浏览器手工走查须另行验收。
+
+### 7. 错误写法与正确方式
+
+- 错误：把 SAM 蒙版直接半透明绘制在显示画布上再导出给 Inpaint，或在 `useEffect` 内同步调用 `setState(null)` 触发级联渲染，或将 `remove_bg`/`upscale` 的 `AiUsageCall.kind` 一起改成新值破坏既有断言。
+- 正确：双画布管线先在离屏覆盖画布做严格的 `0/255` 二值合成再统一着半透明红显示，导出严格硬边蒙版；用带 `canvasId` 的派生状态替代 `useEffect` 同步重置；保持 `remove_bg`/`upscale` 为 `drama.canvas`，仅同步智能选区使用 `drama.canvas_segment`。

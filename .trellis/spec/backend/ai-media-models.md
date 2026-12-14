@@ -90,18 +90,28 @@ class ImageToolCapabilities:  # operations, scales, supports_fidelity, max_input
 @dataclass(frozen=True)
 class ProcessedImage(GeneratedImage): width; height; native_width; native_height; input_downscaled
 
-class LLMProvider:  # 两个默认实现均抛 AIProviderError（「该提供方不支持专有抠图／超分…」）
+class LLMProvider:  # 三个默认实现均抛 AIProviderError（「该提供方不支持专有抠图／超分／智能选区分割…」）
     async def remove_background(self, image: ImageInput, model: str, *, options: RemoveBgOptions | None = None) -> GeneratedImage
     async def upscale_image(self, image: ImageInput, model: str, *, options: UpscaleOptions) -> GeneratedImage
+    async def segment_image(self, image: ImageInput, model: str, *, options: SegmentOptions) -> GeneratedImage
+
+# app/ai/providers/base.py
+MAX_SEGMENT_PROMPTS = 32
+@dataclass(frozen=True) class SegmentPointPrompt: x: float; y: float; label: Literal[0, 1] = 1
+@dataclass(frozen=True) class SegmentBoxPrompt: x: float; y: float; w: float; h: float
+@dataclass(frozen=True) class SegmentOptions: prompts: tuple[SegmentPrompt, ...]; output: Literal["mask"] = "mask"
 
 # app/ai/providers/image_tool/__init__.py
 def validate_image_tool_capability(provider, model, operation, *, width, height, scale=None, fidelity=None) -> ImageToolPlan
     # 失败：BadRequestError(可读原因, extra={"code": "image_tool_capability"})
+def parse_segment_capability(declared: Mapping[str, Any] | None) -> SegmentDeclaredCapability
+def finalize_segment_mask(raw: bytes, plan: ImageToolPlan) -> ProcessedImage
+def verify_segment_mask_output(image: GeneratedImage, target_size: tuple[int, int]) -> tuple[bytes, bool]
 ```
 
-- `image_tool/capabilities.py`：`GENERIC_CAPABILITIES = ImageToolCapabilities()`、`STABILITY_UPSCALE_MODELS = ("fast", "conservative", "creative")`、`image_tool_capabilities(provider, model)`、`image_tool_plan(...)`。
-- `image_tool/base.py`：`plan_image_tool`、`ImageToolPlan`（`effective_scale`、`input_downscaled`）、`upscale_target_size`、`finalize_remove_bg` / `finalize_upscale`、`encode_output_image`、`ImageToolHttp`；常量 `MAX_OUTPUT_LONG_EDGE=4096`、`MAX_RESULT_BYTES=MAX_COVER_BYTES`（10MB）、`MAX_DOWNLOAD_BYTES=64MiB`、`MAX_DECODE_PIXELS=80_000_000`、`MAX_SOURCE_SIDE=16384`、`NATIVE_OUTPUT_TOLERANCE=0.9`。
-- `image_tool/generic.py`：`GenericImageToolClient`（通用协议 v1 与零成本 `probe_capabilities()`）；`image_tool/self_hosted.py`：`SelfHostedImageToolProvider` 与 `generic_client(provider, name)`；`image_tool/stability.py`：`StabilityImageToolProvider`。`OpenAICompatProvider.remove_background/upscale_image` 委托 `generic_client(self, "openai_compat")`。
+- `image_tool/capabilities.py`：`GENERIC_CAPABILITIES = ImageToolCapabilities(operations=("remove_bg", "upscale", "segment"))`、`STABILITY_UPSCALE_MODELS = ("fast", "conservative", "creative")`（Stability 静态能力保持不含 `"segment"`）、`SegmentDeclaredCapability(available, prompts)`、`parse_segment_capability(declared)`、`image_tool_capabilities(provider, model)`、`image_tool_plan(...)`。
+- `image_tool/base.py`：`plan_image_tool`（含 `operation == "segment"` 分支）、`ImageToolPlan`（`effective_scale`、`input_downscaled`）、`upscale_target_size`、`finalize_remove_bg` / `finalize_upscale` / `extract_binary_segment_mask` / `finalize_segment_mask` / `verify_segment_mask_output`、`encode_output_image`、`ImageToolHttp`；常量 `MAX_OUTPUT_LONG_EDGE=4096`、`MAX_RESULT_BYTES=MAX_COVER_BYTES`（10MB）、`MAX_DOWNLOAD_BYTES=64MiB`、`MAX_DECODE_PIXELS=80_000_000`、`MAX_SOURCE_SIDE=16384`、`NATIVE_OUTPUT_TOLERANCE=0.9`。
+- `image_tool/generic.py`：`GenericImageToolClient`（通用协议 v1 `remove_background` / `upscale_image` / `segment_image` 与零成本 `probe_capabilities()`）；`image_tool/self_hosted.py`：`SelfHostedImageToolProvider` 与 `generic_client(provider, name)`；`image_tool/stability.py`：`StabilityImageToolProvider`（继承默认 `segment_image` 拒收）。`OpenAICompatProvider.remove_background/upscale_image/segment_image` 委托 `generic_client(self, "openai_compat")`。
 - `app/ai/providers/private_http.py`：视频擦除与图像后处理共用的 `RUNNING/SUCCESS/FAILURE_STATES`、`private_http_logging()`、`versioned_base_url(base, *, version="/v1")`、`same_origin()`、`guard_target()`。
 - 新厂商须同时登记在 `ai/providers/__init__._PROVIDERS`、`collaboration_ai_guard._PROVIDER_TYPES`、`ai_dispatch._chapter_provider_allowed` 三处。
 
@@ -127,18 +137,19 @@ def validate_image_tool_capability(provider, model, operation, *, width, height,
 
 - 源图每边 1–16384 像素且不超过 80MP。
 - 抠图：不接受 `scale` / `fidelity`；检查最小边与最小像素；超过 `remove_bg_max_input_pixels` 先等比缩小输入；目标尺寸等于源图。
+- 智能选区分割（`segment`）：仅通用协议支持（Stability 静态拒收），不接受 `scale` / `fidelity`，目标尺寸等于源图；提示参数经 `SegmentOptions` 校验（1–32 条有限非布尔 `[0, 1]` 归一化点/框，框选面积 > 0 且不越界）。
 - 超分：`scale ∈ {2, 4}` 且在 `capabilities.scales` 内；`fidelity` 为 0–1 有限数且 `supports_fidelity`；检查宽高比上限；超输入上限时按 `oversize_input` 缩小或拒收；目标尺寸 = `upscale_target_size(w, h, scale)`（长边不超过 4096，超限等比收敛），目标长边不大于源长边时拒收「源图长边已达 4096 像素上限」。
 - 原生输出估算：`native_scale` → 输入 × 固定倍数；`max_native_output_pixels` → 按面积估算；否则输入 × `scale`。原生输出超过 80MP 解码上限时拒收（「请改用 2x」），低于目标像素 90% 时拒收，专有路径不做向上插值。
-- 静态能力：通用协议默认「抠图 + 2/4 倍 + 保真度」，`exact_output=True`；Stability 按模型名取能力，其他模型名只能抠图。服务实际不支持时依赖其 `422`。
+- 静态能力：通用协议默认支持抠图、超分（2/4 倍 + 保真度）与智能选区分割（`exact_output=True`），但画布智能选区入口仅在 `GET /v1/images/capabilities` 显式声明 `segment` 时开放（`parse_segment_capability` 将缺失/404/`false`/空列表/畸形声明均判为不可用）；Stability 按模型名取能力，其他模型名只能抠图，始终不支持 `segment`。服务实际不支持时依赖其 `422`。
 
 **通用图像后处理协议 v1（`openai_compat` / `self_hosted_image`）**
 
 - 地址：`versioned_base_url` 路径不以 `/v1` 结尾时追加 `/v1`，以 `/v1` 结尾时直接拼资源路径，拒绝查询参数。`Authorization: Bearer <key>`，Key 为空或 `none` 时不发送；`Accept: image/png, image/webp, image/jpeg, application/json`。
 - `POST {base}/images/remove-background`：`image` 文件、可选 `model`、固定 `output_format=png`、`output=rgba`。
 - `POST {base}/images/upscale`：`image`、`scale`、可选 `model`、`fidelity`（非空时发送，格式化为最多 4 位小数）、`prompt`（非空时发送）、`output_format`（源图无 Alpha 时 `webp`，有 Alpha 时 `png`；服务可忽略，平台仍按嗅探结果处理）。
-- 预留 `POST {base}/images/segment`，本期不调用。
-- 响应：图片二进制；JSON `data[0]`、`result`、`output` 中的 `b64_json` / `image_base64` / `image`（可为 data URL 或结果地址）或 `url` / `image_url`。异步：`202` 或带运行中状态，首份收据的 `status_url` 或 `id/task_id` 决定轮询地址 `GET {base}/images/tasks/{id}`；间隔取 `Retry-After` 头与 `retry_after` 字段较大值，下限 1 秒、上限 30 秒；成功但无内联结果时读 `…/tasks/{id}/content`。失败状态的 `error.code` 含 `unsupported` 时提示「该服务不支持所选超分选项」。
-- 结果复核：抠图须带 Alpha；`exact_output` 时尺寸必须等于输入（超分允许 ±1 像素），Stability 等非精确服务抠图宽高比偏差不超过 2%、超分不足目标 90% 像素即失败。规整用 Lanczos（带 Alpha 先预乘），编码规则：带 Alpha → PNG；否则 PNG，超过 10MB 改 WebP（quality 92），仍超限失败。
+- `POST {base}/images/segment`：`image` 文件、`prompts`（JSON 数组，元素为 `{"type":"point","x":0..1,"y":0..1,"label":1|0}` 或 `{"type":"box","x":0..1,"y":0..1,"w":0..1,"h":0..1}`，1–32 条）、固定 `output=mask`、可选 `model`。
+- 响应：图片二进制；JSON `data[0]`、`result`、`output` 中的 `b64_json` / `image_base64` / `image`（可为 data URL 或结果地址）或 `url` / `image_url`。异步：`202` 或带运行中状态，首份收据的 `status_url` 或 `id/task_id` 决定轮询地址 `GET {base}/images/tasks/{id}`；间隔取 `Retry-After` 头与 `retry_after` 字段较大值，下限 1 秒、上限 30 秒；成功但无内联结果时读 `…/tasks/{id}/content`。失败状态的 `error.code` 含 `unsupported` 时：超分提示「该服务不支持所选超分选项」，分割提示「该服务不支持当前智能选区提示方式，请检查服务能力声明」。
+- 结果复核：抠图须带 Alpha；`exact_output` 时尺寸必须等于输入（超分允许 ±1 像素），Stability 等非精确服务抠图宽高比偏差不超过 2%、超分不足目标 90% 像素即失败。规整用 Lanczos（带 Alpha 先预乘），编码规则：带 Alpha → PNG；否则 PNG，超过 10MB 改 WebP（quality 92），仍超限失败。智能选区蒙版经 `finalize_segment_mask` / `verify_segment_mask_output` 复核：必须与输入精确同尺寸、为单通道灰度或纯白+Alpha（拒收彩色 RGB 非灰度图）、二值阈值化为 `0/255` 且至少含一个白色选中像素（全黑空选区报错），若输入被缩过则以 `NEAREST` 最近邻还原到源图尺寸以严格保持硬边，最终编码为 ≤10MB 的 8 位单通道 `L` PNG。
 
 **Stability AI 映射**
 
@@ -157,7 +168,7 @@ def validate_image_tool_capability(provider, model, operation, *, width, height,
 
 **连通测试（`_test_image_tool_config`）**
 
-只做解密、`ensure_endpoint_allowed`（未开私网时）、`image_tool_capabilities` 与适配器构造：Stability 调 `ensure_configured()` 不发请求；通用协议仅读取 `GET {base}/images/capabilities`，`404/405/501` 视为未声明，声明结构不符按未声明处理，不能导致 500。全程不上传图片、不产生用量记录。
+只做解密、`ensure_endpoint_allowed`（未开私网时）、`image_tool_capabilities` 与适配器构造：Stability 调 `ensure_configured()` 不发请求；通用协议仅读取 `GET {base}/images/capabilities`，`404/405/501` 视为未声明，声明结构不符按未声明处理，不能导致 500；若显式声明 `segment`，连通测试摘要附带展示「智能选区（点击/框选）」或对应子集。全程不上传图片、不产生用量记录。
 
 **安全**
 
@@ -172,9 +183,9 @@ def validate_image_tool_capability(provider, model, operation, *, width, height,
 | 非 `{2,4}` 倍率、保真度越界、模型不支持保真度或倍率、源图过小、宽高比超限、`conservative` 输入超限、原生输出不足 90% 或超 80MP | 400 `code="image_tool_capability"`，零出站 |
 | `3xx` | 「发生重定向，已拒绝」 |
 | `401/403`、`402`、`413`、`429/5xx` | 鉴权失败、额度不足、图片过大、暂时不可用；Stability 的 403 为内容审核拒绝 |
-| `404/405/501` | 「该服务未实现抠图／超分接口」 |
-| `400/422` | 超分：「该服务不支持所选超分选项」；抠图：拒绝请求；Stability `public_figure`：「服务拒绝处理疑似公众人物图片」 |
-| 抠图无 Alpha、尺寸不符、结果非图片、超限 | 任务失败并显示安全原因，不回退泛洪抠图或插值 |
+| `404/405/501` | 「该服务未实现抠图／超分／智能选区分割接口」 |
+| `400/422` | 超分：「该服务不支持所选超分选项」；智能选区：「智能选区服务拒绝了分割提示参数，请检查点击或框选区域后重试」；抠图：拒绝请求；Stability `public_figure`：「服务拒绝处理疑似公众人物图片」 |
+| 抠图无 Alpha、尺寸不符、彩色非灰度蒙版、全黑空选区、结果非图片、超限 | 失败并显示安全原因，不回退泛洪抠图、插值或静默降级 |
 | 结果 URL 指向内网或发生重定向 | 拒绝下载，不发送服务鉴权头，按 1 次计量 |
 
 ### 5. 正常、基本与异常示例
@@ -185,9 +196,9 @@ def validate_image_tool_capability(provider, model, operation, *, width, height,
 
 ### 6. 必需测试
 
-- `test_image_tool_providers.py`：真实 `httpx.MockTransport` 覆盖通用协议三种响应、异步轮询与 `/content`、`output_format` 随源图 Alpha、状态码映射与 0 次计量、尺寸不符与缺 Alpha、下载重定向与超限、私网开关、已给出结果后下载失败仍计 1 次、任务失败保持未知、深层嵌套 JSON、HTML 拒收、4096 收敛、能力探测；Stability 各端点请求形态、`fast` 降采样与规整、`creativity` 映射、`creative` 轮询、`CONTENT_FILTERED` 与 `public_figure`、缺 Key 和未知模型名零出站；`validate_image_tool_capability` 的拒收与规划矩阵。
-- `test_image_tool_config_and_pricing.py`：类型 × 厂商白名单、空 Key 规则与标签、连通测试零处理请求及畸形能力声明、三处注册表。
-- `tests/helpers.py` 的 `FakeLLM` 提供 `remove_background` / `upscale_image` 替身（`image_tool_results`、`image_tool_calls`、`image_tool_after_gates`）。真实 Stability 与自托管服务的视觉效果、`fast` / `creative` 的实际输出尺寸须用真实账号另行验收。
+- `test_image_tool_providers.py`：真实 `httpx.MockTransport` 覆盖通用协议三种响应、异步轮询与 `/content`、`output_format` 随源图 Alpha、状态码映射与 0 次计量、尺寸不符与缺 Alpha、下载重定向与超限、私网开关、已给出结果后下载失败仍计 1 次、任务失败保持未知、深层嵌套 JSON、HTML 拒收、4096 收敛、能力探测；以及 `segment` 归一化点/框 `prompts`、单通道 `L`/灰度 `RGB`/白+Alpha `RGBA` 蒙版规整、`input_downscaled` 最近邻硬边还原、彩色/空选区/尺寸不符/422/异步 `unsupported`/SSRF 拒收、`parse_segment_capability` 边界矩阵、`Stability` 与非法 `SegmentOptions` 拒收；Stability 各端点请求形态、`fast` 降采样与规整、`creativity` 映射、`creative` 轮询、`CONTENT_FILTERED` 与 `public_figure`、缺 Key 和未知模型名零出站；`validate_image_tool_capability` 的拒收与规划矩阵。
+- `test_image_tool_config_and_pricing.py`：类型 × 厂商白名单、空 Key 规则与标签、连通测试零处理请求（含 `segment` 能力展示）及畸形能力声明、三层包装拦截错类型/预算/计量 `drama.canvas_segment`、三处注册表。
+- `tests/helpers.py` 的 `FakeLLM` 提供 `remove_background` / `upscale_image` / `segment_image` 替身（`image_tool_results`、`image_tool_calls`、`image_tool_after_gates`；`stability` 等不支持厂商走基类默认拒收）。真实 Stability 与自托管服务的视觉效果、SAM 轮廓贴合度及 `fast` / `creative` 的实际输出尺寸须用真实账号另行验收。
 
 ### 7. 错误写法与正确方式
 

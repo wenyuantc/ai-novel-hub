@@ -90,6 +90,7 @@
 ### 3. 契约
 
 - 一次专有处理对应一条 `AiUsageCall(model_type="image_tool")`，费用 = `image_count × price_image_nano`。2x 与 4x 不分档，倍率不进入价格；分时定价、币种和价格快照沿用图片规则。
+- 任务类型区分：后台专有抠图与 AI 超分沿用 `kind="drama.canvas"`（关联 `task_id`），画布同步智能选区分割独立记为 `kind="drama.canvas_segment"`（`task_id=None`，前端 `USAGE_KIND_LABELS` 展示「画布智能选区分割」），账本明细支持按 `kind` 筛选区分，汇总共同计入 `UsageSummary.image_tool_count`（与 `image_count` 分开）。
 - `image_count` 语义：发送前被端点或能力校验拒绝时不建尝试；服务返回非 2xx 时为 `0`；已取得结果（同步图片、内联、结果地址或成功状态）时为 `1`，即使随后下载、解码、尺寸或透明通道校验失败也计 1 次；异步任务报告失败且没有结果时保持未知（费用缺口，不臆测）；Stability `CONTENT_FILTERED` 计 1 次。
 - 预算：按一次图片单价预估，账号预算与作者承担的作品预算都检查，超限时零出站拒绝。协作者使用作者授权的图像后处理模型时付费人为作者，并计入该作品。
 - 生成模型引擎（画布 `engine="model"`）仍记 `model_type="image"`，与图像后处理分开计价、分开汇总。
@@ -114,7 +115,8 @@
 
 ### 6. 必需测试
 
-- `test_image_tool_config_and_pricing.py::test_image_tool_price_shape`（单价形状与 `_validate_rates`）、`test_image_tool_metered_call_budget_and_ledger`（预算拒绝零出站、计量 1 次、`image_tool_count` 与 `image_count` 分开）。
+- `test_image_tool_config_and_pricing.py::test_image_tool_price_shape`（单价形状与 `_validate_rates`）、`test_image_tool_metered_call_budget_and_ledger`、`test_image_tool_segment_metered_guard_and_budget`（预算拒绝零出站、计量 1 次、`drama.canvas_segment` 独立 `kind` 与 `image_tool_count` 汇总）。
+- `test_drama_canvas_image_segment.py`：验证同画布内专有抠图（`drama.canvas`）与智能选区分割（`drama.canvas_segment`）账本区分及协作者作者代付归属；前端 `usagePresentation.test.ts` 验证 `drama.canvas_segment` 文案与筛选条件。
 - `test_image_tool_providers.py`：0 次、1 次与未知三种计量结果。
 - `test_image_tool_migration.py::test_rate_shape_or_form_keeps_lip_sync_literal_check`、`test_sqlite_restore_rejects_revision_mismatch_both_ways`。
 - 前端 `UsageLedgerViews.test.ts`：行级「处理 N 次」、汇总分开、旧后端缺字段兼容。

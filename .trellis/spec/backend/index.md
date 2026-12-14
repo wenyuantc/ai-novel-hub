@@ -20,9 +20,9 @@
 
 | 规范 | 说明 | 状态 |
 |-------|-------------|--------|
-| [图片参考图与视频生成](./ai-media-models.md) | 生图画幅、视频厂商、后台任务续等与按秒计费；对口型与音频模型；图像后处理（`image_tool` 专有抠图 / AI 超分、三层包装、通用协议 v1、Stability 映射与下载安全） | 已填写 |
+| [图片参考图与视频生成](./ai-media-models.md) | 生图画幅、视频厂商、后台任务续等与按秒计费；对口型与音频模型；图像后处理（`image_tool` 专有抠图 / AI 超分 / SAM 智能选区 `segment`、三层包装、通用协议 v1、Stability 映射与下载安全） | 已填写 |
 | [媒体文件存储](./media-storage.md) | 图片和视频存储、鉴权、分段读取、配额、清理、FFmpeg 与播放器 | 已填写 |
-| [短剧剧本与分镜](./drama.md) | 章节快照、素材图片、参考图、分镜视频版本、成片、任务与备份；无限画布（含图像工坊专有引擎、V2V 与视频画质增强、WebSocket 多人实时协同增量同步 / 在线光标 / 提示性软锁 / 单机与 Redis 房间总线） | 已填写 |
+| [短剧剧本与分镜](./drama.md) | 章节快照、素材图片、参考图、分镜视频版本、成片、任务与备份；无限画布（含图像工坊专有引擎与 SAM 智能选区、V2V 与视频画质增强、WebSocket 多人实时协同增量同步 / 在线光标 / 提示性软锁 / 单机与 Redis 房间总线） | 已填写 |
 | [功能插件](./feature-plugins.md) | 内置清单、声明式设置（`0091`）、社区迁移（`0092`）与 GitHub 安装、签名 Bundle、Host 读写／AI／KV、审计及活样本门禁 | 已填写 |
 | [目录结构](./directory-structure.md) | `app/` 分层（api/v1 → services → models、ai/providers、ai/prompts）；路由绝不直接接触 ORM | 已填写 |
 | [数据库规范](./database-guidelines.md) | 异步 engine/session、Alembic `0001`、外键 CASCADE 与 `outline_id` SET NULL、user_id 归属校验 → 404、长度限制、字数统计 | 已填写 |
