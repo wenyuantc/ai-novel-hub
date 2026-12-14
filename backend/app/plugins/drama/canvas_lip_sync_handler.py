@@ -33,6 +33,7 @@ from app.plugins.drama.canvas_schemas import resolve_audio_result_mode, validate
 from app.plugins.drama.models import DramaSeries, DramaShot
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_lip_sync, videos
+from app.plugins.drama.services.canvas_collab import queue_canvas_task_event
 from app.plugins.drama.services.canvas_fingerprint import (
     compute_lip_sync_fingerprint,
     normalize_lip_sync_options_for_fingerprint,
@@ -724,6 +725,7 @@ class CanvasLipSyncHandler:
         if row.status != "ready" and external.state in {"created", "submitted", "succeeded"}:
             row.status, row.error_message = "pending", ""
         await db.flush()
+        await queue_canvas_task_event(db, task, status="queued", node_ids=[payload["target_node_id"]])
 
     async def validate_retry(self, db, ctx, *, user_id, task, admission, accepted_model):
         binding = project_ai_config.deserialize_project_model(
@@ -932,6 +934,7 @@ class CanvasLipSyncHandler:
         row.error_message = ""
         node.current_result_id = row.id
         await db.flush()
+        await queue_canvas_task_event(db, task, status="succeeded", node_ids=[node.id])
 
     async def finalize_failure(self, db, task):
         payload = task.input if isinstance(task.input, dict) else {}
@@ -949,6 +952,7 @@ class CanvasLipSyncHandler:
         # 仅当任务明确取消或外部台账已终态时标记结果失败/取消，避免临时故障破坏可续等台账的媒体产物。
         row.status = "cancelled" if task.status == "cancelled" else "failed"
         row.error_message = (task.error or (external.error_message if external else "") or "")[:500]
+        await queue_canvas_task_event(db, task, status=row.status)
         if task.status == "cancelled" or (external is not None and external.state in _TERMINAL_EXTERNAL):
             poster_oid = row.params.get("poster_storage_id") if isinstance(row.params, dict) else None
             if isinstance(poster_oid, str):

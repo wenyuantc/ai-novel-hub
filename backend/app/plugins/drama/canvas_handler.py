@@ -48,6 +48,7 @@ from app.plugins.drama.services import (
     canvas_storyboard,
     videos,
 )
+from app.plugins.drama.services.canvas_collab import queue_canvas_task_event
 from app.plugins.drama.services.task_scope import scope_out
 from app.plugins.drama.settings import get_drama_settings
 from app.plugins.state import require_enabled
@@ -992,6 +993,7 @@ class CanvasHandler:
                     raise ConflictError("画布生成预留已变化")
                 row.task_id = task.id
         await db.flush()
+        await queue_canvas_task_event(db, task, status="queued")
 
     async def validate_retry(self, db, ctx, *, user_id, task, admission, accepted_model):
         binding = project_ai_config.deserialize_project_model(
@@ -1694,6 +1696,7 @@ class CanvasHandler:
         # 结果写入独立于画布结构，只切换节点的当前展示结果，不递增 canvas.revision！
         node.current_result_id = row.id
         await db.flush()
+        await queue_canvas_task_event(db, task, status="succeeded", node_ids=[node.id])
 
     async def finalize_failure(self, db, task):
         payload = task.input if isinstance(task.input, dict) else {}
@@ -1735,6 +1738,7 @@ class CanvasHandler:
                     )
                     if linked is None:
                         await cleanup.mark_deleted(db, [obj])
+        await queue_canvas_task_event(db, task, status=task.status or "failed")
 
     async def on_abort(self, ctx, task, *, execution=None, terminal_status=None):
         payload = task.input if isinstance(task.input, dict) else {}

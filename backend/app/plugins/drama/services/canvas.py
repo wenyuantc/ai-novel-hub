@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import BadRequestError, ConflictError, NotFoundError
 from app.media.cleanup import mark_deleted
-from app.models import Project, Task
+from app.models import Project, Task, User
 from app.models.ai_external_jobs import AiExternalJob
 from app.models.media import MediaObject
 from app.plugins.drama.canvas_models import (
@@ -51,6 +51,11 @@ from app.plugins.drama.canvas_schemas import (
 )
 from app.plugins.drama.models import DramaCharacter, DramaSeries
 from app.plugins.drama.services import canvas_refs
+from app.plugins.drama.services.canvas_collab import (
+    queue_canvas_changed,
+    queue_ops_committed,
+    sanitize_client_id,
+)
 from app.plugins.drama.services.canvas_fingerprint import compute_canvas_stale_map
 from app.plugins.drama.services.episodes import check_revision, get_series
 from app.plugins.drama.settings import DramaSettings, get_drama_settings
@@ -494,7 +499,7 @@ async def create_canvas(db: AsyncSession, actor: int, series_id: int, body: Canv
 
 
 async def update_canvas(db: AsyncSession, actor: int, canvas_id: int, body: CanvasPatch) -> CanvasSummaryOut:
-    _, canvas = await get_canvas(db, actor, canvas_id, write=True)
+    series, canvas = await get_canvas(db, actor, canvas_id, write=True)
     if body.revision is not None:
         check_revision(canvas, body.revision)
         canvas.revision += 1
@@ -513,12 +518,23 @@ async def update_canvas(db: AsyncSession, actor: int, canvas_id: int, body: Canv
         created_at=canvas.created_at,
         updated_at=canvas.updated_at,
     )
+    queue_canvas_changed(
+        db,
+        canvas_id=canvas.id,
+        project_id=series.project_id,
+        revision=canvas.revision,
+        reason="canvas_meta",
+        actor_id=actor,
+        name=canvas.name,
+    )
     await db.commit()
     return out
 
 
 async def delete_canvas(db: AsyncSession, actor: int, canvas_id: int) -> None:
     series, canvas = await get_canvas(db, actor, canvas_id, write=True)
+    deleted_canvas_id = canvas.id
+    deleted_revision = canvas.revision
     node_ids = list(await db.scalars(select(DramaCanvasNode.id).where(DramaCanvasNode.canvas_id == canvas.id)))
     await require_nodes_idle(db, series.project_id, node_ids, include_edit_sources=True)
     await _delete_canvas_comments(db, canvas.id)
@@ -537,6 +553,14 @@ async def delete_canvas(db: AsyncSession, actor: int, canvas_id: int) -> None:
         await db.execute(delete(DramaCanvasNode).where(DramaCanvasNode.canvas_id == canvas.id))
     await db.execute(delete(DramaCanvasGroup).where(DramaCanvasGroup.canvas_id == canvas.id))
     await db.delete(canvas)
+    queue_canvas_changed(
+        db,
+        canvas_id=deleted_canvas_id,
+        project_id=series.project_id,
+        revision=deleted_revision,
+        reason="deleted",
+        actor_id=actor,
+    )
     await db.commit()
 
 
@@ -960,10 +984,24 @@ async def apply_ops(db: AsyncSession, actor: int, canvas_id: int, body: CanvasOp
 
         if media_to_discard:
             await discard_result_media(db, series.project_id, media_to_discard)
+        from_revision = canvas.revision
         canvas.revision += 1
         await db.flush()
         await db.refresh(canvas)
         detail = await build_canvas_detail(db, series, canvas)
+        actor_name = await db.scalar(select(User.username).where(User.id == actor)) or ""
+        queue_ops_committed(
+            db,
+            canvas_id=canvas.id,
+            project_id=series.project_id,
+            from_revision=from_revision,
+            revision=canvas.revision,
+            actor_id=actor,
+            actor_name=actor_name,
+            client_id=sanitize_client_id(body.client_id),
+            ops=[op.model_dump(mode="json", exclude_unset=True) for op in body.ops],
+            stale_map={n.id: (n.is_stale, n.stale_reason) for n in detail.nodes},
+        )
         await db.commit()
         return detail
     except BaseException:
@@ -992,7 +1030,7 @@ async def delete_result(db: AsyncSession, actor: int, result_id: int) -> None:
     ).one_or_none()
     if point is None:
         raise NotFoundError("画布结果不存在")
-    series, _, node = await get_canvas_node(db, actor, point.canvas_id, point.node_id, write=True)
+    series, canvas, node = await get_canvas_node(db, actor, point.canvas_id, point.node_id, write=True)
     row = await db.get(DramaCanvasResult, result_id, populate_existing=True)
     if row is None or row.node_id != node.id:
         raise NotFoundError("画布结果不存在")
@@ -1075,4 +1113,13 @@ async def delete_result(db: AsyncSession, actor: int, result_id: int) -> None:
             .limit(1)
         )
         node.current_result_id = fallback
+    queue_canvas_changed(
+        db,
+        canvas_id=canvas.id,
+        project_id=series.project_id,
+        revision=canvas.revision,
+        reason="result",
+        actor_id=actor,
+        node_ids=[node.id],
+    )
     await db.commit()

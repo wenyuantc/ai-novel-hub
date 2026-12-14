@@ -21,7 +21,7 @@ import logging
 import sqlite3
 import time
 from collections import Counter, deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, aclosing, contextmanager, suppress
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -291,6 +291,8 @@ class TaskEngine:
         self.ctx = ctx
         self.feature_plugins = ctx.feature_plugins or EMPTY
         self.peer_wakes = PeerWakes(self)
+        self.on_collaboration_change: Callable[[int, int], None] | None = None
+        self.on_collaboration_change_all: Callable[[], None] | None = None
         self.ctx.task_engine = self
         self.hubs: dict[int, TaskHub] = {}
         self.peer_handoffs = PeerHandoffs()
@@ -3626,6 +3628,8 @@ class TaskEngine:
 
     def recheck_all_collaboration(self) -> None:
         """批量通知超过容量时，让所有本机活动订阅/执行各自核验原绑定。"""
+        if self.on_collaboration_change_all is not None:
+            self.on_collaboration_change_all()
         for project_id, actor_id in tuple(self._collaboration_subscribers):
             self._signal_collaboration_subscribers(project_id, actor_id)
         if self.running and not self._stopping:
@@ -3635,6 +3639,8 @@ class TaskEngine:
 
     def _signal_collaboration_subscribers(self, project_id: int, actor_id: int) -> None:
         self.peer_wakes.member_changed(project_id, actor_id)
+        if self.on_collaboration_change is not None:
+            self.on_collaboration_change(project_id, actor_id)
         for subscriber in tuple(self._collaboration_subscribers.get((project_id, actor_id), ())):
             try:
                 event = (_COLLABORATION_CHECK_EVENT, {}, None) if subscriber.guarded else (

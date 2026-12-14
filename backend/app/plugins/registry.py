@@ -22,8 +22,8 @@ def _check_router(router: routing.APIRouter, prefix: str) -> None:
     contexts = getattr(routing, "iter_route_contexts", None)
     for route in contexts(router.routes) if contexts else router.routes:
         original = getattr(route, "original_route", route)
-        if not isinstance(original, routing.APIRoute):
-            raise ValueError(f"插件路由仅支持带 FastAPI 依赖的 HTTP 接口：{prefix}")
+        if not isinstance(original, (routing.APIRoute, routing.APIWebSocketRoute)):
+            raise ValueError(f"插件路由仅支持带 FastAPI 依赖的 HTTP 或 WebSocket 接口：{prefix}")
         if route.path.rstrip("/") == prefix + "/settings":
             raise ValueError(f"插件不能占用框架设置接口：{route.path}")
         if route.path != prefix and not route.path.startswith(prefix + "/"):

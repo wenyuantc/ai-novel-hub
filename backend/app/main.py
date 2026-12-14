@@ -4,9 +4,11 @@ import re
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
+from fastapi import routing as fastapi_routing
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.routing import APIWebSocketRoute
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -29,6 +31,7 @@ from app.core.upload_limit import MULTIPART_OVERHEAD, UploadLimitMiddleware
 from app.media import cleanup as media_cleanup
 from app.media.config import MediaSettings
 from app.plugins.deps import PluginScope, require_plugin
+from app.plugins.drama.services.canvas_collab import CanvasCollabManager, install_session_outbox_hooks
 from app.services import (
     admin_dashboard_service,
     ai_usage_recording,
@@ -150,6 +153,8 @@ def create_app(
             cleanup.push_async_callback(app_.state.backup_runtime.stop)
             cleanup.push_async_callback(app_.state.backups.close)
             await app_.state.backup_runtime.start()
+            cleanup.push_async_callback(app_.state.canvas_collab.stop)
+            await app_.state.canvas_collab.start()
             async with (
                 media_cleanup.maintenance(app_.state.sessionmaker, app_.state.task_engine.request_worker),
                 ai_usage_recording.usage_maintenance(app_.state.sessionmaker),
@@ -167,11 +172,14 @@ def create_app(
     app.state.sessionmaker = create_sessionmaker(engine)
     # 预览版本只使用域分离的派生密钥；会话不保存 JWT 原密钥。
     app.state.cipher = SecretCipher(settings.encryption_key)
+    install_session_outbox_hooks()
+    app.state.canvas_collab = CanvasCollabManager(settings)
     app.state.sessionmaker.configure(info={
         **app.state.sessionmaker.kw.get("info", {}),
         "feature_plugins": registry,
         "media_settings": MediaSettings.from_deployment(settings),
         "media_cipher": app.state.cipher,
+        "canvas_collab": app.state.canvas_collab,
         "book_search_hmac_key": hmac.digest(settings.jwt_secret.encode(), b"ainovel/book-search/v1", "sha256"),
         "agent_view_hmac_key": hmac.digest(settings.jwt_secret.encode(), b"ainovel/agent-view-key/v1", "sha256"),
     })
@@ -196,6 +204,8 @@ def create_app(
 
     app.state.system_settings.notify_peers = app.state.task_engine.peer_wakes.settings
     app.state.task_engine.peer_wakes.refresh_settings = app.state.system_settings.request_refresh
+    app.state.task_engine.on_collaboration_change = app.state.canvas_collab.notify_member_change
+    app.state.task_engine.on_collaboration_change_all = app.state.canvas_collab.notify_all_members_change
     app.state.recycle_bin_cleaner = recycle_bin_service.RecycleBinCleaner(app.state.task_engine)
     app.state.dashboard_sampler = admin_dashboard_service.DashboardSampler(app.state.sessionmaker)
 
@@ -293,9 +303,25 @@ def create_app(
 
     app.add_middleware(PluginScope, registry=registry)
     app.include_router(api_router)
+    contexts = getattr(fastapi_routing, "iter_route_contexts", None)
     for manifest in registry.all():
+        dep = [Depends(require_plugin(manifest.id))]
         for router in manifest.routers:
-            app.include_router(router, prefix="/api/v1", dependencies=[Depends(require_plugin(manifest.id))])
+            entries = list(contexts(router.routes) if contexts else router.routes)
+            has_ws = any(isinstance(getattr(r, "original_route", r), APIWebSocketRoute) for r in entries)
+            has_http = any(not isinstance(getattr(r, "original_route", r), APIWebSocketRoute) for r in entries)
+            if has_http and not has_ws:
+                app.include_router(router, prefix="/api/v1", dependencies=dep)
+            elif has_ws and not has_http:
+                app.include_router(router, prefix="/api/v1")
+            elif has_http and has_ws:
+                http_only = APIRouter(prefix=router.prefix)
+                ws_only = APIRouter(prefix=router.prefix)
+                for r in entries:
+                    orig = getattr(r, "original_route", r)
+                    (ws_only if isinstance(orig, APIWebSocketRoute) else http_only).routes.append(orig)
+                app.include_router(http_only, prefix="/api/v1", dependencies=dep)
+                app.include_router(ws_only, prefix="/api/v1")
     app.include_router(open_api_router)
     install_open_api_docs(app)
     _mount_frontend(app, settings.frontend_dist_dir)

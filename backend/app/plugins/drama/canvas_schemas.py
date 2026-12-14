@@ -968,6 +968,7 @@ CanvasOp = Annotated[
 class CanvasOpsRequest(StrictModel):
     revision: Revision
     ops: list[CanvasOp] = Field(min_length=1, max_length=MAX_OPS_PER_BATCH)
+    client_id: Annotated[str, Field(min_length=1, max_length=64)] | None = None
 
 
 class CanvasRunRequest(StrictModel):

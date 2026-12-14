@@ -44,6 +44,8 @@ x-app-environment: &app-environment
   TASK_PEER_ENABLED: ${TASK_PEER_ENABLED:-true}
   TASK_PEER_PORT: "0"
   TASK_PEER_NETWORKS: ${TASK_PEER_NETWORKS:-127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fc00::/7}
+  # 可选：连接共享 Redis（如 redis://redis:6379/0）时，跨实例短剧画布实时协同通过 Redis Pub/Sub 同步房间状态。
+  REDIS_URL: ${REDIS_URL:-}
   MEDIA_DIR: /app/media
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
   BACKUP_DIR: /app/backups

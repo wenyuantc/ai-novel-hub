@@ -29,6 +29,7 @@ from app.plugins.drama.canvas_schemas import CANVAS_TEXT_MAX
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_export, canvas_refs, canvas_video_enhance, exports, videos
+from app.plugins.drama.services.canvas_collab import queue_canvas_task_event
 from app.plugins.drama.services.canvas_media import MAX_VIDEO_UPLOAD_BYTES
 from app.plugins.drama.services.canvas_video_enhance import CanvasVideoEnhanceTaskParams
 from app.plugins.drama.services.task_scope import scope_out
@@ -428,6 +429,7 @@ class CanvasVideoEnhanceHandler:
             if row.status != "pending":
                 raise ConflictError("视频画质增强结果预留已变化")
             row.task_id = task.id
+        await queue_canvas_task_event(db, task, status="queued", node_ids=[payload["target_node_id"]])
         await db.flush()
 
     async def validate_retry(self, db, ctx, *, user_id, task):
@@ -775,6 +777,7 @@ class CanvasVideoEnhanceHandler:
         assert node is not None
         node.current_result_id = row.id
         await db.flush()
+        await queue_canvas_task_event(db, task, status="succeeded", node_ids=[node.id])
 
     async def finalize_failure(self, db, task):
         data = task.input if isinstance(task.input, dict) else {}
@@ -788,6 +791,7 @@ class CanvasVideoEnhanceHandler:
         external = await db.get(AiExternalJob, ext_id, populate_existing=True) if ext_id else None
         row.status = "cancelled" if task.status == "cancelled" else "failed"
         row.error_message = (task.error or (external.error_message if external else "") or "视频画质增强已停止")[:500]
+        await queue_canvas_task_event(db, task, status=row.status)
         owner_id = (data.get("_local_media") or {}).get("project_owner_id")
         candidate_ids = [
             cid

@@ -105,10 +105,12 @@ async def app(tmp_path, fake_llm, settings_overrides):
     await authorization_service.initialize(application.state.sessionmaker)
     await application.state.system_settings.load()
     await task_engine.request_worker.start()
+    await application.state.canvas_collab.start()
     try:
         await task_engine.start()
         yield application
     finally:
+        await application.state.canvas_collab.stop()
         await task_engine.stop()
         await task_engine.request_worker.stop()
         await application.state.system_settings.close()

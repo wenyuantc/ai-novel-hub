@@ -61,6 +61,8 @@ class Settings(BaseSettings):
     task_peer_advertise_host: str | None = None
     task_peer_port: int = Field(default=0, ge=0, le=65535)
     task_peer_networks: str = "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1/128,fc00::/7"
+    # 可选 Redis 连接地址；留空时短剧画布实时协同使用进程内内存广播，配置后启用 Redis Pub/Sub 跨实例同步。
+    redis_url: str = Field(default="", repr=False)
     # 后台任务运行时上限：全局/每用户，其余排队；降低不取消已运行任务。
     task_max_concurrency: int = Field(default=4, ge=1)
     task_max_per_user: int = Field(default=2, ge=1)
@@ -109,6 +111,24 @@ class Settings(BaseSettings):
                 or url.password is not None or url.query or url.fragment or any(c.isspace() for c in value)):
             raise ValueError("PUBLIC_BASE_URL 需要有效的 HTTP(S) 站点地址")
         return value.rstrip("/")
+
+    @field_validator("redis_url")
+    @classmethod
+    def _validate_redis_url(cls, value: str) -> str:
+        if not value:
+            return ""
+        if any(c.isspace() or ord(c) < 32 for c in value):
+            raise ValueError("REDIS_URL 需要有效的 redis://、rediss:// 或 unix:// 连接地址")
+        url = urlsplit(value)
+        if url.scheme in {"redis", "rediss"}:
+            if not url.hostname:
+                raise ValueError("REDIS_URL 需要有效的 redis://、rediss:// 或 unix:// 连接地址")
+            return value
+        if url.scheme == "unix":
+            if not url.path:
+                raise ValueError("REDIS_URL 需要有效的 redis://、rediss:// 或 unix:// 连接地址")
+            return value
+        raise ValueError("REDIS_URL 需要有效的 redis://、rediss:// 或 unix:// 连接地址")
 
     @field_validator("backup_ca_bundle", mode="before")
     @classmethod

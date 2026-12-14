@@ -44,6 +44,7 @@ from app.plugins.drama.models import (
 )
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_refs, canvas_stage3d, canvas_stage3d_anim, images, videos
+from app.plugins.drama.services.canvas_collab import queue_canvas_changed
 from app.plugins.drama.settings import get_drama_settings
 from app.plugins.drama.video_models import DramaShotVideo
 
@@ -128,6 +129,15 @@ async def upload_node_media(
             await db.flush()
             await db.refresh(row)
             out = CanvasResultOut.model_validate(row)
+            queue_canvas_changed(
+                db,
+                canvas_id=canvas.id,
+                project_id=series.project_id,
+                revision=canvas.revision,
+                reason="result",
+                actor_id=actor,
+                node_ids=[cur_node.id],
+            )
             await db.commit()
             return out
         except BaseException:
@@ -223,6 +233,15 @@ async def upload_node_media(
                 await db.flush()
                 await db.refresh(row)
                 out = CanvasResultOut.model_validate(row)
+                queue_canvas_changed(
+                    db,
+                    canvas_id=canvas.id,
+                    project_id=series.project_id,
+                    revision=canvas.revision,
+                    reason="result",
+                    actor_id=actor,
+                    node_ids=[cur_node.id],
+                )
                 await db.commit()
                 return out
             except BaseException:
@@ -332,6 +351,15 @@ async def upload_node_media(
             await db.flush()
             await db.refresh(row)
             out = CanvasResultOut.model_validate(row)
+            queue_canvas_changed(
+                db,
+                canvas_id=canvas.id,
+                project_id=series.project_id,
+                revision=canvas.revision,
+                reason="result",
+                actor_id=actor,
+                node_ids=[cur_node.id],
+            )
             await db.commit()
             return out
         except BaseException:
@@ -733,6 +761,15 @@ async def duplicate_node(
         await db.flush()
         await db.refresh(canvas)
         detail = await canvas_svc.build_canvas_detail(db, series, canvas)
+        queue_canvas_changed(
+            db,
+            canvas_id=canvas.id,
+            project_id=series.project_id,
+            revision=canvas.revision,
+            reason="structure",
+            actor_id=actor,
+            node_ids=[clone.id],
+        )
         await db.commit()
         return detail
     except BaseException:
@@ -917,6 +954,15 @@ async def extract_video_frame(
             await db.flush()
             await db.refresh(canvas)
             detail = await canvas_svc.build_canvas_detail(db, series, canvas)
+            queue_canvas_changed(
+                db,
+                canvas_id=canvas.id,
+                project_id=series.project_id,
+                revision=canvas.revision,
+                reason="structure",
+                actor_id=actor,
+                node_ids=[nid for nid in (img_node_id, video_node_id) if nid],
+            )
             await db.commit()
             return CanvasExtractFrameOut(
                 image_node_id=img_node_id,
@@ -1287,6 +1333,15 @@ async def save_stage3d_render(
         if node_out is None:
             raise ConflictError("保存渲染结果后无法读取目标节点")
         result_out = CanvasResultOut.model_validate(row)
+        queue_canvas_changed(
+            db,
+            canvas_id=cur_canvas.id,
+            project_id=cur_series.project_id,
+            revision=cur_canvas.revision,
+            reason="structure",
+            actor_id=actor,
+            node_ids=[target_node.id],
+        )
         await db.commit()
         promoted_committed = True
         return CanvasStage3DRenderOut(canvas=detail, node=node_out, result=result_out)
@@ -1775,6 +1830,15 @@ async def save_stage3d_video_render(
         if node_out is None:
             raise ConflictError("保存 3D 预演视频后无法读取目标节点")
         result_out = CanvasResultOut.model_validate(row)
+        queue_canvas_changed(
+            db,
+            canvas_id=cur_canvas.id,
+            project_id=cur_series.project_id,
+            revision=cur_canvas.revision,
+            reason="structure",
+            actor_id=actor,
+            node_ids=[target_node.id],
+        )
         await db.commit()
         promoted_committed = True
         return CanvasStage3DRenderOut(canvas=detail, node=node_out, result=result_out)

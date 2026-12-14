@@ -3,7 +3,7 @@
 from app.ai.images import MAX_COVER_BYTES
 from app.core.upload_limit import MULTIPART_OVERHEAD
 from app.plugins.drama.agent_tools import DRAMA_AGENT_TOOLS
-from app.plugins.drama.api import assets, canvas, episodes, images, media_exports, references, tasks, videos
+from app.plugins.drama.api import assets, canvas, canvas_ws, episodes, images, media_exports, references, tasks, videos
 from app.plugins.drama.canvas_export_handler import CanvasExportHandler
 from app.plugins.drama.canvas_handler import CanvasHandler
 from app.plugins.drama.canvas_lip_sync_handler import CanvasLipSyncHandler
@@ -27,7 +27,7 @@ MANIFEST = PluginManifest(
     version="1.2.0",
     settings_schema=DRAMA_SETTINGS_SCHEMA,
     routers=(episodes.router, assets.router, images.router, references.router, videos.router, media_exports.router,
-             tasks.router, canvas.router),
+             tasks.router, canvas.router, canvas_ws.router),
     task_handlers=(
         DramaHandler(),
         ImageHandler(),

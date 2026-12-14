@@ -47,3 +47,38 @@ def test_cipher_roundtrip():
 )
 def test_mask_secret(raw, masked):
     assert mask_secret(raw) == masked
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["", "redis://localhost:6379/0", "rediss://:s3cr3t@redis.internal:6380/1", "unix:///var/run/redis.sock"],
+)
+def test_redis_url_accepts_valid_schemes(url):
+    s = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        jwt_secret=TEST_JWT_SECRET,
+        encryption_key=TEST_FERNET_KEY,
+        redis_url=url,
+    )
+    assert s.redis_url == url
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://:super-secret-pass@localhost:6379/0",
+        "redis://",
+        "redis://:super-secret-pass@host:6379/0 with-space",
+        "unix://",
+    ],
+)
+def test_redis_url_rejects_invalid_and_redacts_password(bad_url):
+    with pytest.raises(ValidationError) as exc:
+        Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            jwt_secret=TEST_JWT_SECRET,
+            encryption_key=TEST_FERNET_KEY,
+            redis_url=bad_url,
+        )
+    assert "REDIS_URL" in str(exc.value)
+    assert "super-secret-pass" not in str(exc.value)

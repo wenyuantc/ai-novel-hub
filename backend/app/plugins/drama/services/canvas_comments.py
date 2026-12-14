@@ -20,6 +20,7 @@ from app.plugins.drama.canvas_schemas import (
     CommentTargetType,
 )
 from app.plugins.drama.models import DramaSeries
+from app.plugins.drama.services.canvas_collab import queue_canvas_changed
 from app.plugins.drama.settings import get_drama_settings
 from app.schemas.project import ProjectAccessOut
 from app.services import project_access
@@ -194,7 +195,7 @@ async def _check_limit(db: AsyncSession, canvas_id: int) -> None:
 async def create_comment(
     db: AsyncSession, actor: User, canvas_id: int, body: CanvasCommentCreate,
 ) -> CanvasCommentThreadOut:
-    await _get_comment_canvas(db, actor.id, canvas_id, write=True)
+    series, canvas, _ = await _get_comment_canvas(db, actor.id, canvas_id, write=True)
     prior = await _prior(db, actor.id, body.operation_id)
     if prior is not None:
         if (prior.canvas_id != canvas_id or prior.parent_id is not None
@@ -216,6 +217,15 @@ async def create_comment(
     db.add(comment)
     await db.flush()
     result, = await _present_threads(db, canvas_id, [comment])
+    queue_canvas_changed(
+        db,
+        canvas_id=canvas.id,
+        project_id=series.project_id,
+        revision=canvas.revision,
+        reason="comments",
+        actor_id=actor.id,
+        node_ids=[body.node_id] if body.node_id else (),
+    )
     await db.commit()
     return result
 
@@ -232,7 +242,7 @@ async def _comment(db: AsyncSession, canvas_id: int, comment_id: int) -> DramaCa
 async def create_reply(
     db: AsyncSession, actor: User, canvas_id: int, comment_id: int, body: CanvasCommentReplyCreate,
 ) -> CanvasCommentReplyOut:
-    await _get_comment_canvas(db, actor.id, canvas_id, write=True)
+    series, canvas, _ = await _get_comment_canvas(db, actor.id, canvas_id, write=True)
     parent = await _comment(db, canvas_id, comment_id)
     if parent.parent_id is not None:
         raise BadRequestError("只能回复顶层批注，不能对回复继续嵌套")
@@ -253,6 +263,15 @@ async def create_reply(
     db.add(reply)
     await db.flush()
     result = CanvasCommentReplyOut.model_validate(reply)
+    queue_canvas_changed(
+        db,
+        canvas_id=canvas.id,
+        project_id=series.project_id,
+        revision=canvas.revision,
+        reason="comments",
+        actor_id=actor.id,
+        node_ids=[parent.node_id] if parent.node_id else (),
+    )
     await db.commit()
     return result
 
@@ -260,7 +279,7 @@ async def create_reply(
 async def patch_comment(
     db: AsyncSession, actor: User, canvas_id: int, comment_id: int, body: CanvasCommentPatch,
 ) -> CanvasCommentThreadOut:
-    _, _, access = await _get_comment_canvas(db, actor.id, canvas_id, write=True)
+    series, canvas, access = await _get_comment_canvas(db, actor.id, canvas_id, write=True)
     if access.role not in {"owner", "editor"}:
         raise ForbiddenError("只有作品作者与协作编辑者可以处理审片批注")
     row = await _comment(db, canvas_id, comment_id)
@@ -274,18 +293,37 @@ async def patch_comment(
         await db.flush()
         await db.refresh(row)
     result, = await _present_threads(db, canvas_id, [row])
+    queue_canvas_changed(
+        db,
+        canvas_id=canvas.id,
+        project_id=series.project_id,
+        revision=canvas.revision,
+        reason="comments",
+        actor_id=actor.id,
+        node_ids=[row.node_id] if row.node_id else (),
+    )
     await db.commit()
     return result
 
 
 async def delete_comment(db: AsyncSession, actor: User, canvas_id: int, comment_id: int) -> None:
-    _, _, access = await _get_comment_canvas(db, actor.id, canvas_id, write=True)
+    series, canvas, access = await _get_comment_canvas(db, actor.id, canvas_id, write=True)
     row = await _comment(db, canvas_id, comment_id)
     if access.role != "owner" and (access.role != "editor" or row.author_id != actor.id):
         raise ForbiddenError("只有作品作者可以删除他人的批注；查看者不能删除批注")
+    target_node_id = row.node_id
     if row.parent_id is None:
         await db.execute(delete(DramaCanvasComment).where(
             DramaCanvasComment.canvas_id == canvas_id, DramaCanvasComment.parent_id == row.id,
         ))
     await db.delete(row)
+    queue_canvas_changed(
+        db,
+        canvas_id=canvas.id,
+        project_id=series.project_id,
+        revision=canvas.revision,
+        reason="comments",
+        actor_id=actor.id,
+        node_ids=[target_node_id] if target_node_id else (),
+    )
     await db.commit()

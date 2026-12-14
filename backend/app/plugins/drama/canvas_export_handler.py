@@ -13,6 +13,7 @@ from app.plugins.drama.canvas_models import DramaCanvas, DramaCanvasExport
 from app.plugins.drama.canvas_schemas import CanvasExportTaskRequest
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas_export, exports
+from app.plugins.drama.services.canvas_collab import queue_canvas_task_event
 from app.plugins.drama.services.task_scope import scope_out
 from app.plugins.state import require_enabled
 from app.services import project_access
@@ -108,6 +109,7 @@ class CanvasExportHandler:
         if row is None or row.task_id is not None or row.status != "pending":
             raise ConflictError("画布成片预留已变化")
         row.task_id = task.id
+        await queue_canvas_task_event(db, task, status="queued")
         await db.flush()
 
     async def validate_retry(self, db, ctx, *, user_id, task):
@@ -199,6 +201,7 @@ class CanvasExportHandler:
         row.duration_ms = result["duration_ms"]
         row.error_message = ""
         await db.flush()
+        await queue_canvas_task_event(db, task, status="succeeded")
 
     async def finalize_failure(self, db, task):
         row = await db.get(DramaCanvasExport, task.input["export_id"])
@@ -221,3 +224,4 @@ class CanvasExportHandler:
         )
         if object_id is not None:
             await cleanup.mark_deleted(db, [object_id])
+        await queue_canvas_task_event(db, task, status=task.status or "failed")

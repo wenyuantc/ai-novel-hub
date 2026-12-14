@@ -18,6 +18,7 @@ from app.plugins.drama.canvas_schemas import CANVAS_TEXT_MAX
 from app.plugins.drama.models import DramaSeries
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_export, canvas_refs, canvas_video_erase, exports, videos
+from app.plugins.drama.services.canvas_collab import queue_canvas_task_event
 from app.plugins.drama.services.canvas_media import MAX_VIDEO_UPLOAD_BYTES
 from app.plugins.drama.services.canvas_video_erase import CanvasVideoEraseTaskParams
 from app.plugins.drama.services.task_scope import scope_out
@@ -216,6 +217,7 @@ class CanvasVideoEraseHandler:
                 or row.task_id is not None or row.status != "pending"):
             raise ConflictError("视频擦除结果预留已变化")
         row.task_id = task.id
+        await queue_canvas_task_event(db, task, status="queued", node_ids=[task.input["target_node_id"]])
         await db.flush()
 
     async def validate_retry(self, db, ctx, *, user_id, task):
@@ -346,6 +348,7 @@ class CanvasVideoEraseHandler:
         node = await db.get(DramaCanvasNode, job.target_node_id)
         node.current_result_id = row.id
         await db.flush()
+        await queue_canvas_task_event(db, task, status="succeeded", node_ids=[node.id])
 
     async def finalize_failure(self, db, task):
         data = task.input
@@ -364,3 +367,4 @@ class CanvasVideoEraseHandler:
         )))
         if ids:
             await cleanup.mark_deleted(db, ids)
+        await queue_canvas_task_event(db, task, status=task.status or "failed")

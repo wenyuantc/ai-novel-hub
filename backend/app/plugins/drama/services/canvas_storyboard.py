@@ -37,6 +37,7 @@ from app.plugins.drama.canvas_schemas import (
 )
 from app.plugins.drama.services import canvas as canvas_svc
 from app.plugins.drama.services import canvas_media, canvas_run, videos
+from app.plugins.drama.services.canvas_collab import queue_canvas_changed
 from app.plugins.drama.settings import DramaSettings, get_drama_settings
 from app.plugins.drama.styles import STYLES
 
@@ -274,6 +275,15 @@ async def update_script_shots(
     await db.flush()
     await db.refresh(canvas)
     detail = await canvas_svc.build_canvas_detail(db, series, canvas)
+    queue_canvas_changed(
+        db,
+        canvas_id=canvas.id,
+        project_id=series.project_id,
+        revision=canvas.revision,
+        reason="structure",
+        actor_id=actor,
+        node_ids=[node.id],
+    )
     await db.commit()
     return detail
 
@@ -349,6 +359,15 @@ async def generate_grid_node(
     await db.flush()
     await db.refresh(canvas)
     detail = await canvas_svc.build_canvas_detail(db, series, canvas)
+    queue_canvas_changed(
+        db,
+        canvas_id=canvas.id,
+        project_id=series.project_id,
+        revision=canvas.revision,
+        reason="structure",
+        actor_id=actor,
+        node_ids=[grid_node_id],
+    )
     await db.commit()
 
     task_id: int | None = None
@@ -620,6 +639,15 @@ async def split_grid_to_canvas(
         await db.flush()
         await db.refresh(canvas)
         detail = await canvas_svc.build_canvas_detail(db, series, canvas)
+        queue_canvas_changed(
+            db,
+            canvas_id=canvas.id,
+            project_id=series.project_id,
+            revision=canvas.revision,
+            reason="structure",
+            actor_id=actor,
+            node_ids=image_node_ids + video_node_ids,
+        )
         await db.commit()
         return CanvasSplitGridOut(
             group_id=group_id,
@@ -786,5 +814,14 @@ async def expand_script_shots(
     await db.flush()
     await db.refresh(canvas)
     detail = await canvas_svc.build_canvas_detail(db, series, canvas)
+    queue_canvas_changed(
+        db,
+        canvas_id=canvas.id,
+        project_id=series.project_id,
+        revision=canvas.revision,
+        reason="structure",
+        actor_id=actor,
+        node_ids=created_ids,
+    )
     await db.commit()
     return CanvasExpandShotsOut(group_id=group_id, created_node_ids=created_ids, canvas=detail)
