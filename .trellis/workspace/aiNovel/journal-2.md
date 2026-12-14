@@ -1187,3 +1187,27 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 106: 画布多人实时协同编辑（WebSocket 增量同步与在线光标） (TODO 44)
+<!-- trellis-session: v=2 fp=5739273b9a287eda -->
+
+**Date**: 2026-12-14
+**Task**: 画布多人实时协同编辑（WebSocket 增量同步与在线光标） (TODO 44)
+**Branch**: `main`
+
+### Summary
+
+完成 TODO #44：新增短剧无限画布房间级 WebSocket 实时协同端点（CSWSH Origin 防护、owner/协作者严格准入拒绝非成员管理员 4404、viewer 只读展示与上行拦截、peer_wakes+控制频道毫秒级降级/撤权零泄露）、SQLAlchemy after_commit 事务发件箱与单机内存 / 可选 REDIS_URL 多实例总线（零数据库迁移，保持 0099 与备份 v28）；前端新增 CanvasCollabClient、applyRemoteOps 增量前推与无感重放、顶栏在线头像组、ViewportPortal 平滑光标、拖拽预览与节点提示性软锁；同步规范、README 与 TODOS。门禁：WSL ruff 0 告警、实时协同专项 8 passed、44 套关联回归 509 passed / 58 skipped（仅 WSL 缺 ffmpeg 致既有 video_enhance 3 例未跑二进制），前端 lint/build/chunk 隔离与 Vitest 342 文件 2595 passed。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b486da5a` | feat(drama): 新增画布多人实时协同 WebSocket 通道与多实例房间总线 |
+| `f034b227` | feat(drama): 落地画布前端实时增量同步、在线光标与提示性软锁 |
+| `dbb9b3e4` | docs: 同步画布多人实时协同规范、README 与 TODOS |
+
+### Status
+
+[OK] **Completed**
