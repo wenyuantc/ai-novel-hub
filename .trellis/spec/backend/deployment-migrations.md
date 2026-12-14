@@ -10,8 +10,8 @@
 - `UVICORN_WORKERS`：正整数字符串；未设置时为 `1`，空值、零和非法值拒绝启动。默认 Compose 显式传递该变量。
 - 根目录 `.dockerignore` 排除 `.env` 副本、SQLite 数据及旁车、备份和轮转日志，保留 `.env.example`；构建上下文规则有假数据验收。
 - PostgreSQL Compose 就绪探针通过 TCP 执行 `SELECT 1`，避免将数据库初始化时的临时本地 socket 误判为对应用可用。
-- `docker-compose.multi.yml` 是独立的 PostgreSQL 双实例示例；每个实例设置自身 `TASK_PEER_BIND_HOST`、`TASK_PEER_ADVERTISE_HOST`，`TASK_PEER_PORT=0` 由每个进程分别取得端口。
-- `TASK_PEER_ENABLED`、`TASK_PEER_SOCKET_DIR`、`TASK_PEER_BIND_HOST`、`TASK_PEER_ADVERTISE_HOST`、`TASK_PEER_PORT`、`TASK_PEER_NETWORKS` 控制内部监听及允许网段。
+- `docker-compose.multi.yml` 是独立的 PostgreSQL 双实例示例；每个实例设置自身 `TASK_PEER_BIND_HOST`、`TASK_PEER_ADVERTISE_HOST`，`TASK_PEER_PORT=0` 由每个进程分别取得端口；支持透传可选 `REDIS_URL` 供多实例短剧画布实时协同房间总线共享在线状态与事件广播。
+- `TASK_PEER_ENABLED`、`TASK_PEER_SOCKET_DIR`、`TASK_PEER_BIND_HOST`、`TASK_PEER_ADVERTISE_HOST`、`TASK_PEER_PORT`、`TASK_PEER_NETWORKS` 控制内部监听及允许网段；`REDIS_URL`（默认空串，`repr=False`，仅接受 `redis://` / `rediss://` / `unix://` 且校验错误与日志均脱敏不回显密码）为空时自动使用进程内 `InMemoryCanvasRoomBus`（零 Redis 依赖、零数据库迁移，保持 Alembic `0099` / 备份 `v28`），非空时启用 `RedisCanvasRoomBus`（Pub/Sub 房间频道 + `ainovel:drama:collab_control` 权限唤醒频道 + 30s 失联过滤 Presence Hash）。
 - `0043` 旧版没有 `TASK_ADMISSION_CLOSED`。升级前须在部署层停止新受理、保留维护及验收通道，使用旧版全站任务监控与备份管理逐项确认排空。
 - `python -m app.services.backups.sqlite_restore <snapshot> <destination> [--previous-lock <path>]` 由新版代码提供；它验证并冷恢复快照，不自动迁移。`0043` 旧代码没有此模块，恢复后须用匹配快照的旧代码启动。
 
@@ -23,7 +23,7 @@ SQLite 仅支持同机进程共享同一主库文件，并遵守主库与租约�
 
 迁移不得自行提交／回滚、进入自动提交块或修改 SQLite 外键开关。`backend/alembic/env.py` 在迁移执行期间检查连接事务与事务控制 SQL；历史 SQLite 重建迁移仅在外键开启时走自动提交块，迁移连接已在事务外关闭外键。`tests/test_c7_migration_connection_contract.py` 对迁移源码的已知直接建连接入口进行静态检查，既有 SQLite 生命周期守卫经审查可读取主库并锁住配对文件。**静态检查不能证明动态调用、任意辅助函数或独立进程不修改数据库；迁移评审仍须确认结构变更只使用 Alembic 连接。**
 
-同一实例内的 worker 可共享私有 UDS；跨容器或主机使用能直达原进程的私网 TCP 地址时，多个 worker 需要各自可达的实际端口。`TASK_PEER_NETWORKS` 只校验监听、通告及出站目标地址，不限制入站来源。内部协议有鉴权但不提供传输加密；目标环境必须另行提供网络访问控制，并在有窃听风险的链路提供加密。不能仅凭端口没有发布或 Docker 网络标记 `internal` 就推断其他容器无法连接；应从不受信网络实测。共享 `BACKUP_DIR` 的文件锁也必须在目标环境验证。SQLite 不支持跨主机共享主库。反向代理须正确传输 SSE。
+同一实例内的 worker 可共享私有 UDS；跨容器或主机使用能直达原进程的私网 TCP 地址时，多个 worker 需要各自可达的实际端口。`TASK_PEER_NETWORKS` 只校验监听、通告及出站目标地址，不限制入站来源。内部协议有鉴权但不提供传输加密；目标环境必须另行提供网络访问控制，并在有窃听风险的链路提供加密。不能仅凭端口没有发布或 Docker 网络标记 `internal` 就推断其他容器无法连接；应从不受信网络实测。共享 `BACKUP_DIR` 的文件锁也必须在目标环境验证。SQLite 不支持跨主机共享主库。反向代理须正确传输 SSE，并在启用短剧画布多人实时协同的环境下透传 WebSocket 升级头（`Upgrade` / `Connection: upgrade`）至 `/api/v1/plugins/drama/canvases/*/ws`；若代理阻断 WebSocket，前端应优雅降级为离线提示并保持既有 HTTP 乐观锁编辑可用。
 
 从 `0043` 升级协作功能时，先停止新请求、排空并验证备份，停掉全部旧写进程后再制作最终快照。回退前停止新版并另存新版库，然后恢复升级前最终快照和相应旧代码、原 `ENCRYPTION_KEY`；快照后的数据不会自动合并。PG 恢复到全新空库，SQLite 按 README 保留主库、WAL/SHM 及租约侧库／锁文件。旧版按作品读取全部生成记录，不能直接连接已经写入协作者记录的新库：隔离演练中作者实际读到了协作者的记录。
 

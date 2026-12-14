@@ -501,12 +501,12 @@ Linux DO、GitHub 登录、验证器动态码、一次性恢复码和带审计�
 
 ### 44. 画布多人实时协同编辑（WebSocket 增量同步与在线光标）（P3）
 
-当前状态：部分已有。当前画布通过 `revision` 乐观锁 + 冲突重放/合并保护多人并发修改不丢数据，尚无实时同屏同步与在线光标感知。
+当前状态：已完成（零数据库迁移，保持 Alembic `0099` 与单书备份 `v28`）。
 
-- [ ] 建立画布房间级实时协同通道（WebSocket 增量同步或 CRDT 文档层），实时广播节点拖拽、连线变更、文本输入与任务状态，避免频繁触发乐观锁冲突提示。
-- [ ] 复用第 22 项协作者实时订阅安全契约：建连与消息转发全程核验作品协作身份，查看者仅接收只读广播，作者撤权或降级为查看者后毫秒级强制断开连接且零泄露后续帧。
-- [ ] 前端画布顶栏展示当前在线协作者头像，画布内实时渲染他人光标位置与正在编辑节点的软锁高亮提示，并保持断网重连后与服务端 `revision` 的幂等对齐。
-- [ ] 兼容第 25 项多进程 / 多实例部署模型：单实例使用进程内广播，多实例可配置 Redis Pub/Sub 作为房间状态同步总线。
+- [x] 建立画布房间级实时协同通道（`WS /api/v1/plugins/drama/canvases/{cid}/ws?client_id=...`）：采用双层同步模型（瞬态光标 / 拖拽预览 / 节点提示性软锁走 50ms 节流不写库、不推进 `revision`；持久层继续以服务端 `DramaCanvas.revision` + `POST /ops` 为权威，通过 SQLAlchemy `after_commit` / `after_rollback` 发件箱在真实提交后广播 `ops_committed`（含 `exclude_unset` 局部补丁与 `stale_map`）与 `canvas_changed`（改名、删除、审片批注、媒体上传、分镜宫格、5 类后台任务入队与终态）），事务回滚零广播；`CanvasSyncController.applyRemoteOps` 自动忽略自回声、过期版本与远端 `set_viewport`，缓冲在途 `inFlightOps` 期间到达的远端提交，无感前推并自动重放互不冲突的本地改动，同节点同字段冲突仍无缝回退三方合并面板，版本缺口触发快照追赶。
+- [x] 复用第 22 项协作者实时订阅安全契约：握手与运行期复验均使用独立短生命周期只读会话，Cookie 鉴权在 `accept()` 前校验 `Origin`（防 CSWSH，`1008` 拒连），仅放行作品 `owner` 与已接受邀请的协作者（`editor`/`viewer`，非成员系统管理员返回 `4404` 拒连且不展示头像）；查看者出现在线头像并显式带「只读」标识，正常接收下行更新，服务端拒绝除 `ping` 外一切上行帧（`project_readonly` 且零广播）；结合 `task_engine.peer_wakes.watch_member`、`canvas_collab.watch_member`（跨实例 `ainovel:drama:collab_control` 频道）、2.0s 周期复验与内容帧下发前强制核验，实现 `editor -> viewer` 降级毫秒级清除软锁并发 `permission_changed` + `4403`，以及撤权 / 停用 / `token_version` 递增 / 插件停用毫秒级 `4404`/`4401`/`4403` 断开且零泄露后续帧（画布删除对有效成员投递 `deleted` 通知后关闭）。
+- [x] 前端画布顶栏新增 `CanvasCollabBar` 展示在线成员头像组（`palette.canvasCollab` 明暗双主题 8 席位色、只读角标、连接态指示、超 5 人 `+N` 折叠与点击定位），`<ReactFlow>` 内新增基于 `<ViewportPortal>` 且仅订阅 `zoom` 的 `CanvasCollabCursors` 平滑渲染远端光标与「某某正在编辑」提示性软锁胶囊（节点边框高亮 + `NodeDetails` 非阻断提示，零禁用控件），多人在线或协作者会话解耦 `onMoveEnd` `set_viewport` 提交、拖动/连线即时冲刷，断线指数退避重连后凭 `welcome.revision` 幂等追赶。
+- [x] 兼容第 25 项多进程 / 多实例部署模型：新增可选 `REDIS_URL`（`Settings.redis_url`，`repr=False` 密码脱敏，仅允许 `redis://`/`rediss://`/`unix://`），默认留空使用零依赖 `InMemoryCanvasRoomBus`，配置后自动启用基于 `redis.asyncio` 的 `RedisCanvasRoomBus`（动态房间频道 + 控制唤醒频道 + 30s 僵尸过滤 Presence Hash 与断线自愈），并同步 `.env.example`、`backend/.env.example` 与 `docker-compose.multi.yml`。验证边界：后端 WSL（Ubuntu 20.04 / Python 3.12）`ruff check .` 零告警，`tests/test_drama_canvas_realtime_collab.py` **8 passed**，44 套关联回归（`test_drama_canvas_*.py`、`test_feature_plugin*.py`、`test_plugin*.py`、`test_config_security.py`、`test_open_api.py`、`test_stream_route_lifecycle.py`、`test_collaboration_{invites,access_version,task_revocation_e4,stream_running_e5c1}.py`、`test_migrations.py`）**509 passed / 58 skipped**（仅既有 `test_drama_canvas_video_enhance.py` 3 例因 WSL 环境未安装 `ffmpeg` 报缺二进制，与本次改动无关）；前端 `npm run lint`（0 warning）、`npm run build`（`react-flow__` 零进入 `index` 与 `vendor` 主包）与全量 Vitest **342 文件 / 2,595 passed**（含 `collab.test.ts`、`controller.test.ts` 与 `noHardcodedColors.test.ts` 零豁免）。未验证边界：真实外部 Redis 集群网络分区演练（自动化测试使用内存 Redis 协议替身驱动双实例管理器）、隔离 PostgreSQL 测试库、无关模块全量回归及真实多浏览器手工视觉走查。
 
 验收示例：两名编辑者同时打开同一张短剧画布，A 拖动分组框与新建连线时 B 在 300ms 内实时看到光标与画面同步；作者在另一窗口撤销 B 的编辑权限后，B 的实时通道立即断开并切为只读模式。
 

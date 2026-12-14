@@ -634,3 +634,56 @@ weight = ImageChops.multiply(ImageChops.subtract(blurred, Image.new("L", painted
 
 - 后端：`test_kling_video_adapter_contract.py`、`test_drama_canvas_v2v_kling.py`、`test_video_motion_brush.py`、`test_video_tool_providers.py`、`test_video_tool_migration.py`、`test_drama_canvas_video_enhance.py`（覆盖真实 FFmpeg `minterpolate` 24→60fps、422 硬拒 `upscale+local_ffmpeg`、`video_tool` 超分计费与预算、FFprobe 拒收假 720p 超分、409 忙碌保护、`on_abort` 远端取消、孤儿暂存回收与协作者 `allow_owner_ai` 回退脱敏）。
 - 前端：`videoCapabilities.test.ts`、`motionBrush.test.ts`、`videoEnhance.test.ts`、`canvasModels.test.ts`、`CanvasModelBar.test.ts`、`UsageLedgerViews.test.ts`、`taskState.test.ts`、`model.test.ts`、`aiConfigs.test.ts`、`kb.test.ts`、`noHardcodedColors.test.ts`，以及构建产物双弹窗独立懒加载分包审计。
+
+## 场景：画布多人实时协同编辑（WebSocket 增量同步、在线光标与提示性软锁）
+
+### 1. 范围与触发
+
+修改画布 WebSocket 房间接口（`app/plugins/drama/api/canvas_ws.py`）、房间管理器与提交后发件箱（`app/plugins/drama/services/canvas_collab.py`）、单机/Redis 总线（`app/plugins/drama/services/canvas_collab_bus.py`）、插件 WebSocket 路由挂载（`app/plugins/registry.py`、`app/main.py`）、`CanvasOpsRequest.client_id`、各画布写接口发件箱埋点或前端协同客户端（`collab.ts`、`useCanvasCollab.ts`、`controller.ts::applyRemoteOps`、`CanvasCollabBar.tsx`、`CanvasCollabCursors.tsx`）时，须遵守本契约。零数据库结构变更（保持 Alembic `0099` 与单书备份 `v28`）。
+
+### 2. 接口与签名
+
+| 模块 / 入口 | 契约 |
+| --- | --- |
+| WebSocket 房间端点 | `WS /api/v1/plugins/drama/canvases/{cid}/ws?client_id=<opt>`；经 `manifest.py` 纳入 `drama` 路由，由 `main.py` 区分纯 HTTP / 纯 WS 路由器挂载，不改 `PluginManifest` 字段 |
+| `CanvasOpsRequest.client_id` | 可选字符串（1–64 字符），随 `POST /canvases/{cid}/ops` 透传至 `ops_committed.client_id` 供发起端去重自回声 |
+| `CanvasCollabManager` | 挂载于 `app.state.canvas_collab` 及 `sessionmaker.info["canvas_collab"]`；管理 8 席位色槽分配、按 `user_id` 聚合在线成员与软锁、`watch_member` 成员变更唤醒及 `publish_committed_events` |
+| `CanvasRoomBus` | `InMemoryCanvasRoomBus`（`REDIS_URL=""` 默认零外部依赖）与 `RedisCanvasRoomBus`（`REDIS_URL` 非空时启用：动态 `ainovel:drama:canvas:{cid}` 与 `ainovel:drama:collab_control` Pub/Sub + `ainovel:drama:canvas:{cid}:presence` Hash，60s TTL 与 30s 僵尸过滤惰性 `HDEL`） |
+| 事务提交后发件箱 | `install_session_outbox_hooks()` 幂等监听 SQLAlchemy `Session` `after_commit` / `after_rollback` / `after_soft_rollback`；通过 `queue_ops_committed`、`queue_canvas_changed`、`queue_canvas_task_event` 仅在真实提交后发布广播，回滚/409/422 零广播 |
+| 前端引擎与控制器 | `CanvasCollabClient`（纯 TS、经 `buildUrl` 构造 WS URL、50ms leading+trailing 节流、15s 心跳、指数退避重连、终态码停连）+ `CanvasSyncController.applyRemoteOps`（忽略自回声/旧版本/远端 `set_viewport`、在途 `inFlightOps` 缓冲、连续增量前推 + `replayOpsOnServer` 无感自动重放、版本缺口触发 `onRevisionGap`） |
+
+### 3. 数据、权限与并发契约
+
+- **双层同步与零迁移**：瞬态层（`cursor`、`drag_preview`、`node_focus` 提示性软锁）不落库、不递增 `DramaCanvas.revision`；持久层继续以服务端权威 `DramaCanvas.revision` + `POST /ops` 为唯一事实来源，`apply_ops` 按 `exclude_unset=True` 仅广播真实改动字段与 `stale_map`，外带变更（重命名、删除、批注、上传、任务入队与终态、分镜/宫格）通过 `canvas_changed` 通知同房间刷新。
+- **成员准入与只读查看者策略**：握手仅放行作品 `owner` 与已接受邀请的协作者（`editor` / `viewer`）；**非成员系统管理员返回 `4404` 不进入房间亦不展示在线头像**。`viewer` 在在线列表中展示并带「只读」角标，正常接收下行实时更新，但服务端严格拒绝除 `ping` 外的一切上行帧（返回 `error(code="project_readonly")` 且零广播），前端客户端侧亦静默拦截上行状态帧。
+- **防 CSWSH 与短生命周期会话**：Cookie 鉴权且携带 `Origin` 时在 `websocket.accept()` 前校验 `Origin`（同源 Host、`PUBLIC_BASE_URL` 或 `CORS_ORIGINS`），不匹配直接以 `1008` 拒绝且不接触数据库。握手与定期/唤醒复验均使用独立短生命周期 `async with sessionmaker() as db:`，绝不在长连接期间持有 DB 连接。
+- **毫秒级降级/撤权与零泄露**：同时订阅 `task_engine.peer_wakes.watch_member`、`canvas_collab.watch_member`（跨实例经 `ainovel:drama:collab_control` 唤醒）与 2.0s 兜底复验；每次向协作者下发权威内容帧（`ops_committed` / `canvas_changed`）前强制复验权限。`editor -> viewer` 降级先清空软锁并下发 `permission_changed(reason="role_downgraded")` + `4403`；撤权/停用/递增 `token_version`/停用插件立即以 `4404`/`4401`/`4403` 断开且绝不泄露后续帧；合法协作者在画布被删时先核验项目成员身份有效后再投递 `canvas_changed(reason="deleted")` 并以 `4404 canvas_deleted` 关闭。
+- **提示性软锁与多人视口解耦**：节点软锁仅叠加主题席位色边框（`palette.canvasCollab.seats[0..7]`）与「某某正在编辑」胶囊及详情页信息提示，绝不硬禁用控件；同节点同字段并发冲突无缝降级至三方合并面板。协作者会话或多人在线时 `onMoveEnd` 不入队 `set_viewport`（避免平移缩放递增全局 `revision`）；多人在线时拖拽/缩放/连线以 `{ immediate: true }` 即时冲刷，连续打字维持 450ms 防抖。
+
+### 4. 校验与错误矩阵
+
+| 条件 | 结果 |
+| --- | --- |
+| Cookie 鉴权跨站非法 `Origin` | `accept()` 前直接 `1008 origin_not_allowed` |
+| 未登录 / 无效 JWT / 账号停用 / `token_version` 变更 | `4401 unauthorized` |
+| `drama` 插件停用 | `4403 plugin_disabled` |
+| 画布不存在 / 非成员 / 非成员管理员 / 权限被撤销 | `4404 not_found` / `access_revoked` |
+| `editor` 运行中被降级为 `viewer` | 清除软锁，发送 `permission_changed(role="viewer", can_edit=false)` 并关闭 `4403 role_downgraded` |
+| `viewer` 发送 `cursor` / `drag_preview` / `node_focus` | 返回 `{"type": "error", "code": "project_readonly"}`，零广播 |
+| 单帧超过 256 KiB / 非法 JSON / 非有限或越界坐标 / `drag_preview` 超 200 项 | 返回对应 `error` 帧并丢弃，不踢断合法连接 |
+
+### 5. 正常、基本与异常示例
+
+- 正常：作者与编辑者同开画布，拖动节点时对方实时收到 50ms 预览与落库 `ops_committed`，在各自节点输入互不弹 409 冲突条；只读查看者在顶栏带「只读」标识实时观看同步画面。
+- 基本：未配置 `REDIS_URL` 的单进程部署自动使用 `InMemoryCanvasRoomBus`，反向代理未开 WebSocket 时顶栏柔和显示离线状态，既有 HTTP 乐观锁与三方冲突合并完整可用。
+- 异常：作者在另一窗口将编辑者降级为查看者或撤权后，编辑者毫秒级收到通知并断开，软锁立即消失，撤权后提交的敏感文案零泄露。
+
+### 6. 必需测试
+
+- 后端：`test_drama_canvas_realtime_collab.py`（双编辑者在线/光标/拖拽/软锁/断连清理、`ops_committed` 局部补丁与 409 回滚静默、改名/批注/上传/任务/删除外带广播、只读查看者展示与上行拒收、安全矩阵含非成员管理员 `4404` / CSWSH `1008` / 插件停用 `4403`、毫秒级降级/撤权/token 递增零泄露、重连修订号追赶、双实例 `RedisCanvasRoomBus` Presence Hash + 30s 僵尸清理 + 跨实例控制唤醒）、`test_config_security.py`（`REDIS_URL` 校验与密码脱敏）、`test_feature_plugins_registry.py`、`test_plugin_docs_consistency.py`、`test_open_api.py`。
+- 前端：`collab.test.ts`（握手、50ms 节流、查看者拦截、TTL 清理、退避重连与终态码停连）、`controller.test.ts`（`applyRemoteOps` 自回声/过期/无感重放/同节点冲突/在途缓冲/版本缺口）、`noHardcodedColors.test.ts` 及 `@xyflow/react` 懒加载分包隔离审计。
+
+### 7. 错误写法与正确方式
+
+- 错误：在路由/服务中尚未 `db.commit()` 就直接 `await bus.publish_room(...)`（事务回滚会向他人推送幽灵变更）；或在 WebSocket 路由函数里注入 `DbDep`（长连接占死连接池）；或在 `CanvasCollabCursors` 中订阅完整 `useViewport()`（每次平移触发全量重渲染）。
+- 正确：全部持久化变更统一经 `queue_ops_committed` / `queue_canvas_changed` 写入 SQLAlchemy `after_commit` 发件箱；WebSocket 仅在握手与复验时开启短生命周期 `sessionmaker()`；`<ViewportPortal>` 光标与软锁层只订阅 `useStore((s) => s.transform[2])`（zoom）。
