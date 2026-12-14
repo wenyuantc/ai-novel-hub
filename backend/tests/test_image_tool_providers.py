@@ -1,6 +1,7 @@
 """图像后处理适配器：通用协议 v1（openai_compat / self_hosted_image）与 Stability AI。"""
 
 import base64
+import json
 from io import BytesIO
 
 import httpx
@@ -14,12 +15,19 @@ from app.ai.providers.base import (
     ImageInput,
     ProcessedImage,
     RemoveBgOptions,
+    SegmentBoxPrompt,
+    SegmentOptions,
+    SegmentPointPrompt,
     UpscaleOptions,
 )
 from app.ai.providers.image_tool import (
     GenericImageToolClient,
     ImageToolHttp,
+    ImageToolPlan,
+    SegmentDeclaredCapability,
     StabilityImageToolProvider,
+    finalize_segment_mask,
+    parse_segment_capability,
     upscale_target_size,
     validate_image_tool_capability,
 )
@@ -471,3 +479,227 @@ def test_validate_capability_plans():
     # 2x 时源图长边 <4096，原生输出最多约 67MP，不受解码上限影响。
     plan = validate_image_tool_capability("self_hosted_image", "m", "upscale", width=4000, height=4000, scale=2)
     assert (plan.expected_native_width, plan.target_width) == (8000, 4096)
+
+
+# ---------------------------------------------------------------- 智能选区分割（segment）
+
+
+def _mask_png(width: int, height: int, *, mode: str = "L", box: tuple[int, int, int, int] = (10, 8, 40, 32)) -> bytes:
+    if mode == "L":
+        img = Image.new("L", (width, height), 0)
+        img.paste(255, box)
+    elif mode == "RGB":
+        img = Image.new("RGB", (width, height), (0, 0, 0))
+        img.paste((240, 240, 240), box)
+    elif mode == "RGBA":
+        img = Image.new("RGBA", (width, height), (255, 255, 255, 0))
+        img.paste((255, 255, 255, 255), box)
+    else:
+        raise ValueError(mode)
+    buffer = BytesIO()
+    img.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _sample_segment_options() -> SegmentOptions:
+    return SegmentOptions(
+        prompts=(
+            SegmentPointPrompt(x=0.5, y=0.4, label=1),
+            SegmentPointPrompt(x=0.1, y=0.9, label=0),
+            SegmentBoxPrompt(x=0.2, y=0.2, w=0.5, h=0.6),
+        )
+    )
+
+
+@pytest.mark.parametrize("key", ["", "none", "NONE"])
+async def test_generic_segment_binary_mask_and_fields(transport, key):
+    requests, routes = transport
+    routes[("POST", "/v1/images/segment")] = _image_response(_mask_png(64, 48, mode="L"))
+    observer = Observer()
+    with observe_model_usage(observer):
+        result = await _generic(key=key).segment_image(_source(64, 48), "sam2", options=_sample_segment_options())
+    assert isinstance(result, ProcessedImage) and result.mime_type == "image/png"
+    assert (result.width, result.height) == _size(result.data) == (64, 48)
+    with Image.open(BytesIO(result.data)) as mask:
+        assert mask.mode == "L"
+        assert set(mask.tobytes()) == {0, 255}
+        assert mask.getpixel((20, 16)) == 255 and mask.getpixel((2, 2)) == 0
+    [request] = requests
+    assert "authorization" not in request.headers
+    fields = _fields(request)
+    assert fields["output"] == "mask" and fields["model"] == "sam2"
+    assert json.loads(fields["prompts"]) == [
+        {"type": "point", "x": 0.5, "y": 0.4, "label": 1},
+        {"type": "point", "x": 0.1, "y": 0.9, "label": 0},
+        {"type": "box", "x": 0.2, "y": 0.2, "w": 0.5, "h": 0.6},
+    ]
+    [usage] = observer.finished
+    assert usage.status == "completed" and usage.image_count == 1
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA"])
+async def test_generic_segment_normalizes_grayscale_rgb_and_white_alpha_rgba(transport, mode):
+    _, routes = transport
+    routes[("POST", "/v1/images/segment")] = _image_response(_mask_png(64, 48, mode=mode))
+    result = await _generic().segment_image(_source(64, 48), "", options=_sample_segment_options())
+    with Image.open(BytesIO(result.data)) as mask:
+        assert mask.mode == "L" and mask.size == (64, 48)
+        assert set(mask.tobytes()) == {0, 255}
+        assert mask.getpixel((20, 16)) == 255 and mask.getpixel((2, 2)) == 0
+
+
+async def test_generic_segment_b64_json_url_and_async_polling(transport):
+    requests, routes = transport
+    encoded = base64.b64encode(_mask_png(64, 48, mode="L")).decode()
+    routes[("POST", "/v1/images/segment")] = httpx.Response(200, json={"data": [{"b64_json": encoded}]})
+    result = await _generic("openai_compat", "sk-seg").segment_image(
+        _source(64, 48), "sam-h", options=_sample_segment_options()
+    )
+    assert (result.width, result.height) == (64, 48)
+    assert requests[-1].headers["authorization"] == "Bearer sk-seg"
+
+    requests.clear()
+    routes[("POST", "/v1/images/segment")] = httpx.Response(
+        200, json={"data": [{"url": "https://cdn.example.test/seg/mask.png"}]},
+    )
+    routes[("GET", "/seg/mask.png")] = _image_response(_mask_png(64, 48, mode="L"))
+    result = await _generic(key="sk-y").segment_image(_source(64, 48), "", options=_sample_segment_options())
+    assert (result.width, result.height) == (64, 48)
+    submit, download = requests
+    assert submit.headers["authorization"] == "Bearer sk-y" and "model" not in _fields(submit)
+    assert download.url.host == "cdn.example.test" and "authorization" not in download.headers
+
+    requests.clear()
+    routes[("POST", "/v1/images/segment")] = httpx.Response(202, json={"id": "seg-job-1", "status": "queued"})
+    polls = iter([{"status": "running"}, {"status": "succeeded"}])
+    routes[("GET", "/v1/images/tasks/seg-job-1")] = lambda _req: httpx.Response(200, json=next(polls))
+    routes[("GET", "/v1/images/tasks/seg-job-1/content")] = _image_response(_mask_png(64, 48, mode="L"))
+    result = await _generic(key="sk-z").segment_image(_source(64, 48), "sam2", options=_sample_segment_options())
+    assert (result.width, result.height) == (64, 48)
+    assert [r.url.path for r in requests] == [
+        "/v1/images/segment", "/v1/images/tasks/seg-job-1", "/v1/images/tasks/seg-job-1",
+        "/v1/images/tasks/seg-job-1/content",
+    ]
+
+
+def test_finalize_segment_mask_downscaled_input_uses_nearest_hard_edge():
+    plan = ImageToolPlan(
+        operation="segment",
+        source_width=128, source_height=96,
+        input_width=64, input_height=48,
+        target_width=128, target_height=96,
+        expected_native_width=64, expected_native_height=48,
+        exact_output=True,
+    )
+    result = finalize_segment_mask(_mask_png(64, 48, mode="L", box=(16, 12, 48, 36)), plan)
+    assert (result.width, result.height, result.native_width, result.native_height) == (128, 96, 64, 48)
+    assert result.input_downscaled is True
+    with Image.open(BytesIO(result.data)) as mask:
+        assert mask.mode == "L" and mask.size == (128, 96)
+        assert set(mask.tobytes()) == {0, 255}
+        assert mask.getpixel((64, 48)) == 255 and mask.getpixel((4, 4)) == 0
+
+
+async def test_generic_segment_rejections_and_metering(transport):
+    requests, routes = transport
+    opts = _sample_segment_options()
+
+    # 彩色非灰度图：服务已返回，按一次计量并报错
+    color_img = _png(64, 48, "RGB")
+    routes[("POST", "/v1/images/segment")] = _image_response(color_img)
+    observer = Observer()
+    with observe_model_usage(observer), pytest.raises(AIProviderError, match="未返回单通道灰度蒙版"):
+        await _generic().segment_image(_source(64, 48), "sam", options=opts)
+    assert observer.finished[-1].image_count == 1
+
+    # 尺寸不符
+    routes[("POST", "/v1/images/segment")] = _image_response(_mask_png(60, 48, mode="L"))
+    with observe_model_usage(observer), pytest.raises(AIProviderError, match="尺寸 60×48 与输入 64×48 不一致"):
+        await _generic().segment_image(_source(64, 48), "sam", options=opts)
+    assert observer.finished[-1].image_count == 1
+
+    # 全黑空蒙版
+    empty = BytesIO()
+    Image.new("L", (64, 48), 0).save(empty, format="PNG")
+    routes[("POST", "/v1/images/segment")] = _image_response(empty.getvalue())
+    with observe_model_usage(observer), pytest.raises(AIProviderError, match="未识别到有效选区"):
+        await _generic().segment_image(_source(64, 48), "sam", options=opts)
+    assert observer.finished[-1].image_count == 1
+
+    # 404/405/501/422/302 状态码：0 次计量
+    for status, expected in (
+        (404, "未实现智能选区分割接口"),
+        (405, "未实现智能选区分割接口"),
+        (501, "未实现智能选区分割接口"),
+        (422, "拒绝了分割提示参数"),
+        (302, "重定向"),
+    ):
+        routes[("POST", "/v1/images/segment")] = httpx.Response(
+            status, headers={"location": "https://other.example.test/"} if status == 302 else {},
+        )
+        with observe_model_usage(observer), pytest.raises(AIProviderError, match=expected):
+            await _generic().segment_image(_source(64, 48), "sam", options=opts)
+        assert observer.finished[-1].image_count == 0
+
+    # 异步 unsupported 错误映射
+    routes[("POST", "/v1/images/segment")] = httpx.Response(202, json={"id": "seg-unsup"})
+    routes[("GET", "/v1/images/tasks/seg-unsup")] = httpx.Response(
+        200, json={"status": "failed", "error": {"code": "unsupported_box"}},
+    )
+    with pytest.raises(AIProviderError, match="不支持当前智能选区提示方式"):
+        await _generic().segment_image(_source(64, 48), "sam", options=opts)
+
+    # SSRF：私网地址出站前拦截（0 次请求）；结果下载指向元数据拦截（1 次计量）
+    requests.clear()
+    with pytest.raises(AIProviderError, match="禁止访问本地或内网地址"):
+        await _generic(base="https://internal.example.test").segment_image(_source(64, 48), "sam", options=opts)
+    assert requests == []
+    routes[("POST", "/v1/images/segment")] = httpx.Response(
+        200, json={"data": [{"url": "https://metadata.example.test/mask.png"}]},
+    )
+    with observe_model_usage(observer), pytest.raises(AIProviderError, match="禁止访问本地或内网地址"):
+        await _generic().segment_image(_source(64, 48), "sam", options=opts)
+    assert observer.finished[-1].image_count == 1
+    assert not any(r.url.host == "metadata.example.test" for r in requests)
+
+
+@pytest.mark.parametrize(("declared", "expected"), [
+    (None, SegmentDeclaredCapability(available=False, prompts=())),
+    ({}, SegmentDeclaredCapability(available=False, prompts=())),
+    ({"segment": False}, SegmentDeclaredCapability(available=False, prompts=())),
+    ({"segment": None}, SegmentDeclaredCapability(available=False, prompts=())),
+    ({"segment": []}, SegmentDeclaredCapability(available=False, prompts=())),
+    ({"segment": {"prompts": []}}, SegmentDeclaredCapability(available=False, prompts=())),
+    ({"segment": {"prompts": ["lasso"]}}, SegmentDeclaredCapability(available=False, prompts=())),
+    ({"segment": True}, SegmentDeclaredCapability(available=True, prompts=("point", "box"))),
+    ({"segment": {}}, SegmentDeclaredCapability(available=True, prompts=("point", "box"))),
+    ({"segment": {"prompts": ["point"]}}, SegmentDeclaredCapability(available=True, prompts=("point",))),
+    (
+        {"segment": {"prompts": ["box", "point", "box", "lasso"]}},
+        SegmentDeclaredCapability(available=True, prompts=("box", "point")),
+    ),
+])
+def test_parse_segment_capability_matrix(declared, expected):
+    assert parse_segment_capability(declared) == expected
+
+
+async def test_stability_and_invalid_segment_options_rejected(transport):
+    requests, _ = transport
+    with pytest.raises(AIProviderError, match="不支持智能选区分割"):
+        await _stability().segment_image(_source(64, 48), "fast", options=_sample_segment_options())
+    assert requests == []
+
+    with pytest.raises(BadRequestError, match="不支持智能选区分割") as caught:
+        validate_image_tool_capability("stability", "fast", "segment", width=512, height=512)
+    assert caught.value.extra == {"code": "image_tool_capability"}
+
+    with pytest.raises(ImageCapabilityError, match="1 至 32 条"):
+        SegmentOptions(prompts=())
+    with pytest.raises(ImageCapabilityError, match="1 至 32 条"):
+        SegmentOptions(prompts=tuple(SegmentPointPrompt(x=0.5, y=0.5, label=1) for _ in range(33)))
+    with pytest.raises(ImageCapabilityError, match="点击坐标或正负标记无效"):
+        SegmentPointPrompt(x=0.5, y=0.5, label=2)  # type: ignore[arg-type]
+    with pytest.raises(ImageCapabilityError, match="框选区域无效"):
+        SegmentBoxPrompt(x=0.8, y=0.2, w=0.3, h=0.3)
+    with pytest.raises(ImageCapabilityError, match="点击坐标或正负标记无效"):
+        SegmentPointPrompt(x=1.2, y=0.5, label=1)

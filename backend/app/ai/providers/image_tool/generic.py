@@ -3,9 +3,9 @@
 - ``POST {base}/v1/images/remove-background``：image、model?、output_format=png、output=rgba；
 - ``POST {base}/v1/images/upscale``：image、model?、scale(2|4)、fidelity?(0–1)、prompt?、
   output_format?（源图无透明通道请求 webp，有透明通道请求 png；服务可忽略）；
+- ``POST {base}/v1/images/segment``：image、prompts（归一化 [0,1] 点/框 JSON 数组）、output=mask、model?；
 - 响应：图片二进制 / JSON ``data[].b64_json`` / JSON ``data[].url``；可选异步 ``202 {id,status}``，
-  轮询 ``GET {base}/v1/images/tasks/{id}``（或 ``status_url``），成功但无内联结果时读 ``…/{id}/content``；
-- 预留 ``POST {base}/v1/images/segment``（本期不调用）。
+  轮询 ``GET {base}/v1/images/tasks/{id}``（或 ``status_url``），成功但无内联结果时读 ``…/{id}/content``。
 """
 
 from __future__ import annotations
@@ -22,6 +22,10 @@ from app.ai.providers.base import (
     ImageInput,
     ProcessedImage,
     RemoveBgOptions,
+    SegmentBoxPrompt,
+    SegmentOptions,
+    SegmentPointPrompt,
+    SegmentPrompt,
     UpscaleOptions,
 )
 from app.ai.providers.image_tool.base import (
@@ -30,6 +34,7 @@ from app.ai.providers.image_tool.base import (
     auth_headers,
     decode_base64_image,
     finalize_remove_bg,
+    finalize_segment_mask,
     finalize_upscale,
     image_size,
     prepare_input,
@@ -57,6 +62,28 @@ _URL_KEYS = ("url", "image_url")
 
 def _format_number(value: float) -> str:
     return f"{value:.4f}".rstrip("0").rstrip(".") or "0"
+
+
+def serialize_segment_prompts(prompts: tuple[SegmentPrompt, ...]) -> str:
+    """把归一化 [0, 1] 点/框提示编码为通用协议 v1 的紧凑 JSON 字符串。"""
+    items: list[dict[str, object]] = []
+    for item in prompts:
+        if isinstance(item, SegmentPointPrompt):
+            items.append({
+                "type": "point",
+                "x": round(float(item.x), 6),
+                "y": round(float(item.y), 6),
+                "label": int(item.label),
+            })
+        elif isinstance(item, SegmentBoxPrompt):
+            x = round(float(item.x), 6)
+            y = round(float(item.y), 6)
+            w = min(round(float(item.w), 6), round(max(0.0, 1.0 - x), 6))
+            h = min(round(float(item.h), 6), round(max(0.0, 1.0 - y), 6))
+            items.append({"type": "box", "x": x, "y": y, "w": w, "h": h})
+        else:
+            raise ImageCapabilityError("智能选区提示格式无效")
+    return json.dumps(items, separators=(",", ":"))
 
 
 def _result_payload(payload: dict) -> dict:
@@ -135,12 +162,27 @@ class GenericImageToolClient(ImageToolHttp):
             fields["prompt"] = options.prompt.strip()
         return await self._process("upscale", "upscale", image, fields, plan)
 
+    async def segment_image(
+        self, image: ImageInput, model: str, *, options: SegmentOptions,
+    ) -> ProcessedImage:
+        if options.output != "mask":
+            raise ImageCapabilityError("智能选区仅支持单通道 mask 输出")
+        plan = await asyncio.to_thread(self._plan, "segment", image, model)
+        fields = {"prompts": serialize_segment_prompts(options.prompts), "output": "mask"}
+        if model.strip():
+            fields["model"] = model.strip()
+        return await self._process("segment", "segment", image, fields, plan)
+
     async def _process(
         self, operation: str, endpoint: str, image: ImageInput, fields: dict[str, str], plan: ImageToolPlan,
     ) -> ProcessedImage:
         url = f"{self.base_url}/images/{endpoint}"
         data, mime = await asyncio.to_thread(prepare_input, image, plan)
-        finalize = finalize_remove_bg if operation == "remove_bg" else finalize_upscale
+        finalize = {
+            "remove_bg": finalize_remove_bg,
+            "upscale": finalize_upscale,
+            "segment": finalize_segment_mask,
+        }[operation]
         with private_http_logging():
             try:
                 async with asyncio.timeout(self.timeout), self.client() as client:
@@ -194,6 +236,8 @@ class GenericImageToolClient(ImageToolHttp):
             if state in FAILURE_STATES:
                 if operation == "upscale" and "unsupported" in _failure_code(payload):
                     raise AIProviderError("该服务不支持所选超分选项，请调整倍率或保真度后重试")
+                if operation == "segment" and "unsupported" in _failure_code(payload):
+                    raise AIProviderError("该服务不支持当前智能选区提示方式，请检查服务能力声明")
                 raise AIProviderError(f"{self.label}任务失败，请检查服务日志")
             if state not in RUNNING_STATES:
                 if state and state not in SUCCESS_STATES:

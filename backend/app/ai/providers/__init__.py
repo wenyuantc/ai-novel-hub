@@ -3,6 +3,7 @@ from collections.abc import Callable
 from app.ai.providers.anthropic import AnthropicProvider
 from app.ai.providers.audio import ElevenLabsAudioProvider, MiniMaxAudioProvider
 from app.ai.providers.base import (
+    MAX_SEGMENT_PROMPTS,
     AIProviderError,
     AudioOptions,
     ChatMessage,
@@ -13,6 +14,10 @@ from app.ai.providers.base import (
     ModelListUnsupportedError,
     MusicOptions,
     RemoveBgOptions,
+    SegmentBoxPrompt,
+    SegmentOptions,
+    SegmentPointPrompt,
+    SegmentPrompt,
     SfxOptions,
     ThinkingLevel,
     UpscaleOptions,
@@ -43,6 +48,7 @@ def create_provider(provider: str, api_key: str, base_url: str | None, timeout: 
 
 
 __all__ = [
+    "MAX_SEGMENT_PROMPTS",
     "AIProviderError",
     "AnthropicProvider",
     "AudioOptions",
@@ -59,6 +65,10 @@ __all__ = [
     "OpenAICompatProvider",
     "ProviderFactory",
     "RemoveBgOptions",
+    "SegmentBoxPrompt",
+    "SegmentOptions",
+    "SegmentPointPrompt",
+    "SegmentPrompt",
     "SelfHostedImageToolProvider",
     "SfxOptions",
     "StabilityImageToolProvider",

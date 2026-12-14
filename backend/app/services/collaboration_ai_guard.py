@@ -38,6 +38,7 @@ from app.ai.providers.base import (
     LLMProvider,
     MusicOptions,
     RemoveBgOptions,
+    SegmentOptions,
     SfxOptions,
     ThinkingLevel,
     UpscaleOptions,
@@ -293,6 +294,16 @@ class _BoundModelProvider(LLMProvider):
         self._check(model, "image_tool")
         try:
             return await self._provider.upscale_image(image, model, options=options)
+        except Exception as exc:
+            failure = _database_failure_type(exc)
+            if failure is None:
+                raise
+        raise failure()
+
+    async def segment_image(self, image: ImageInput, model: str, *, options: SegmentOptions) -> GeneratedImage:
+        self._check(model, "image_tool")
+        try:
+            return await self._provider.segment_image(image, model, options=options)
         except Exception as exc:
             failure = _database_failure_type(exc)
             if failure is None:

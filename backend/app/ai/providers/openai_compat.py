@@ -36,6 +36,7 @@ from app.ai.providers.base import (
     MusicOptions,
     ProcessedImage,
     RemoveBgOptions,
+    SegmentOptions,
     SfxOptions,
     ThinkingLevel,
     UpscaleOptions,
@@ -265,6 +266,10 @@ class OpenAICompatProvider(LLMProvider):
     async def upscale_image(self, image: ImageInput, model: str, *, options: UpscaleOptions) -> ProcessedImage:
         """图像后处理配置：按通用图像后处理协议 v1 调用兼容网关（Base URL 必填）。"""
         return await generic_client(self, "openai_compat").upscale_image(image, model, options=options)
+
+    async def segment_image(self, image: ImageInput, model: str, *, options: SegmentOptions) -> ProcessedImage:
+        """图像后处理配置：按通用图像后处理协议 v1 调用兼容网关的智能选区分割端点（Base URL 必填）。"""
+        return await generic_client(self, "openai_compat").segment_image(image, model, options=options)
 
     async def _request_image(self, client, model: str, prompt: str, **options):
         async with model_attempt() as attempt:

@@ -11,6 +11,7 @@ from app.ai.providers.base import (
     LLMProvider,
     ProcessedImage,
     RemoveBgOptions,
+    SegmentOptions,
     ThinkingLevel,
     UpscaleOptions,
 )
@@ -38,7 +39,7 @@ class SelfHostedImageToolProvider(LLMProvider):
         max_tokens: int | None = None, thinking: ThinkingLevel = "off",
     ) -> AsyncIterator[str]:
         async def _unsupported() -> AsyncIterator[str]:
-            raise AIProviderError("自托管图像后处理配置仅支持抠图与超分，不支持文本生成")
+            raise AIProviderError("自托管图像后处理配置仅支持抠图、超分与智能选区，不支持文本生成")
             yield  # pragma: no cover
 
         return _unsupported()
@@ -50,3 +51,6 @@ class SelfHostedImageToolProvider(LLMProvider):
 
     async def upscale_image(self, image: ImageInput, model: str, *, options: UpscaleOptions) -> ProcessedImage:
         return await generic_client(self, "self_hosted_image").upscale_image(image, model, options=options)
+
+    async def segment_image(self, image: ImageInput, model: str, *, options: SegmentOptions) -> ProcessedImage:
+        return await generic_client(self, "self_hosted_image").segment_image(image, model, options=options)

@@ -119,6 +119,9 @@ class FakeLLM:
             async def upscale_image(self, image, model, *, options):
                 return await self._image_tool("upscale", image, model, options)
 
+            async def segment_image(self, image, model, *, options):
+                return await self._image_tool("segment", image, model, options)
+
             async def _image_tool(self, operation, image, model, options):
                 await self._preflight()
                 call = {"operation": operation, "provider": provider, "model": model, "image": image}
@@ -129,6 +132,8 @@ class FakeLLM:
                 if gate is not None:
                     gate.reached.set()
                     await gate.released.wait()
+                if operation == "segment" and provider not in ("openai_compat", "self_hosted_image"):
+                    return await super().segment_image(image, model, options=options)
                 if provider not in ("openai_compat", "self_hosted_image", "stability"):
                     if operation == "remove_bg":
                         return await super().remove_background(image, model, options=options)

@@ -25,6 +25,7 @@ from app.ai.providers.base import (
     ModelInfo,
     MusicOptions,
     RemoveBgOptions,
+    SegmentOptions,
     SfxOptions,
     ThinkingLevel,
     UpscaleOptions,
@@ -360,6 +361,9 @@ class _MeteredProvider(LLMProvider):
 
     async def upscale_image(self, image: ImageInput, model: str, *, options: UpscaleOptions) -> GeneratedImage:
         return await self._call(model, lambda: self._provider.upscale_image(image, model, options=options))
+
+    async def segment_image(self, image: ImageInput, model: str, *, options: SegmentOptions) -> GeneratedImage:
+        return await self._call(model, lambda: self._provider.segment_image(image, model, options=options))
 
     async def list_models(self) -> list[ModelInfo]:
         return await self._provider.list_models()

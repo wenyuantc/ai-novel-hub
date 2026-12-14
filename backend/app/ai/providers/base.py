@@ -1,3 +1,4 @@
+import math
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -67,8 +68,18 @@ class GeneratedImage:
     mime_type: str
 
 
-ImageToolOperation = Literal["remove_bg", "upscale"]
+ImageToolOperation = Literal["remove_bg", "upscale", "segment"]
 UpscaleScale = Literal[2, 4]
+MAX_SEGMENT_PROMPTS = 32
+
+
+def _require_unit_float(value: float, *, message: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise ImageCapabilityError(message)
+    result = float(value)
+    if not 0.0 <= result <= 1.0:
+        raise ImageCapabilityError(message)
+    return result
 
 
 @dataclass(frozen=True)
@@ -85,6 +96,60 @@ class UpscaleOptions:
     scale: UpscaleScale = 2
     fidelity: float | None = None
     prompt: str = ""
+
+
+@dataclass(frozen=True)
+class SegmentPointPrompt:
+    """SAM 智能选区点击提示：坐标归一化到 [0, 1]，label=1 为正向前景、0 为负向排除。"""
+
+    x: float
+    y: float
+    label: Literal[0, 1] = 1
+
+    def __post_init__(self) -> None:
+        _require_unit_float(self.x, message="智能选区点击坐标或正负标记无效")
+        _require_unit_float(self.y, message="智能选区点击坐标或正负标记无效")
+        if type(self.label) is not int or self.label not in (0, 1):
+            raise ImageCapabilityError("智能选区点击坐标或正负标记无效")
+
+
+@dataclass(frozen=True)
+class SegmentBoxPrompt:
+    """SAM 智能选区框选提示：左上角坐标与宽高均归一化到 [0, 1]，宽高须大于 0 且不超出图像边界。"""
+
+    x: float
+    y: float
+    w: float
+    h: float
+
+    def __post_init__(self) -> None:
+        x = _require_unit_float(self.x, message="智能选区框选区域无效")
+        y = _require_unit_float(self.y, message="智能选区框选区域无效")
+        w = _require_unit_float(self.w, message="智能选区框选区域无效")
+        h = _require_unit_float(self.h, message="智能选区框选区域无效")
+        if w <= 0.0 or h <= 0.0 or x + w > 1.0 + 1e-6 or y + h > 1.0 + 1e-6:
+            raise ImageCapabilityError("智能选区框选区域无效")
+
+
+SegmentPrompt = SegmentPointPrompt | SegmentBoxPrompt
+
+
+@dataclass(frozen=True)
+class SegmentOptions:
+    """专有智能选区选项：至少 1 条、至多 32 条归一化点击或框选提示，输出单通道硬边蒙版。"""
+
+    prompts: tuple[SegmentPrompt, ...]
+    output: Literal["mask"] = "mask"
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.prompts, tuple)
+            or not 1 <= len(self.prompts) <= MAX_SEGMENT_PROMPTS
+            or any(not isinstance(item, SegmentPointPrompt | SegmentBoxPrompt) for item in self.prompts)
+        ):
+            raise ImageCapabilityError(f"智能选区提示须为 1 至 {MAX_SEGMENT_PROMPTS} 条有效点击或框选")
+        if self.output != "mask":
+            raise ImageCapabilityError("智能选区仅支持单通道 mask 输出")
 
 
 @dataclass(frozen=True)
@@ -246,6 +311,14 @@ class LLMProvider(ABC):
         """专有 AI 超分：返回规整到目标倍率（长边上限 4096）的图片。失败时抛 AIProviderError。"""
         raise AIProviderError(
             "该提供方不支持专有超分，请在「模型配置」中添加图像后处理模型（OpenAI 兼容、自托管或 Stability AI）"
+        )
+
+    async def segment_image(
+        self, image: ImageInput, model: str, *, options: SegmentOptions
+    ) -> GeneratedImage:
+        """专有智能选区分割：按归一化点/框提示返回与源图同尺寸的单通道硬边蒙版。失败时抛 AIProviderError。"""
+        raise AIProviderError(
+            "该提供方不支持智能选区分割，请在「模型配置」中添加支持 segment 能力的图像后处理模型（OpenAI 兼容或自托管）"
         )
 
 

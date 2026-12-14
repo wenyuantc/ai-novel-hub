@@ -18,11 +18,12 @@ from dataclasses import dataclass
 from io import BytesIO
 
 import httpx
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageChops, UnidentifiedImageError
 
 from app.ai.images import MAX_COVER_BYTES, sniff_image
 from app.ai.providers.base import (
     AIProviderError,
+    GeneratedImage,
     ImageCapabilityError,
     ImageInput,
     ImageToolCapabilities,
@@ -44,7 +45,8 @@ WEBP_FALLBACK_QUALITY = 92
 _ERROR_BODY_BYTES = 64 * 1024
 _BLOCK_SIZE = 64 * 1024
 _IMAGE_RESPONSE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "application/octet-stream"})
-_OPERATION_LABELS = {"remove_bg": "抠图", "upscale": "超分"}
+_OPERATION_LABELS = {"remove_bg": "抠图", "upscale": "超分", "segment": "智能选区分割"}
+_GRAYSCALE_CHANNEL_TOLERANCE = 8
 
 
 @dataclass(frozen=True)
@@ -119,24 +121,27 @@ def plan_image_tool(
     if (type(width) is not int or type(height) is not int or not 1 <= width <= MAX_SOURCE_SIDE
             or not 1 <= height <= MAX_SOURCE_SIDE or width * height > MAX_DECODE_PIXELS):
         raise ImageCapabilityError("源图尺寸无效或过大，无法进行图像后处理")
-    if operation not in ("remove_bg", "upscale"):
+    if operation not in ("remove_bg", "upscale", "segment"):
         raise ImageCapabilityError("不支持的图像后处理操作")
     label = _OPERATION_LABELS[operation]
     if operation not in capabilities.operations:
+        if operation == "segment":
+            raise ImageCapabilityError("所选图像后处理模型不支持智能选区分割，请更换支持 segment 能力的服务")
         raise ImageCapabilityError(f"所选图像后处理模型不支持{label}，请更换模型或改用图片生成模型重绘")
-    if operation == "remove_bg":
+    if operation in ("remove_bg", "segment"):
         if scale is not None or fidelity is not None:
-            raise ImageCapabilityError("抠图不支持倍率或保真度参数")
+            raise ImageCapabilityError(f"{label}不支持倍率或保真度参数")
         if (min(width, height) < capabilities.remove_bg_min_input_side
                 or width * height < capabilities.remove_bg_min_input_pixels):
             raise ImageCapabilityError(
-                f"源图过小（每边至少 {capabilities.remove_bg_min_input_side} 像素），该服务无法抠图"
+                f"源图过小（每边至少 {capabilities.remove_bg_min_input_side} 像素），该服务无法{label}"
             )
         input_w, input_h = _fit_within(width, height, max_pixels=capabilities.remove_bg_max_input_pixels, max_side=None)
         return ImageToolPlan(
-            operation="remove_bg", source_width=width, source_height=height, input_width=input_w,
+            operation=operation, source_width=width, source_height=height, input_width=input_w,
             input_height=input_h, target_width=width, target_height=height,
-            expected_native_width=input_w, expected_native_height=input_h, exact_output=capabilities.exact_output,
+            expected_native_width=input_w, expected_native_height=input_h,
+            exact_output=True if operation == "segment" else capabilities.exact_output,
         )
 
     if type(scale) is not int or scale not in (2, 4):
@@ -334,6 +339,84 @@ def finalize_upscale(raw: bytes, plan: ImageToolPlan) -> ProcessedImage:
     )
 
 
+def extract_binary_segment_mask(result: Image.Image) -> Image.Image:
+    """从单通道/灰度/Alpha 蒙版提取硬边 8 位二值 ``L`` 蒙版（255=选中，0=未选），拒收彩色非灰度图与空选区。"""
+    if result.mode in ("1", "L"):
+        gray = result.convert("L")
+    elif result.mode == "LA":
+        l_band, a_band = result.getchannel("L"), result.getchannel("A")
+        l_lo, l_hi = l_band.getextrema()
+        a_lo, a_hi = a_band.getextrema()
+        if l_lo != l_hi:
+            gray = l_band
+        elif a_lo != a_hi:
+            gray = a_band
+        else:
+            gray = ImageChops.multiply(l_band, a_band)
+    else:
+        alpha_present = has_alpha(result)
+        rgba = result.convert("RGBA")
+        r_band, g_band, b_band, a_band = rgba.split()
+        max_diff = max(
+            ImageChops.difference(r_band, g_band).getextrema()[1],
+            ImageChops.difference(g_band, b_band).getextrema()[1],
+        )
+        if max_diff > _GRAYSCALE_CHANNEL_TOLERANCE:
+            raise AIProviderError("智能选区服务未返回单通道灰度蒙版")
+        r_lo, r_hi = r_band.getextrema()
+        a_lo, a_hi = a_band.getextrema()
+        if alpha_present and a_lo != a_hi and r_lo == r_hi:
+            gray = a_band
+        else:
+            gray = rgba.convert("L")
+    binary = gray.point(lambda value: 255 if value >= 128 else 0, mode="L")
+    if binary.getextrema()[1] < 255:
+        raise AIProviderError("未识别到有效选区，请调整正负样本点或框选范围后重试")
+    return binary
+
+
+def _encode_mask_png(mask: Image.Image) -> bytes:
+    buffer = BytesIO()
+    mask.convert("L").save(buffer, format="PNG", optimize=True)
+    if buffer.tell() > MAX_RESULT_BYTES:
+        raise AIProviderError("智能选区蒙版超过 10MB，无法处理")
+    return buffer.getvalue()
+
+
+def finalize_segment_mask(raw: bytes, plan: ImageToolPlan) -> ProcessedImage:
+    """智能选区蒙版校验与规整：严格同尺寸、单通道灰度、二值硬边、非空，编码为 8 位单通道 L PNG。"""
+    with open_image(raw, label="智能选区服务返回的蒙版") as result:
+        native_w, native_h = result.size
+        expected = (plan.expected_native_width, plan.expected_native_height)
+        if (native_w, native_h) != expected:
+            raise AIProviderError(
+                f"智能选区服务返回的蒙版尺寸 {native_w}×{native_h} 与输入 {expected[0]}×{expected[1]} 不一致"
+            )
+        binary = extract_binary_segment_mask(result)
+        if binary.size != (plan.target_width, plan.target_height):
+            binary = binary.resize((plan.target_width, plan.target_height), Image.Resampling.NEAREST)
+        data = _encode_mask_png(binary)
+    return ProcessedImage(
+        data=data, mime_type="image/png", width=plan.target_width, height=plan.target_height,
+        native_width=native_w, native_height=native_h, input_downscaled=plan.input_downscaled,
+    )
+
+
+def verify_segment_mask_output(image: GeneratedImage, target_size: tuple[int, int]) -> tuple[bytes, bool]:
+    """画布侧二次复核（含测试替身）：确认 ≤10MB、精确同尺寸、单通道灰度非空，返回标准 L 模式硬边 PNG。"""
+    data = bytes(image.data)
+    if len(data) > MAX_RESULT_BYTES:
+        raise AIProviderError("智能选区蒙版超过 10MB，无法处理")
+    with open_image(data, label="智能选区服务返回的蒙版") as result:
+        if result.size != tuple(target_size):
+            raise AIProviderError(
+                f"智能选区服务返回的蒙版尺寸 {result.size[0]}×{result.size[1]} 与预期 "
+                f"{target_size[0]}×{target_size[1]} 不一致"
+            )
+        encoded = _encode_mask_png(extract_binary_segment_mask(result))
+    return encoded, bool(getattr(image, "input_downscaled", False))
+
+
 def decode_base64_image(value: str, *, max_bytes: int = MAX_DOWNLOAD_BYTES) -> bytes:
     cleaned = value.strip()
     if cleaned.startswith("data:"):
@@ -448,6 +531,8 @@ class ImageToolHttp:
                 return AIProviderError("该服务不支持所选超分选项，请调整倍率或保真度后重试")
             if operation == "remove_bg":
                 return AIProviderError(f"{self.label}拒绝了抠图请求，请检查图片格式与尺寸")
+            if operation == "segment":
+                return AIProviderError("智能选区服务拒绝了分割提示参数，请检查点击或框选区域后重试")
         return AIProviderError(f"{self.label}拒绝了请求")
 
     async def read_image_or_json(self, response: httpx.Response) -> tuple[bytes | None, dict | None]:

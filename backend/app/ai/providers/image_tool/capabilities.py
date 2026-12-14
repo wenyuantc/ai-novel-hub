@@ -2,14 +2,50 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Literal
+
 from app.ai.providers.base import AIProviderError, ImageCapabilityError, ImageToolCapabilities
 from app.ai.providers.image_tool.base import ImageToolPlan, plan_image_tool
 
 GENERIC_PROVIDERS = frozenset({"openai_compat", "self_hosted_image"})
 STABILITY_UPSCALE_MODELS = ("fast", "conservative", "creative")
+SegmentPromptKind = Literal["point", "box"]
+_VALID_SEGMENT_PROMPTS: tuple[SegmentPromptKind, ...] = ("point", "box")
 
-# 通用协议 v1 默认能力（K3）：抠图可用、超分 2/4 倍、保真度可用；服务不支持时须返回 422，由平台报错。
-GENERIC_CAPABILITIES = ImageToolCapabilities()
+# 通用协议 v1 静态能力：抠图、超分 2/4 倍、保真度与智能选区分割（前端智能选区入口仍以 /capabilities 显式声明为准）。
+GENERIC_CAPABILITIES = ImageToolCapabilities(operations=("remove_bg", "upscale", "segment"))
+
+
+@dataclass(frozen=True)
+class SegmentDeclaredCapability:
+    """外部服务通过 ``GET /v1/images/capabilities`` 显式声明的智能选区能力。"""
+
+    available: bool = False
+    prompts: tuple[SegmentPromptKind, ...] = ()
+
+
+def parse_segment_capability(declared: dict | None) -> SegmentDeclaredCapability:
+    """仅当服务显式声明 ``segment`` 且支持至少一种有效提示方式（point / box）时返回 available=True。"""
+    if not isinstance(declared, dict):
+        return SegmentDeclaredCapability()
+    raw = declared.get("segment")
+    if raw is True:
+        return SegmentDeclaredCapability(available=True, prompts=_VALID_SEGMENT_PROMPTS)
+    if not isinstance(raw, dict):
+        return SegmentDeclaredCapability()
+    if "prompts" not in raw:
+        return SegmentDeclaredCapability(available=True, prompts=_VALID_SEGMENT_PROMPTS)
+    raw_prompts = raw.get("prompts")
+    if not isinstance(raw_prompts, list):
+        return SegmentDeclaredCapability()
+    seen: list[SegmentPromptKind] = []
+    for item in raw_prompts:
+        if isinstance(item, str) and item in _VALID_SEGMENT_PROMPTS and item not in seen:
+            seen.append(item)
+    if not seen:
+        return SegmentDeclaredCapability()
+    return SegmentDeclaredCapability(available=True, prompts=tuple(seen))
 
 _STABILITY_REMOVE_BG = {
     "remove_bg_max_input_pixels": 4_194_304,

@@ -562,7 +562,7 @@ async def _test_lip_sync_config(cfg: AIConfig, cipher: SecretCipher, *, allow_pr
 
 
 def _describe_image_tool_capabilities(provider: str, model: str, declared: dict | None) -> str:
-    from app.ai.providers.image_tool import image_tool_capabilities
+    from app.ai.providers.image_tool import image_tool_capabilities, parse_segment_capability
 
     if declared is not None:
         parts = []
@@ -575,6 +575,11 @@ def _describe_image_tool_capabilities(provider: str, model: str, declared: dict 
             scales = [str(item) for item in raw_scales if type(item) is int] if isinstance(raw_scales, list) else []
             fidelity = "，可调保真度" if upscale.get("fidelity") is True else ""
             parts.append(f"超分 {'/'.join(scales) or '?'}x{fidelity}")
+        segment = parse_segment_capability(declared)
+        if segment.available:
+            prompt_names = {"point": "点击", "box": "框选"}
+            prompt_label = "/".join(prompt_names[item] for item in segment.prompts)
+            parts.append(f"智能选区（{prompt_label}）")
         return f"服务声明能力：{'、'.join(parts) or '未声明可用操作'}"
     capabilities = image_tool_capabilities(provider, model)
     parts = []

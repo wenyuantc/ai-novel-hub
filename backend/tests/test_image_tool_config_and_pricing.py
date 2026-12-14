@@ -8,7 +8,13 @@ from PIL import Image
 from sqlalchemy import func, select
 
 from app.ai.providers import create_provider
-from app.ai.providers.base import ImageInput, ProcessedImage, UpscaleOptions
+from app.ai.providers.base import (
+    ImageInput,
+    ProcessedImage,
+    SegmentOptions,
+    SegmentPointPrompt,
+    UpscaleOptions,
+)
 from app.ai.providers.image_tool import ImageToolHttp
 from app.core.errors import BadRequestError
 from app.models import AIConfig, User
@@ -219,3 +225,95 @@ def test_image_tool_provider_registry():
         provider = create_provider(name, "", "https://img.example.test", 30)
         assert provider.uses_dispatch_hooks is True and provider.reports_model_usage is True
         assert provider.follow_redirects is False
+
+
+async def test_image_tool_connectivity_reports_segment_capability(app, client, monkeypatch):
+    await register(client)
+    hosted = await create_ai_config(client, provider="self_hosted_image", **_TOOL)
+
+    for declared, expected, forbidden in (
+        ({"remove_background": {}, "segment": {"prompts": ["point", "box"]}}, "智能选区（点击/框选）", None),
+        ({"segment": {"prompts": ["point"]}}, "智能选区（点击）", "框选"),
+        ({"remove_background": {}}, "抠图", "智能选区"),
+    ):
+        monkeypatch.setattr(
+            ImageToolHttp, "_transport", httpx.MockTransport(lambda _r, d=declared: httpx.Response(200, json=d)),
+        )
+        tested = (await client.post(f"{_CONFIGS}/{hosted['id']}/test")).json()
+        assert tested["ok"] is True and expected in tested["message"], tested
+        if forbidden:
+            assert forbidden not in tested["message"], tested
+
+    async with app.state.sessionmaker() as db:
+        assert await db.scalar(select(func.count()).select_from(AiUsageCall)) == 0
+
+
+async def test_image_tool_segment_metered_guard_and_budget(app, client, fake_llm):
+    user = await register(client)
+    project = await create_project(client)
+    tool_cfg = await create_ai_config(client, provider="self_hosted_image", **_TOOL)
+    img_cfg = await create_ai_config(
+        client, name="img", provider="openai_compat", model_type="image",
+        api_key="sk-img", base_url="https://img.example.test", model="gpt-image-1",
+    )
+    async with app.state.sessionmaker() as db:
+        row = await db.get(AIConfig, tool_cfg["id"])
+        await ai_usage_storage.set_price(db, row, currency="CNY", image_price_nano=NANOS_PER_UNIT // 4)
+        await db.commit()
+
+    async def bound_provider(model_type: str, config_id: int, *, usage_kind: str = "drama.canvas_segment"):
+        async with app.state.sessionmaker() as db:
+            actor = await db.get(User, user["id"])
+            db.info["authenticated_actor"] = AuthenticatedActor(actor.id, actor.token_version)
+            binding = await project_ai_config.resolve_project_model(
+                db, actor.id, project["id"], model_type, cipher=app.state.cipher, config_id=config_id,
+                allow_private=False, for_update=True,
+            )
+            stamp = await ai_dispatch.read_visibility_stamp(db, project["id"])
+            guard = collaboration_ai_guard.for_http(
+                db, actor.id, binding, stamp, cipher=app.state.cipher, allow_private=False,
+            )
+            maker = ai_dispatch.visibility_sessionmaker(db)
+            await db.rollback()
+            return await guard.prepare_provider(maker, fake_llm.factory, request_timeout=10, usage_kind=usage_kind)
+
+    mask_buf = BytesIO()
+    Image.new("L", (8, 8), 255).save(mask_buf, format="PNG")
+    result = ProcessedImage(data=mask_buf.getvalue(), mime_type="image/png", width=8, height=8)
+    opts = SegmentOptions(prompts=(SegmentPointPrompt(x=0.5, y=0.5, label=1),))
+    source = ImageInput(data=_png(8, 8), mime_type="image/png")
+
+    fake_llm.image_tool_results = [result]
+    bound = await bound_provider("image_tool", tool_cfg["id"])
+    assert await bound.provider.segment_image(source, bound.model, options=opts) is result
+    assert fake_llm.image_tool_calls[-1]["operation"] == "segment"
+
+    async with app.state.sessionmaker() as db:
+        calls = (await db.scalars(select(AiUsageCall).where(AiUsageCall.kind == "drama.canvas_segment"))).all()
+        assert [(c.model_type, c.kind, c.image_count, c.pricing_status, c.amount_nano) for c in calls] == [
+            ("image_tool", "drama.canvas_segment", 1, "priced", NANOS_PER_UNIT // 4),
+        ]
+
+    # 预算超限：出站前拦截
+    async with app.state.sessionmaker() as db:
+        await ai_usage_storage.set_budget(
+            db, project_id=project["id"], currency="CNY", limit_nano=NANOS_PER_UNIT // 4, threshold_percent=80
+        )
+        await db.commit()
+    bound = await bound_provider("image_tool", tool_cfg["id"])
+    fake_llm.image_tool_results = [result]
+    with pytest.raises(BadRequestError, match="预算"):
+        await bound.provider.segment_image(source, bound.model, options=opts)
+    assert len(fake_llm.image_tool_calls) == 1
+
+    # 图片生成模型绑定不能挪用为智能选区分割
+    async with app.state.sessionmaker() as db:
+        await ai_usage_storage.set_budget(
+            db, project_id=project["id"], currency="CNY", limit_nano=100 * NANOS_PER_UNIT, threshold_percent=80
+        )
+        await db.commit()
+    bound_img = await bound_provider("image", img_cfg["id"])
+    with pytest.raises(Exception) as blocked:
+        await bound_img.provider.segment_image(source, bound_img.model, options=opts)
+    assert type(blocked.value).__name__ in ("CollaborationSendBlocked", "VisibilityPolicyError")
+    assert len(fake_llm.image_tool_calls) == 1
