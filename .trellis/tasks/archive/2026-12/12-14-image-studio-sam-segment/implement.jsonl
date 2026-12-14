@@ -1,0 +1,8 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端分层规范、测试门禁与全量检查命令"}
+{"file": ".trellis/spec/backend/ai-media-models.md", "reason": "image_tool 通用协议 v1、三层包装、能力规划、计量与安全下载契约"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧无限画布图像工坊精修、羽化合成与模型解析契约"}
+{"file": ".trellis/spec/backend/ai-usage.md", "reason": "image_tool 按次计价、预算预检与账本汇总契约"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端目录、懒加载分包与组件规范索引"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端 lint/build/test 与 palette 零硬编码色值门禁"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "前后端协议字段、能力探测与蒙版硬边导出跨层一致性检查"}
+{"file": ".trellis/tasks/12-14-image-studio-sam-segment/research/sam-segment-architecture.md", "reason": "TODO #45 代码库实证调研与 file:line 锚点"}

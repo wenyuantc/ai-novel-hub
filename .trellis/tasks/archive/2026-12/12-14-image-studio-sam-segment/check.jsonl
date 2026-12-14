@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端 ruff/pytest、SSRF 与认证安全及 README 同步门禁"}
+{"file": ".trellis/spec/backend/ai-media-models.md", "reason": "核对 segment 协议、三层包装穿透、0/1 次计量与错误脱敏"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "核对画布权限、源图冻结与局部重绘硬边羽化合成零回归"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核对前端 lint/build 分包隔离、Vitest 与 palette 零硬编码色值"}
+{"file": ".trellis/tasks/12-14-image-studio-sam-segment/research/sam-segment-architecture.md", "reason": "核对任务调研事实与既有测试约束"}
