@@ -108,16 +108,16 @@ async def test_migration_0094_autoincrement_highwater_and_snapshot_restore(migra
             ),
             {"nid": n1},
         )
-        await db.execute(
+        result_id = await db.scalar(
             text(
-                "INSERT INTO drama_canvas_results (id, node_id, kind, text, status, params, error_message, source) "
-                "VALUES (1, :nid, 'text', 'r1', 'ready', '{}', '', 'generated')"
+                "INSERT INTO drama_canvas_results (node_id, kind, text, status, params, error_message, source) "
+                "VALUES (:nid, 'text', 'r1', 'ready', '{}', '', 'generated') RETURNING id"
             ),
             {"nid": n1},
         )
         await db.execute(
-            text("UPDATE drama_canvas_nodes SET current_result_id = 1 WHERE id = :nid"),
-            {"nid": n1},
+            text("UPDATE drama_canvas_nodes SET current_result_id = :result_id WHERE id = :nid"),
+            {"nid": n1, "result_id": result_id},
         )
         if engine.dialect.name == "sqlite":
             await db.execute(text("UPDATE sqlite_sequence SET seq = 99 WHERE name = 'drama_canvas_results'"))
@@ -673,7 +673,7 @@ async def test_stage3d_workflow_agent_and_v25_backup_remap_overlap(
     assert r_bind.status_code == 200
 
     exported = await _backup(client, pid)
-    assert (exported["version"], exported["app_schema"]) == (28, "0099")
+    assert (exported["version"], exported["app_schema"]) == (29, "0100")
 
     pid_pad = (await create_project(client, title="占位作品"))["id"]
     sid_pad = (await client.post(f"{BASE}/projects/{pid_pad}/series", json={"title": "占位剧"})).json()["id"]

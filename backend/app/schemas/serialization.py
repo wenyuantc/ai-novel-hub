@@ -7,14 +7,13 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
-from app.schemas.chapter import ChapterStatus
+from app.schemas.chapter import ChapterStatus, Revision
 from app.schemas.open_api import UtcTime
 from app.schemas.reader import ReaderBlock
 from app.schemas.setting_field_value import PositiveDbInt
 
 Stage = Literal["revision", "proofreading", "final"]
 Format = Literal["txt", "md", "docx"]
-Revision = Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
 
 
 def _calendar_date(value: object) -> object:
@@ -148,6 +147,8 @@ class EditionBrief(BaseModel):
 class EditionOut(EditionBrief):
     content: str
     blocks: list[ReaderBlock] | None
+    author_note_before: str = ""
+    author_note_after: str = ""
 
 
 class Draft(BaseModel):
@@ -157,6 +158,29 @@ class Draft(BaseModel):
     blocks: list[ReaderBlock] | None
     content_revision: int
     fingerprint: str
+    author_note_before: str = ""
+    author_note_after: str = ""
+    author_note_revision: int = 0
+
+
+class PreflightHitOut(BaseModel):
+    field: Literal["title", "author_note_before", "content", "author_note_after"]
+    term: str
+    start: int
+    end: int
+    context: str
+
+
+class EditionPreflightOut(BaseModel):
+    edition_id: int
+    fingerprint: str
+    global_revision: int
+    personal_revision: int
+    passed: bool
+    total: int
+    offset: int
+    limit: int
+    hits: list[PreflightHitOut]
 
 
 class ChapterDetail(BaseModel):

@@ -34,9 +34,9 @@ from app.services.project_transfer.serialization import SerializationState, seri
 from app.services.style_service import FIELD_LIMITS
 
 FORMAT = "ainovel.project"
-VERSION = 28
+VERSION = 29
 # 导出时的数据库迁移版本，仅供参考（新增迁移时同步更新）
-APP_SCHEMA = "0099"
+APP_SCHEMA = "0100"
 BATCH = 500
 # 单个富文档 JSON 的上限远高于普通行：逐行查询避免一个批次放大到数 GB。
 RICH_ROW_BATCH = 1
@@ -57,6 +57,7 @@ class ExportPlan:
     ai_revision: int
     planning_revision: int
     content_revisions: dict[int, int]
+    author_note_revisions: dict[int, int]
     timeline_revision: int | None
     annotation_state: AnnotationState
     serialization_state: SerializationState
@@ -82,16 +83,27 @@ async def _plugin_state(db: AsyncSession, project_id: int) -> dict[str, object]:
     return {name: await snapshot(db, project_id) for name, snapshot in transfer_catalog().snapshots.items()}
 
 
+async def _chapter_revisions(db: AsyncSession, project_id: int) -> tuple[dict[int, int], dict[int, int]]:
+    rows = await db.execute(
+        select(Chapter.id, Chapter.content_revision, Chapter.author_note_revision)
+        .where(Chapter.project_id == project_id)
+    )
+    content, notes = {}, {}
+    for chapter_id, content_revision, note_revision in rows:
+        content[chapter_id] = content_revision
+        notes[chapter_id] = note_revision
+    return content, notes
+
+
 async def prepare_export(db: AsyncSession, user_id: int, project_id: int, options: BackupOptions) -> ExportPlan:
     project = await get_owned_project(db, user_id, project_id)
-    content_revisions = dict((await db.execute(select(Chapter.id, Chapter.content_revision)
-        .where(Chapter.project_id == project.id))).all())
+    content_revisions, author_note_revisions = await _chapter_revisions(db, project.id)
     return ExportPlan(project_id=project.id, owner_id=project.user_id, last_deleted_at=project.last_deleted_at,
                       title=project.title, options=options,
                       actor=authorization_service.actor_snapshot(db, user_id),
                       image_versions=await thumbnails.versions(db, project.id),
                       ai_revision=project.ai_visibility_revision, planning_revision=project.planning_revision,
-                      content_revisions=content_revisions,
+                      content_revisions=content_revisions, author_note_revisions=author_note_revisions,
                       timeline_revision=await _timeline_revision(db, project.id),
                       annotation_state=await annotation_state(db, project.id),
                       serialization_state=await serialization_state(db, project.id),
@@ -403,8 +415,7 @@ async def validate_export(db: AsyncSession, plan: ExportPlan, *, complete: bool 
     if not complete:
         return
     await setting_ai_visibility.check_visibility_revision(db, plan.project_id, plan.ai_revision)
-    current_revisions = dict((await db.execute(select(Chapter.id, Chapter.content_revision)
-        .where(Chapter.project_id == plan.project_id))).all())
+    current_revisions, current_notes = await _chapter_revisions(db, plan.project_id)
     current_planning = await db.scalar(select(Project.planning_revision).where(Project.id == plan.project_id))
     if await thumbnails.versions(db, plan.project_id) != plan.image_versions:
         raise ConflictError("备份导出期间缩略图已变化，请重新导出", extra={"code": "thumbnail_changed"})
@@ -418,6 +429,8 @@ async def validate_export(db: AsyncSession, plan: ExportPlan, *, complete: bool 
         raise ConflictError("备份导出期间插件资料已变化，请重新导出", extra={"code": "plugin_data_changed"})
     if current_revisions != plan.content_revisions or current_planning != plan.planning_revision:
         raise ConflictError("备份导出期间章节或场景已变化，请重新导出", extra={"code": "scene_context_changed"})
+    if current_notes != plan.author_note_revisions:
+        raise ConflictError("备份导出期间作者的话已变化，请重新导出", extra={"code": "author_notes_changed"})
 
 
 # ---------------- 大小估算 ----------------

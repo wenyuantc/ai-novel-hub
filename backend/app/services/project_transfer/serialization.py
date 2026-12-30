@@ -86,6 +86,14 @@ def _validate_blocks(content: str, blocks: list[dict] | None) -> None:
         raise ValueError("排版块未覆盖正文结尾")
 
 
+def checked_author_notes(row: dict) -> tuple[str, str]:
+    before, after = row.get("author_note_before"), row.get("author_note_after")
+    for key, value in (("author_note_before", before), ("author_note_after", after)):
+        if not isinstance(value, str) or "\x00" in value or len(value) > 5000:
+            raise ValueError(f"作者的话 {key} 必须是不含空字符且不超过 5000 字的文本")
+    return before, after
+
+
 def validate_serialization_tables(tables: dict[str, list[dict]], project_id: int, error: Callable[[str], None]) -> None:
     goals, entries, editions, publications = (tables.get(table, []) for table in SERIALIZATION_TABLES)
     if len(goals) > 1 or any(row.get("daily_goal") is not None and row["daily_goal"] <= 0 for row in goals):
@@ -121,8 +129,9 @@ def validate_serialization_tables(tables: dict[str, list[dict]], project_id: int
             if number < 1 or not content.strip() or not row.get("created_at"):
                 raise ValueError("冻结的章号、正文或确认时间无效")
             _validate_blocks(content, blocks)
-            if row["fingerprint"] != edition_fingerprint(number, title, content, blocks):
-                raise ValueError("标题、正文或排版与定稿指纹不一致")
+            before, after = checked_author_notes(row)
+            if row["fingerprint"] != edition_fingerprint(number, title, content, blocks, before, after):
+                raise ValueError("标题、正文、排版或作者的话与定稿指纹不一致")
         except ValidationError as exc:
             error(f"定稿 #{row['id']} 的读者排版结构无效：{exc.errors()[0]['msg']}")
         except ValueError as exc:

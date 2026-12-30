@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -9,6 +9,7 @@ from app.schemas.skill import SkillInputValues, require_skill_for_inputs
 from app.schemas.style import StyleChoice
 
 ChapterStatus = Literal["draft", "generating", "done"]
+Revision = Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
 
 
 class ChapterCreate(BaseModel):
@@ -76,6 +77,34 @@ class ChapterBrief(BaseModel):
 
 class ChapterOut(ChapterBrief):
     content: str
+    author_note_before: str = ""
+    author_note_after: str = ""
+    author_note_revision: int = 0
+
+
+class ChapterAuthorNotesUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    author_note_before: str = Field(max_length=5000, strict=True)
+    author_note_after: str = Field(max_length=5000, strict=True)
+    expected_author_note_revision: Revision
+    expected_scene_id: SceneId
+
+    @field_validator("author_note_before", "author_note_after")
+    @classmethod
+    def normalize_note(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("作者的话不能包含空字符")
+        # Field 已校验原始长度，统一换行只会缩短或保持码点数。
+        return value.replace("\r\n", "\n").replace("\r", "\n")
+
+
+class ChapterAuthorNotesOut(BaseModel):
+    chapter_id: int
+    author_note_before: str
+    author_note_after: str
+    author_note_revision: int
+    updated_at: datetime
 
 
 class GenerateChapterRequest(BaseModel):

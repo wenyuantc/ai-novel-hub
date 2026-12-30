@@ -1,4 +1,4 @@
-"""发布检查取词和维护都经过既有事务级授权门禁，空词表的首次写入也受保护。"""
+"""发布词表。写入和确认由事务级授权门禁保护，复制前预检在工作台只读快照中取词。"""
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,8 +20,7 @@ async def read_terms(db: AsyncSession, scope_id: int) -> PublicationTermsOut:
 
 
 async def effective_terms(db: AsyncSession, owner_id: int) -> tuple[int, int, list[str]]:
-    """调用者从已授权的作品解析 owner_id；与定稿或登记共用同一事务。"""
-    await authz.gate(db)
+    """调用者在已授权的写事务或只读快照内从作品解析 owner_id。"""
     statement = select(PublicationTerms).where(PublicationTerms.id.in_([GLOBAL, owner_id]))
     rows = {row.id: row for row in await db.scalars(statement.execution_options(populate_existing=True))}
     site, author = rows.get(GLOBAL), rows.get(owner_id)

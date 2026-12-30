@@ -78,7 +78,11 @@ from app.services.project_transfer.registry import PLANNING_TABLES, PROJECT_RULE
 from app.services.project_transfer.remap import RemapContext
 from app.services.project_transfer.rich_documents import validate_rich_tables
 from app.services.project_transfer.scenes import validate_scene_tables
-from app.services.project_transfer.serialization import SERIALIZATION_TABLES, validate_serialization_tables
+from app.services.project_transfer.serialization import (
+    SERIALIZATION_TABLES,
+    checked_author_notes,
+    validate_serialization_tables,
+)
 from app.services.project_transfer.story_timeline import TIMELINE_TABLES, validate_timeline_tables
 from app.services.project_transfer.thumbnails import TABLES as THUMBNAIL_TABLES
 from app.services.setting_category_validation import validate_category_graph_snapshot
@@ -814,9 +818,22 @@ def _migrate_v27_to_v28(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _migrate_v28_to_v29(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        for table in ("chapters", "serialization_editions"):
+            for row in _rows_in(tables, table):
+                row.update(author_note_before="", author_note_after="")
+    return data
+
+
 def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
     """按版本逐级升级到当前版本。"""
     # 必须先检查原始文件，不能让较早的迁移把未来资料静默丢弃。
+    if version < 29 and isinstance(tables := data.get("tables"), dict):
+        notes = {"author_note_before", "author_note_after"}
+        for table, fields in (("chapters", notes | {"author_note_revision"}), ("serialization_editions", notes)):
+            if any(fields.intersection(row) for row in _rows_in(tables, table)):
+                raise BadRequestError("旧版备份不支持章节作者的话，请使用原始版本文件")
     if version < 28:
         _migrate_v27_to_v28(data)
     if version < 27:
@@ -871,6 +888,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         25: _migrate_v25_to_v26,
         26: _migrate_v26_to_v27,
         27: _migrate_v27_to_v28,
+        28: _migrate_v28_to_v29,
     }
     while version < VERSION:
         data = steps[version](data)
@@ -974,6 +992,11 @@ def _check_rows(rule: TableRule, rows: Any, errors: _Errors) -> None:
         if not isinstance(row, dict):
             errors.add(f"{name}第 {i} 行应为对象")
             continue
+        if rule.table == "chapters":
+            try:
+                checked_author_notes(row)
+            except ValueError as exc:
+                errors.add(f"{name}第 {i} 行{exc}")
         for col_name in rule.columns:
             col = table.columns[col_name]
             if col_name not in row:

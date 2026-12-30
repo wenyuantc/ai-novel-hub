@@ -13,7 +13,7 @@ from app.schemas.transfer import BackupOptions
 from app.services import version_service
 from app.services.project_transfer import exporter, importer
 from app.services.project_transfer.registry import RULES_BY_TABLE
-from tests.test_project_transfer import _backup, _import, _preview_raw
+from tests.test_project_transfer import _backup, _import, _preview_raw, _without_author_notes
 from tests.test_scenes import setup_scene
 
 SECTION_KEY = "645d44c0-cc16-4949-973b-542022da8421"
@@ -41,7 +41,7 @@ async def _seed_rich(app, client):
 async def test_rich_backup_roundtrip_rebinds_scene_and_section_ids(app, client):
     project, _chapter, _first, _second = await _seed_rich(app, client)
     data = await _backup(client, project["id"])
-    assert (data["version"], data["app_schema"]) == (28, "0099")
+    assert (data["version"], data["app_schema"]) == (29, "0100")
     imported = await _import(client, data)
     result = await _backup(client, imported["project"]["id"])
     old_block, new_block = data["tables"]["scene_sections"][0], result["tables"]["scene_sections"][0]
@@ -119,7 +119,7 @@ async def test_backup_rejects_rich_anchor_inside_cross_scene_crlf(client, varian
 async def test_v7_backup_upgrade_and_reject_future_rich_data(client):
     project, _chapter, _url, _scene = await setup_scene(client, "旧🙂稿\r\n尾")
     data = await _backup(client, project["id"])
-    old = deepcopy(data)
+    old = _without_author_notes(deepcopy(data))
     old["version"] = 7
     for table in ("scene_documents", "scene_sections", "scene_markers"):
         old["tables"].pop(table)

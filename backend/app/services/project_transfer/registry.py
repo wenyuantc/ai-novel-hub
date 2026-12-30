@@ -306,7 +306,7 @@ RULES: tuple[TableRule, ...] = (
         # 经 styles[] 的 ref 映射（style_ref）
         custom=("style_id",),
         # 单书导入不能继承旧书的生成占用或并发版本。
-        exclude=("content_revision", "generation_claim_key", "generation_claim_task_key",
+        exclude=("content_revision", "author_note_revision", "generation_claim_key", "generation_claim_task_key",
                  "generation_claim_prev_status"),
     ),
     TableRule("serialization_goals", SerializationGoal, _own(SerializationGoal), fill=_P, exclude=("revision",)),

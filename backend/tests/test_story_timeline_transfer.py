@@ -11,7 +11,7 @@ from app.schemas.transfer import BackupOptions
 from app.services.project_transfer import exporter, importer
 from app.services.project_transfer.story_timeline import TIMELINE_TABLES
 from tests.schema_helpers import isolated_worker_database
-from tests.test_project_transfer import API, _backup, _import
+from tests.test_project_transfer import API, _backup, _import, _without_author_notes
 from tests.test_scene_move import preview
 from tests.test_scene_planning import scene_setup
 from tests.test_serialization_concurrency import successful
@@ -62,7 +62,7 @@ async def test_timeline_roundtrip_cross_chapter_and_historical_evidence(app, cli
     assert moved["effective_date"] == {"year": 3, "month_id": "fog", "day": 3}
     assert inherited["explicit_date"] is None and inherited["effective_date"] == chapter["explicit_date"]
     assert successful(await client.get(url + "/calendar")) == {"era_name": "星历", "months": MONTHS, "revision": 1}
-    old = deepcopy(backup)
+    old = _without_author_notes(deepcopy(backup))
     old["version"] = 17
     for table in TIMELINE_TABLES:
         old["tables"].pop(table)
@@ -79,7 +79,7 @@ async def test_timeline_preview_validates_calendar_references_and_old_books(app,
     project, _, origin, _, scenes = await scene_setup(client)
     data = await _backup(client, project["id"])
     tables = data["tables"]
-    old = deepcopy(data)
+    old = _without_author_notes(deepcopy(data))
     old.update(version=17, app_schema="0074")
     for name in TIMELINE_TABLES:
         old["tables"].pop(name)
@@ -108,7 +108,7 @@ async def test_timeline_preview_validates_calendar_references_and_old_books(app,
         with pytest.raises(BadRequestError):
             parse(**replace)
     with pytest.raises(BadRequestError, match="旧版备份不支持故事时间线"):
-        importer.parse_backup(json.dumps({**data, "version": 17}).encode())
+        importer.parse_backup(json.dumps(_without_author_notes({**data, "version": 17})).encode())
 
     async with app.state.sessionmaker() as db:
         owner = (await db.get(Project, project["id"])).user_id

@@ -129,6 +129,7 @@ async def finalize(
         edition = SerializationEdition(
             entry_id=entry.id, seq=(last_seq or 0) + 1, chapter_no=draft.chapter_no, title=draft.title,
             content=draft.content, blocks=draft.blocks, fingerprint=draft.fingerprint,
+            author_note_before=draft.author_note_before, author_note_after=draft.author_note_after,
         )
         db.add(edition)
         entry.stage = "final"

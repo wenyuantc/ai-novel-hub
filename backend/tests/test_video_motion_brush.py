@@ -322,7 +322,7 @@ async def test_motion_brush_canvas_backup_v28_and_v27_rejection(client, system_a
 
     # v28 单书备份无损往返
     backup = await _backup(client, project["id"])
-    assert (backup["version"], backup["app_schema"]) == (28, "0099")
+    assert (backup["version"], backup["app_schema"]) == (29, "0100")
     imported = await _import(client, backup)
     imp_pid = imported["id"] if "id" in imported else imported["project"]["id"]
     imp_series = (await client.get(f"{BASE}/projects/{imp_pid}/series")).json()

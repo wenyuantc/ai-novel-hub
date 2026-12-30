@@ -14,7 +14,7 @@ from app.services.project_transfer import exporter, importer
 from app.services.project_transfer.annotations import ANNOTATION_TABLES
 from app.services.scene_service import content_fingerprint
 from tests.test_collaboration_content_access import _content_setup
-from tests.test_project_transfer import API, _backup, _import
+from tests.test_project_transfer import API, _backup, _import, _without_author_notes
 from tests.test_scenes import setup_scene
 from tests.test_serialization_concurrency import successful
 
@@ -147,7 +147,7 @@ async def test_annotation_backup_checks_versions_and_graph(client):
     for name in ANNOTATION_TABLES:
         with pytest.raises(BadRequestError):
             parse({**data, "tables": {k: v for k, v in data["tables"].items() if k != name}})
-    old = {**data, "version": 16}
+    old = _without_author_notes({**data, "version": 16})
     with pytest.raises(BadRequestError, match="旧版备份不支持协作批注"):
         parse(old)
     for name in ANNOTATION_TABLES:

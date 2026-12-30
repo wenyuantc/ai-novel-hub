@@ -2,6 +2,8 @@ from fastapi import APIRouter, Response, status
 
 from app.core.deps import CurrentUser, DbDep, EditorUser, TaskEngineDep
 from app.schemas.chapter import (
+    ChapterAuthorNotesOut,
+    ChapterAuthorNotesUpdate,
     ChapterBrief,
     ChapterCreate,
     ChapterEditorTitle,
@@ -94,6 +96,13 @@ async def update_chapter(
 ) -> ChapterOut:
     chapter = await svc.update_chapter(db, user.id, project_id, chapter_id, body, manual=True)
     return (await svc.manual_chapter_views(db, user.id, project_id, [chapter], full=True))[0]
+
+
+@router.put("/projects/{project_id}/chapters/{chapter_id}/author-notes", response_model=ChapterAuthorNotesOut)
+async def update_author_notes(
+    project_id: int, chapter_id: int, body: ChapterAuthorNotesUpdate, user: EditorUser, db: DbDep,
+) -> ChapterAuthorNotesOut:
+    return await svc.update_author_notes(db, user.id, project_id, chapter_id, body)
 
 
 @router.patch("/projects/{project_id}/chapters/{chapter_id}/editor-title", response_model=ChapterOut)

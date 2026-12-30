@@ -96,6 +96,27 @@ def _preference_columns_linked(db: sqlite3.Connection, columns: tuple[str, ...])
     return has_fks, all((col,) in indexed_single_cols for col in columns)
 
 
+def _check_author_notes(db: sqlite3.Connection, revision: int) -> None:
+    expected = revision >= 100
+    notes = {"author_note_before", "author_note_after"}
+    for table, fields in (("chapters", notes | {"author_note_revision"}), ("serialization_editions", notes)):
+        present = fields & {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        if present != (fields if expected else set()):
+            raise ValueError(f"快照的 {table} 作者的话字段与迁移版本不一致")
+    ddl = dict(db.execute(
+        "SELECT name, sql FROM sqlite_schema WHERE type='table' AND name IN ('chapters','serialization_editions')"
+    ))
+    check = _extract_named_check(ddl.get("chapters"), "ck_chapters_author_note_revision_nonnegative")
+    if (check is not None) != expected or (
+        check is not None and not re.fullmatch(r"\s*author_note_revision\s*>=\s*0\s*", check, re.I)
+    ):
+        raise ValueError("快照的章节作者的话修订号约束与迁移版本不一致")
+    if "serialization_editions" in ddl:
+        clean = re.sub(r"/\*.*?\*/|--[^\n]*", " ", ddl["serialization_editions"], flags=re.S)
+        if not re.search(r"\bPRIMARY\s+KEY\s+AUTOINCREMENT\b", clean, re.I):
+            raise ValueError("快照的连载定稿表缺少 AUTOINCREMENT 属性")
+
+
 def _snapshot_revision(path: Path) -> str:
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
@@ -108,6 +129,7 @@ def _snapshot_revision(path: Path) -> str:
         versions = db.execute("SELECT version_num FROM alembic_version").fetchall()
         if len(versions) != 1 or not isinstance(revision := versions[0][0], str) or not revision.isdecimal():
             raise ValueError("无法识别快照的迁移版本")
+        _check_author_notes(db, int(revision))
         if int(revision) >= 87 and {"drama_canvas_nodes", "drama_canvas_results"} <= tables:
             nodes_ddl = db.execute(
                 "SELECT sql FROM sqlite_schema WHERE type='table' AND name='drama_canvas_nodes'"

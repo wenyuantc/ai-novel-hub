@@ -1,4 +1,4 @@
-"""按章名、正文和 Unicode 起点分页，重叠命中只在当前页展开。"""
+"""按稿件字段顺序和 Unicode 起点分页，重叠命中只在当前页展开。"""
 
 from collections import deque
 from dataclasses import dataclass, field
@@ -51,13 +51,19 @@ def _positions(text: str, nodes: list[_Node]):
             yield start, state
 
 
-def hit_page(title: str, content: str, terms: list[str], offset: int) -> tuple[int, list[dict]]:
+def hit_page(
+    title: str, content: str, terms: list[str], offset: int, *,
+    author_note_before: str = "", author_note_after: str = "",
+) -> tuple[int, list[dict]]:
     if not terms:
         return 0, []
     nodes = _matcher(terms)
     hits = []
     total = 0
-    for name, text in (("title", title), ("content", content)):
+    for name, text in (
+        ("title", title), ("author_note_before", author_note_before),
+        ("content", content), ("author_note_after", author_note_after),
+    ):
         previous_total = total
         total += sum(nodes[state].count for _, state in _positions(text, nodes))
         if previous_total >= offset + PAGE_SIZE or total <= offset:

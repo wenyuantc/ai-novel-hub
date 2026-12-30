@@ -15,7 +15,7 @@ from app.services.project_transfer import exporter, importer
 from app.services.project_transfer.serialization import SERIALIZATION_TABLES
 from app.services.serialization_snapshot import edition_fingerprint
 from tests.helpers import create_project
-from tests.test_project_transfer import API, _backup, _import
+from tests.test_project_transfer import API, _backup, _import, _without_author_notes
 from tests.test_scenes import setup_scene
 from tests.test_serialization_concurrency import settings_overrides as settings_overrides
 
@@ -60,7 +60,7 @@ async def test_serialization_transfer_roundtrip(app, client, detached):
         result = await client.delete(chapter_url)
         assert result.is_success, result.text
     data = await _backup(client, pid, versions=0)
-    assert (data["version"], data["app_schema"]) == (28, "0099")
+    assert (data["version"], data["app_schema"]) == (29, "0100")
     tables = data["tables"]
     assert "chapter_versions" not in tables
     assert tables["serialization_goals"] == [{"daily_goal": 2}]
@@ -153,7 +153,7 @@ async def test_serialization_transfer_checks_historical_graph_and_formatting(cli
             parse(broken)
 
     # 从当前版本合成真实旧版输入，旧版也不能夹带非空新表绕过验证。
-    old = deepcopy(original)
+    old = _without_author_notes(deepcopy(original))
     old["version"] = 14
     with pytest.raises(BadRequestError, match="旧版备份不支持连载数据"):
         parse(old)

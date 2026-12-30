@@ -105,6 +105,21 @@ async def publication_detail(project_id: ResourceId, publication_id: ResourceId,
     return await serialization_read.publication_detail(db, user.id, project_id, publication_id)
 
 
+@router.get("/chapters/{chapter_id}/editions/{edition_id}/preflight", response_model=schema.EditionPreflightOut)
+async def preflight_edition(
+    project_id: ResourceId, chapter_id: ResourceId, edition_id: ResourceId, user: CurrentUser, db: DbDep,
+    offset: Offset = 0,
+):
+    return await serialization_read.preflight_edition(db, user.id, project_id, chapter_id, edition_id, offset)
+
+
+@router.get("/publications/{publication_id}/preflight", response_model=schema.EditionPreflightOut)
+async def preflight_publication(
+    project_id: ResourceId, publication_id: ResourceId, user: CurrentUser, db: DbDep, offset: Offset = 0,
+):
+    return await serialization_read.preflight_publication(db, user.id, project_id, publication_id, offset)
+
+
 @router.get("/chapters/{chapter_id}/editions/{edition_id}/export")
 async def export_edition(
     project_id: ResourceId, chapter_id: ResourceId, edition_id: ResourceId, user: CurrentUser, db: DbDep,

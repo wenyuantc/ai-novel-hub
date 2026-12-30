@@ -592,6 +592,7 @@ class Chapter(TimestampMixin, Base):
     __tablename__ = "chapters"
     __table_args__ = (
         CheckConstraint("content_revision >= 0", name="content_revision_nonnegative"),
+        CheckConstraint("author_note_revision >= 0", name="author_note_revision_nonnegative"),
         CheckConstraint(
             "(generation_claim_key IS NULL AND generation_claim_task_key IS NULL "
             "AND generation_claim_prev_status IS NULL) OR "
@@ -614,6 +615,9 @@ class Chapter(TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     content: Mapped[str] = mapped_column(Text, default="", nullable=False)
     content_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    author_note_before: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    author_note_after: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)
+    author_note_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     status: Mapped[str] = mapped_column(String(16), default="draft", nullable=False)
     # 新任务逐次抢占身份。旧 generating 行可保持空值；不从历史状态猜测原占用者。
     generation_claim_key: Mapped[str | None] = mapped_column(String(36), nullable=True)

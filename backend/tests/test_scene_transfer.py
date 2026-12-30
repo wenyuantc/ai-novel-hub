@@ -17,7 +17,7 @@ from app.models import (
     SettingTimeline,
 )
 from app.services.project_transfer import importer
-from tests.test_project_transfer import _backup, _import, _preview_raw, _setup
+from tests.test_project_transfer import _backup, _import, _preview_raw, _setup, _without_author_notes
 from tests.test_scenes import setup_scene
 
 
@@ -59,7 +59,7 @@ async def test_v7_scenes_raw_planning_history_and_retired_ids_roundtrip(app, cli
                                   value="夜访后", anchor_kind="scene", scene_id=second["id"], boundary="end"))
         await db.commit()
     data = await _backup(client, project["id"])
-    assert (data["version"], data["app_schema"]) == (28, "0099")
+    assert (data["version"], data["app_schema"]) == (29, "0100")
     assert "content_revision" not in data["tables"]["chapters"][0]
     imported = await _import(client, data)
     new_project_id = imported["project"]["id"]
@@ -92,6 +92,7 @@ async def test_v7_scenes_raw_planning_history_and_retired_ids_roundtrip(app, cli
 async def test_real_v6_upgrade_creates_one_exact_scene_and_keeps_old_history(client):
     project, _, _, _ = await setup_scene(client, "\t旧🙂稿\r\n\n尾  ")
     data = await _backup(client, project["id"])
+    _without_author_notes(data)
     data["version"] = 6
     tables = data["tables"]
     tables.pop("scenes")
@@ -124,6 +125,7 @@ async def test_v7_bad_core_graph_is_rejected_before_import(client, variant):
     elif variant == "bad_snapshot":
         broken["tables"]["chapter_versions"][0]["scene_snapshot"]["schema_version"] = 99
     elif variant == "old_smuggled":
+        _without_author_notes(broken)
         broken["version"] = 6
     else:
         broken["tables"]["scenes"][0]["word_count"] = 0

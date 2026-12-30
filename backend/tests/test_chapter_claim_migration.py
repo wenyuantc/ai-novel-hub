@@ -55,6 +55,10 @@ def test_0046_sqlite_upgrade_preserves_children_and_refuses_lossy_downgrade(tmp_
         Base.metadata.create_all(expected)
         migrated = _schema_contract(inspect(engine), "chapters")
         metadata = _schema_contract(inspect(expected), "chapters")
+        # 0100 新增的作话不属于 0046 结构。
+        for name in ("author_note_before", "author_note_after", "author_note_revision"):
+            metadata["columns"].pop(name)
+        metadata["check_constraints"].pop("ck_chapters_author_note_revision_nonnegative")
         # 旧 content_revision 的 SQLite 默认值文字在既有迁移中为 0，ORM 为 '0'；不属于本次变更。
         migrated["columns"].pop("content_revision")
         metadata["columns"].pop("content_revision")
@@ -126,7 +130,7 @@ async def test_single_book_backup_never_transfers_or_accepts_chapter_claim(app, 
     response = await client.get(f"/api/v1/projects/{project['id']}/backup")
     assert response.status_code == 200, response.text
     backup = response.json()
-    assert backup["app_schema"] == "0099"
+    assert backup["app_schema"] == "0100"
     row = backup["tables"]["chapters"][0]
     fields = {"generation_claim_key", "generation_claim_task_key", "generation_claim_prev_status"}
     assert fields <= set(RULES_BY_TABLE["chapters"].exclude)

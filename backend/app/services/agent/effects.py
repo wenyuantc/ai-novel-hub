@@ -75,6 +75,7 @@ class Snapshot(dict[str, dict[str, dict[str, Any]]]):
     def __init__(self) -> None:
         super().__init__()
         self.content_revision_floors: dict[int, int] = {}
+        self.author_note_revision_floors: dict[int, int] = {}
         # 私人引用也要固定原触发者；单靠整数 ID 会把 SQLite 复用后的新任务误认作旧链接。
         self.private_links: dict[str, dict[int, dict[str, Any]]] = {"tasks": {}, "generation_logs": {}}
 
@@ -87,8 +88,10 @@ _PROJECT_RUNTIME_REVISIONS = frozenset({
     "planning_revision", "fields_revision", "categories_revision", "ai_visibility_revision", "ai_history_epoch",
 })
 _CHAPTER_RUNTIME_FIELDS = frozenset({
+    "content_revision", "author_note_revision",
     "generation_claim_key", "generation_claim_task_key", "generation_claim_prev_status",
 })
+_CHAPTER_NOTE_FIELDS = frozenset({"author_note_before", "author_note_after"})
 
 # 注册表的拓扑顺序用于插入，逆序用于删除；额外包含实际的级联 / 章号平移影响。
 EFFECT_TABLES = frozenset(
@@ -227,7 +230,7 @@ def _columns(rule: TableRule):
     ignored = (_IGNORED | project_lifecycle.LIFECYCLE_FIELDS | _PROJECT_RUNTIME_REVISIONS
                if rule.model is Project else _IGNORED)
     if rule.table == "chapters":
-        ignored = ignored | {"content_revision"} | _CHAPTER_RUNTIME_FIELDS
+        ignored = ignored | _CHAPTER_RUNTIME_FIELDS
     return [col for col in table.columns if col.name not in ignored and col.name != "word_count"]
 
 
@@ -362,9 +365,12 @@ async def snapshot(db: AsyncSession, project_id: int) -> Snapshot:
     """仅查询当前项目；返回可直接 JSON 序列化的独立数据，不缓存 ORM 实例。"""
     await db.flush()
     result = Snapshot()
-    result.content_revision_floors = dict((await db.execute(select(
-        Chapter.id, Chapter.content_revision,
-    ).where(Chapter.project_id == project_id))).all())
+    revisions = await db.execute(select(
+        Chapter.id, Chapter.content_revision, Chapter.author_note_revision,
+    ).where(Chapter.project_id == project_id))
+    for chapter_id, content_revision, note_revision in revisions:
+        result.content_revision_floors[chapter_id] = content_revision
+        result.author_note_revision_floors[chapter_id] = note_revision
     for rule in _RULES:
         scope = rule.scope(project_id)
         if rule.table == "relationship_types":
@@ -402,7 +408,7 @@ def diff(before: Snapshot, after: Snapshot) -> list[Effect]:
         for key in sorted(old.keys() | new.keys()):
             previous, current = old.get(key), new.get(key)
             if rule.table == "chapters":
-                # 快照可能来自旧运行体或损坏历史；不将生成占用记入公开效果或撤销数据。
+                # 旧运行体或异常快照可能残留生成占用和修订号，均不参与业务差异。
                 previous = {k: v for k, v in previous.items() if k not in _CHAPTER_RUNTIME_FIELDS} \
                     if previous is not None else None
                 current = {k: v for k, v in current.items() if k not in _CHAPTER_RUNTIME_FIELDS} \
@@ -437,6 +443,9 @@ def diff(before: Snapshot, after: Snapshot) -> list[Effect]:
                         effect["_private_log_references"] = identities
                 if rule.table == "chapters" and previous is not None and current is None:
                     effect["content_revision_floor"] = getattr(before, "content_revision_floors", {}).get(
+                        previous["id"], 0,
+                    )
+                    effect["author_note_revision_floor"] = getattr(before, "author_note_revision_floors", {}).get(
                         previous["id"], 0,
                     )
                 result.append(effect)
@@ -1127,6 +1136,15 @@ async def _validate(db: AsyncSession, project_id: int, effects: list[Effect]) ->
         if name == "chapters" and expected_after is not None:
             for key in _CHAPTER_RUNTIME_FIELDS:
                 expected_after.pop(key, None)
+            # 0100 前后的效果都可能是 v7。仅桥接旧快照确实缺失的整组作话。
+            if _CHAPTER_NOTE_FIELDS.isdisjoint(expected_after):
+                if before is None:
+                    # 撤销建章会删整行，后来写入的作话必须阻止删除。
+                    expected_after.update(dict.fromkeys(_CHAPTER_NOTE_FIELDS, ""))
+                elif current is not None and _CHAPTER_NOTE_FIELDS.isdisjoint(before):
+                    # 旧 UPDATE 两侧都不含作话，恢复时也保持省略，保留作者后续编辑。
+                    for key in _CHAPTER_NOTE_FIELDS:
+                        current.pop(key, None)
         if effect.get("format_version", 1) < 6 and expected_after is not None:
             if name == "planning_units":
                 missing_scene_columns = not any(key in expected_after for key in _SCENE_UNIT_DEFAULTS)
@@ -1150,7 +1168,6 @@ async def _validate(db: AsyncSession, project_id: int, effects: list[Effect]) ->
                 current.pop("_scene_structure_hash", None)
             if expected_after is not None:
                 expected_after.pop("_scene_structure_hash", None)
-                expected_after.pop("content_revision", None)
         if name == "projects" and expected_after is not None:
             for key in _PROJECT_RUNTIME_REVISIONS:
                 expected_after.pop(key, None)
@@ -1216,7 +1233,6 @@ def _values(rule: TableRule, row: dict) -> dict:
         for key in _PROJECT_RUNTIME_REVISIONS:
             values.pop(key, None)
     if rule.table == "chapters":
-        values.pop("content_revision", None)
         for key in _CHAPTER_RUNTIME_FIELDS:
             values.pop(key, None)
     return values
@@ -1241,6 +1257,9 @@ async def _restore_rows(
         if rule.table == "chapters" and effect["after"] is None:
             # 仅新插回的旧身份使用原运行下界；普通 UPDATE 永不回灌旧 revision。
             values["content_revision"] = effect.get("content_revision_floor", 0)
+            values["author_note_revision"] = effect.get("author_note_revision_floor", 0)
+            for key in _CHAPTER_NOTE_FIELDS:
+                values.setdefault(key, "")
         for key in preserve.get((rule.table, effect["pk"].get("id")), ()):
             values.pop(key, None)
         if effect.get("format_version", 1) < _VISIBILITY_EFFECT_VERSION:

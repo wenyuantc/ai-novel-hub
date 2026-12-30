@@ -57,6 +57,8 @@ class SerializationEdition(Base):
     chapter_no = synonym("chapter_no_at_confirmation")
     title: Mapped[str] = mapped_column(String(200))
     content: Mapped[str] = mapped_column(Text)
+    author_note_before: Mapped[str] = mapped_column(Text, default="", server_default="")
+    author_note_after: Mapped[str] = mapped_column(Text, default="", server_default="")
     blocks: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON(none_as_null=True))
     fingerprint: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError
 from app.models import Project, SerializationEdition, User
 from app.schemas.serialization import FinalizeRequest, PublishRequest
+from app.services import authorization_service as authz
 from app.services.audit_writer import AuditOperation
 from app.services.publication_term_matching import PAGE_SIZE, hit_page
 from app.services.publication_terms import effective_terms
@@ -21,6 +22,7 @@ async def require_confirmation(
     signing_secret: str, offset: int | None, audit: AuditOperation,
 ) -> None:
     # 调用者已经在同一事务内锁定并校验作品、稿件及编辑权限。
+    await authz.gate(db)
     owner_id = (await db.execute(select(Project.user_id).where(Project.id == project_id))).scalar_one()
     global_revision, personal_revision, terms = await effective_terms(db, owner_id)
     supplied = body.confirmation_token
@@ -38,7 +40,10 @@ async def require_confirmation(
     matched = supplied is not None and hmac.compare_digest(supplied, signature)
     if matched and offset is None:
         return
-    total, hits = hit_page(manuscript.title, manuscript.content, terms, offset or 0)
+    total, hits = hit_page(
+        manuscript.title, manuscript.content, terms, offset or 0,
+        author_note_before=manuscript.author_note_before, author_note_after=manuscript.author_note_after,
+    )
     if not total and supplied is None and offset is None:
         return
     stale = supplied is not None and not matched

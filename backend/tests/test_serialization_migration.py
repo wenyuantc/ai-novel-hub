@@ -27,7 +27,11 @@ def test_0064_workbench_schema_and_guarded_roundtrip(tmp_path):
         command.upgrade(config, "0064")
         Base.metadata.create_all(reference)
         for table in TABLES:
-            assert _schema_contract(inspect(engine), table) == _schema_contract(inspect(reference), table)
+            expected = _schema_contract(inspect(reference), table)
+            if table == "serialization_editions":
+                for name in ("author_note_before", "author_note_after"):
+                    expected["columns"].pop(name)  # 0100 新增
+            assert _schema_contract(inspect(engine), table) == expected
         with engine.begin() as db:
             assert db.execute(text("SELECT title,content,status FROM chapters")).one() == ("旧章", "原文", "done")
             assert all(db.scalar(text(f"SELECT count(*) FROM {table}")) == 0 for table in TABLES)

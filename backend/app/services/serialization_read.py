@@ -9,7 +9,7 @@ from sqlalchemy import and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import NotFoundError, UnauthorizedError
-from app.models import Chapter
+from app.models import Chapter, Project
 from app.models.serialization import SerializationEdition as Edition
 from app.models.serialization import SerializationEntry as Entry
 from app.models.serialization import SerializationGoal as Goal
@@ -23,6 +23,8 @@ from app.services.document_export.model import DocumentModel, DocumentNode
 from app.services.document_export.service import render_document_attachment
 from app.services.export_service import ExportFile, chapter_heading
 from app.services.project_lifecycle import as_utc
+from app.services.publication_term_matching import PAGE_SIZE, hit_page
+from app.services.publication_terms import effective_terms
 from app.services.serialization_snapshot import FrozenDraft, capture_draft
 from app.services.setting_category_query_service import category_read_snapshot
 
@@ -201,11 +203,14 @@ async def list_publications(db: AsyncSession, user_id: int, project_id: int, *, 
 
 def _edition_data(edition: Edition) -> dict:
     return {"id": edition.id, "seq": edition.seq, "chapter_no": edition.chapter_no, "title": edition.title,
+            "author_note_before": edition.author_note_before, "author_note_after": edition.author_note_after,
             "created_at": as_utc(edition.created_at), "content": edition.content, "blocks": edition.blocks}
 
 
 def _draft_data(draft: FrozenDraft) -> dict:
     return {"chapter_no": draft.chapter_no, "title": draft.title, "content": draft.content, "blocks": draft.blocks,
+            "author_note_before": draft.author_note_before, "author_note_after": draft.author_note_after,
+            "author_note_revision": draft.author_note_revision,
             "content_revision": draft.content_revision, "fingerprint": draft.fingerprint}
 
 
@@ -264,13 +269,62 @@ async def publication_detail(db: AsyncSession, user_id: int, project_id: int, pu
                 "draft_changed": draft is not None and draft.fingerprint != edition.fingerprint}
 
 
+async def _read_edition(db: AsyncSession, project_id: int, chapter_id: int, edition_id: int) -> Edition:
+    chapter = (await db.execute(_chapters(project_id).where(Chapter.id == chapter_id))).mappings().one_or_none()
+    if chapter is None:
+        raise NotFoundError("章节不存在")
+    edition = await db.scalar(
+        _available_editions(project_id, chapter_id, chapter.latest_edition_id).where(Edition.id == edition_id),
+    )
+    if edition is None:
+        raise NotFoundError("定稿不存在")
+    return edition
+
+
+async def _preflight(reader: AsyncSession, project_id: int, edition: Edition, offset: int) -> dict:
+    owner_id = (await reader.execute(select(Project.user_id).where(Project.id == project_id))).scalar_one()
+    global_revision, personal_revision, terms = await effective_terms(reader, owner_id)
+    total, hits = hit_page(
+        edition.title, edition.content, terms, offset,
+        author_note_before=edition.author_note_before, author_note_after=edition.author_note_after,
+    )
+    return {
+        "edition_id": edition.id, "fingerprint": edition.fingerprint,
+        "global_revision": global_revision, "personal_revision": personal_revision,
+        "passed": total == 0, "total": total, "offset": offset, "limit": PAGE_SIZE, "hits": hits,
+    }
+
+
+async def preflight_edition(
+    db: AsyncSession, user_id: int, project_id: int, chapter_id: int, edition_id: int, offset: int,
+) -> dict:
+    async with workbench_read_snapshot(db, user_id, project_id) as reader:
+        edition = await _read_edition(reader, project_id, chapter_id, edition_id)
+        return await _preflight(reader, project_id, edition, offset)
+
+
+async def preflight_publication(
+    db: AsyncSession, user_id: int, project_id: int, publication_id: int, offset: int,
+) -> dict:
+    async with workbench_read_snapshot(db, user_id, project_id) as reader:
+        _, _, edition = await _read_publication(reader, project_id, publication_id)
+        return await _preflight(reader, project_id, edition, offset)
+
+
 def _edition_document(edition: Edition, suffix: str) -> tuple[DocumentModel, str]:
     heading = chapter_heading(edition)
     blocks = [ReaderBlock.model_validate(block) for block in edition.blocks] if edition.blocks is not None else None
-    model = DocumentModel(nodes=[
-        DocumentNode("heading", heading, level=1, source="发布章标题"),
-        DocumentNode("prose", edition.content, blocks=blocks, source="发布正文"),
-    ])
+    model = DocumentModel(nodes=[DocumentNode("heading", heading, level=1, source="发布章标题")])
+
+    def add_note(text: str, position: str) -> None:
+        if text.strip():
+            label = f"作者的话（{position}）"
+            model.nodes.append(DocumentNode("heading", f"【{label}】", level=2, source=label))
+            model.nodes.append(DocumentNode("prose", text, source=label))
+
+    add_note(edition.author_note_before, "前置")
+    model.nodes.append(DocumentNode("prose", edition.content, blocks=blocks, source="发布正文"))
+    add_note(edition.author_note_after, "后置")
     short_heading = heading.encode("utf-8")[:160].decode("utf-8", errors="ignore")
     return model, f"{short_heading}-{suffix}"
 
@@ -292,16 +346,7 @@ async def export_edition(
 ) -> ExportFile:
     async with workbench_read_snapshot(db, user_id, project_id) as reader:
         capture = await capture_document_access(reader, user_id, project_id, [])
-        chapter = (await reader.execute(
-            _chapters(project_id).where(Chapter.id == chapter_id),
-        )).mappings().one_or_none()
-        if chapter is None:
-            raise NotFoundError("章节不存在")
-        edition = await reader.scalar(
-            _available_editions(project_id, chapter_id, chapter.latest_edition_id).where(Edition.id == edition_id),
-        )
-        if edition is None:
-            raise NotFoundError("定稿不存在")
+        edition = await _read_edition(reader, project_id, chapter_id, edition_id)
         model, basename = _edition_document(edition, f"定稿{edition.seq}")
     attachment = await render_document_attachment(model, "txt", basename)
     await verify_document_access(db, capture)

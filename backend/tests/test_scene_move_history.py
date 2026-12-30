@@ -12,7 +12,7 @@ from app.models import Base, ChapterVersion, Scene
 from app.schemas.book_search import SelectedHit
 from tests.test_batch_revision import chapter as create_chapter
 from tests.test_consistency_migration import _engine
-from tests.test_project_transfer import API, _backup, _import, _preview_raw
+from tests.test_project_transfer import API, _backup, _import, _preview_raw, _without_author_notes
 from tests.test_scene_planning import planning_batch
 from tests.test_scenes import setup_scene
 from tests.test_setting_fields_migration import _config, _schema_contract
@@ -228,5 +228,6 @@ async def test_old_scene_cannot_anchor_recreated_chapter_even_after_moving_it_ba
     broken["tables"]["scene_moves"][0]["first_move"] = True
     assert (await _preview_raw(client, json.dumps(broken).encode())).status_code == 400
     broken = deepcopy(backup)
+    _without_author_notes(broken)
     broken["version"] = 15
     assert (await _preview_raw(client, json.dumps(broken).encode())).status_code == 400

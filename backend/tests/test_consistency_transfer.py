@@ -10,6 +10,7 @@ from app.models import Chapter, ConsistencyIssue, ConsistencyLedger, Consistency
 from app.services.mentions.matcher import text_hash
 from app.services.project_transfer import exporter, importer
 from tests.helpers import create_project, register
+from tests.test_project_transfer import _without_author_notes
 
 API = "/api/v1/projects"
 FIRST = "😀 林远的佩剑在山门前断成两截。"
@@ -93,7 +94,7 @@ async def _seed(client, app) -> tuple[dict, list[int]]:
 async def test_v12_roundtrip_remaps_evidence_and_drops_runs(client, app):
     project, (first, second) = await _seed(client, app)
     data = await _backup(client, project["id"])
-    assert (data["version"], data["app_schema"]) == (exporter.VERSION, exporter.APP_SCHEMA) == (28, "0099")
+    assert (data["version"], data["app_schema"]) == (exporter.VERSION, exporter.APP_SCHEMA) == (29, "0100")
     tables = data["tables"]
     assert "consistency_runs" not in tables
     assert [row["chapter_id"] for row in tables["consistency_ledgers"]] == [first, second]
@@ -185,7 +186,7 @@ async def test_backup_forged_run_and_actor_references_are_ignored(client, app):
 
 async def test_v11_backup_imports_with_empty_consistency_tables(client, app):
     project, _ = await _seed(client, app)
-    current = await _backup(client, project["id"])
+    current = _without_author_notes(await _backup(client, project["id"]))
     # 真实 v11 文件没有这两张表；带规范空数组同样合法。
     for shape in ("absent", "empty"):
         old = deepcopy(current)
@@ -198,7 +199,7 @@ async def test_v11_backup_imports_with_empty_consistency_tables(client, app):
         imported = await _import(client, old)
         assert imported["preview"]["version"] == 11
         exported = await _backup(client, imported["project"]["id"])
-        assert exported["version"] == 28
+        assert exported["version"] == 29
         assert exported["tables"]["consistency_ledgers"] == [] == exported["tables"]["consistency_issues"]
         assert len(exported["tables"]["chapters"]) == 2
     # 旧版本不能夹带一致性检查资料。

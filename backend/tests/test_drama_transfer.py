@@ -24,7 +24,7 @@ from app.services.project_transfer import exporter
 from app.services.project_transfer.importer import parse_backup
 from tests.helpers import create_project, register
 from tests.test_annotation_native_backup import _postgres_pair, _restore
-from tests.test_project_transfer import _backup, _import
+from tests.test_project_transfer import _backup, _import, _without_author_notes
 from tests.test_scenes import setup_scene
 from tests.test_serialization_concurrency import settings_overrides as settings_overrides
 from tests.test_setting_fields_migration import _config
@@ -156,6 +156,7 @@ async def test_drama_transfer_remaps_all_links_and_cascades(app, client):
     with pytest.raises(BadRequestError, match="默认造型"):
         parse_backup(json.dumps(invalid).encode())
     invalid = deepcopy(original)
+    _without_author_notes(invalid)
     invalid["version"] = 18
     with pytest.raises(BadRequestError, match="旧版"):
         parse_backup(json.dumps(invalid).encode())
@@ -180,7 +181,7 @@ async def test_drama_transfer_remaps_all_links_and_cascades(app, client):
             else:
                 assert new[key] == value
 
-    older = deepcopy(original)
+    older = _without_author_notes(deepcopy(original))
     older["version"] = 18
     for rule in TRANSFER_RULES:
         del older["tables"][rule.table]

@@ -20,6 +20,7 @@ from tests.test_consistency_transfer import (
     _preview,
     _seed,
 )
+from tests.test_project_transfer import _without_author_notes
 from tests.test_writeback import _analyze, _world
 
 PREV_HASH = "e" * 64
@@ -56,7 +57,7 @@ async def _seed_impact(client, app) -> tuple[dict, list[int]]:
 async def test_v13_roundtrip_remaps_impact_references(client, app):
     project, (first, second) = await _seed_impact(client, app)
     data = await _backup(client, project["id"])
-    assert (data["version"], data["app_schema"]) == (exporter.VERSION, exporter.APP_SCHEMA) == (28, "0099")
+    assert (data["version"], data["app_schema"]) == (exporter.VERSION, exporter.APP_SCHEMA) == (29, "0100")
     (row,) = data["tables"]["consistency_impacts"]
     assert not {"project_id", "actor_id", "task_id"} & set(row) and row["chapter_id"] == first
     ledger_row = next(r for r in data["tables"]["consistency_ledgers"] if r["chapter_id"] == first)
@@ -151,7 +152,7 @@ async def test_backup_forged_actor_and_task_references_are_ignored(client, app):
 
 async def test_v12_backup_imports_and_old_versions_cannot_carry_impact_data(client, app):
     project, _ = await _seed_impact(client, app)
-    current = await _backup(client, project["id"])
+    current = _without_author_notes(await _backup(client, project["id"]))
     # 真实 v12 文件没有影响表，台账行没有上一版三列；带规范空数组 / 空值同样合法。
     for shape in ("absent", "empty"):
         old = deepcopy(current)
@@ -168,7 +169,7 @@ async def test_v12_backup_imports_and_old_versions_cannot_carry_impact_data(clie
         imported = await _import(client, old)
         assert imported["preview"]["version"] == 12
         exported = await _backup(client, imported["project"]["id"])
-        assert exported["version"] == 28 and exported["tables"]["consistency_impacts"] == []
+        assert exported["version"] == 29 and exported["tables"]["consistency_impacts"] == []
         assert len(exported["tables"]["consistency_ledgers"]) == 2 and len(exported["tables"]["chapters"]) == 2
         assert all(row["prev_facts"] is None for row in exported["tables"]["consistency_ledgers"])
         assert len(exported["tables"]["consistency_issues"]) == 2

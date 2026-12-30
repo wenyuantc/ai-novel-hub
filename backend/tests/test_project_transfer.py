@@ -140,10 +140,20 @@ API = "/api/v1/projects"
 KB_TEXT = "# 门派\n\n## 天剑宗\n\n天剑宗坐落在云梦山巅，以剑修闻名天下。\n\n## 东海龙宫\n\n龙宫位于东海之底。"
 
 
+def _without_author_notes(data):
+    """从当前导出构造 v29 之前的夹具，仅允许去掉空作话。"""
+    for table in ("chapters", "serialization_editions"):
+        for row in data["tables"].get(table, []):
+            assert row.pop("author_note_before") == ""
+            assert row.pop("author_note_after") == ""
+    return data
+
+
 def _without_ai_settings(data, version):
     """从无富资料的新导出构造真实旧版：移除后续格式、AI 限制和链接。"""
     from app.schemas.setting_ai_visibility import StoredAiSettings
 
+    _without_author_notes(data)
     data["version"] = version
     tables = data["tables"]
     for table in ("scene_documents", "scene_sections", "scene_markers"):
@@ -650,7 +660,7 @@ async def test_progressions_round_trip_preserves_historical_references(client, a
     p, ids = await _setup(client, app)
     temporal = await _seed_progression_changes(app, p["id"], ids)
     data = await _backup(client, p["id"])
-    assert data["version"] == 28 and data["app_schema"] == "0099"
+    assert data["version"] == 29 and data["app_schema"] == "0100"
     types = data["tables"]["relationship_types"]
     assert {temporal["friend"], temporal["enemy"], temporal["confidant"], temporal["kin"]} <= {t["id"] for t in types}
     # 强制全局关系类型映射：朋友只被历史基线引用，模拟不同实例中的原 ID。
@@ -1032,7 +1042,7 @@ async def test_round_trip_all_entities(client, app):
             state="submitted", external_id="original-provider-id",
         ))
     src = await _backup(client, p["id"], **ALL)
-    assert src["format"] == "ainovel.project" and src["version"] == 28
+    assert src["format"] == "ainovel.project" and src["version"] == 29
     assert src["options"] == {"versions": True, "snapshots": True, "generation_logs": True, "inspiration": True}
     # 执行者与任务归属属于源实例，和派生的索引数据一样不随作品导出。
     assert not {"tasks", "task_workers", "task_lease_store", "task_execution_slots", "task_work_records",
@@ -1669,7 +1679,7 @@ async def _typed_fields_backup(client, app):
 
 async def test_typed_v4_roundtrip_remaps_all_history_and_resets_revision(client, app):
     project, data = await _typed_fields_backup(client, app)
-    assert (data["version"], data["app_schema"]) == (28, "0099")
+    assert (data["version"], data["app_schema"]) == (29, "0100")
     assert "fields_revision" not in data["project"]
     assert len(data["tables"]["setting_reference_handles"]) == 2
     imported = await _import(client, data)
@@ -1803,7 +1813,7 @@ async def test_old_v2_v3_backups_upgrade_legacy_fields_without_replaying_events(
             field.pop("definition_id")
         result = await _import(client, data)
         exported = await _backup(client, result["project"]["id"])
-        assert exported["version"] == 28
+        assert exported["version"] == 29
         assert all(not exported["tables"][table] for table in importer.FIELD_TABLES)
         assert len(exported["tables"]["setting_progressions"]) == len(data["tables"]["setting_progressions"])
         assert [f["base_value"] for f in exported["tables"]["setting_text_fields"]] == [
@@ -1868,7 +1878,7 @@ async def test_community_plugin_kv_round_trip_keeps_only_project_scope(client, a
         assert await db.get(CommunityPlugin, "uninstalled_plugin") is None
 
     data = await _backup(client, source["id"], versions="0")
-    assert (data["version"], data["app_schema"]) == (28, "0099")
+    assert (data["version"], data["app_schema"]) == (29, "0100")
     rows = data["tables"]["community_plugin_kv"]
     assert len(rows) == 1
     assert rows[0]["plugin_id"] == "uninstalled_plugin" and rows[0]["scope"] == "project"

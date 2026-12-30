@@ -2,7 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.schemas.chapter import ChapterOut
+from app.schemas.chapter import ChapterBrief
 
 
 class ReadingProgressIn(BaseModel):
@@ -38,8 +38,14 @@ class ReaderBlock(BaseModel):
     runs: list[ReaderRun]
 
 
+class ReaderChapterContent(ChapterBrief):
+    """阅读器只返回原有章节元数据与正文，编辑器的作话不进入阅读响应。"""
+
+    content: str
+
+
 class ReaderChapter(BaseModel):
-    chapter: ChapterOut
+    chapter: ReaderChapterContent
     content_hash: str
     # 无排版时不膨胀为逐行 JSON；阅读器沿用原纯文本渲染。
     blocks: list[ReaderBlock] | None

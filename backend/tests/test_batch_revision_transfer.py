@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.models.batch_revision import RevisionBatch
 from app.schemas.book_search import SelectedHit
 from app.services.project_transfer.batch_revisions import REVISION_TABLES
-from tests.test_project_transfer import API, _backup, _import, _preview_raw
+from tests.test_project_transfer import API, _backup, _import, _preview_raw, _without_author_notes
 from tests.test_rich_document_api import MARKER, add_section, save_payload
 from tests.test_scenes import setup_scene
 
@@ -43,7 +43,7 @@ async def _revised(client, *, same_label=False):
 async def test_batch_revision_transfer_roundtrip_and_undo(app, client):
     pid, cid, _later, sid = await _revised(client)
     backup = await _backup(client, pid)
-    assert (backup["version"], backup["app_schema"]) == (28, "0099")
+    assert (backup["version"], backup["app_schema"]) == (29, "0100")
     batch, = backup["tables"]["revision_batches"]
     assert not {"actor_id", "request_id", "payload_hash"} & batch.keys()
     details = backup["tables"]["revision_batch_scenes"]
@@ -113,7 +113,7 @@ async def test_batch_revision_transfer_rejects_corrupt_claims_and_handles_old_fi
     restored = (await _import(client, without))["project"]["id"]
     assert (await client.get(f"{API}/{restored}/book-search/batches")).json()["total"] == 0
 
-    old = deepcopy(without)
+    old = _without_author_notes(deepcopy(without))
     old["version"] = 13
     old["app_schema"] = "0059"
     restored = (await _import(client, old))["project"]["id"]

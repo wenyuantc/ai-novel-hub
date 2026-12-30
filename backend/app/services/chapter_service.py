@@ -19,7 +19,15 @@ from app.models import (
     Task,
     WritingStyle,
 )
-from app.schemas.chapter import ChapterBrief, ChapterCreate, ChapterOut, ChaptersFromOutlines, ChapterUpdate
+from app.schemas.chapter import (
+    ChapterAuthorNotesOut,
+    ChapterAuthorNotesUpdate,
+    ChapterBrief,
+    ChapterCreate,
+    ChapterOut,
+    ChaptersFromOutlines,
+    ChapterUpdate,
+)
 from app.services import (
     ai_dispatch,
     memory_service,
@@ -39,6 +47,7 @@ from app.services.chapter_delete_guard import (
     ensure_chapter_delete_isolation,
 )
 from app.services.project_service import get_manageable_project, get_owned_project
+from app.services.scene_move_history import matches_chapter_identity
 
 _WS_RE = re.compile(r"\s+")
 _CHAPTER_TASK_KINDS = frozenset({
@@ -131,8 +140,8 @@ async def get_manual_chapter(
         content_revision = None
         if for_update and cached is not None:
             state = inspect(cached)
-            protected = ("id", "project_id", "status", "content_revision", "generation_claim_key",
-                         "generation_claim_task_key", "generation_claim_prev_status")
+            protected = ("id", "project_id", "status", "content_revision", "author_note_revision",
+                         "generation_claim_key", "generation_claim_task_key", "generation_claim_prev_status")
             if any(state.attrs[key].history.has_changes() for key in protected):
                 raise ConflictError("章节状态已有未提交修改，请先完成当前操作")
             content_revision = cached.content_revision
@@ -361,6 +370,36 @@ async def _check_title_baseline(db: AsyncSession, chapter: Chapter, data: Chapte
     await scene_service.check_revision(db, chapter, data.expected_content_revision)
     if chapter.title != data.expected_title:
         raise ConflictError("章节标题已被其他操作修改，请核对后重试", extra={"code": "stale_chapter_title"})
+
+
+async def update_author_notes(
+    db: AsyncSession, user_id: int, project_id: int, chapter_id: int, body: ChapterAuthorNotesUpdate,
+) -> ChapterAuthorNotesOut:
+    async with AuditOperation(db, user_id, "chapter.update", "chapter", chapter_id, project_id=project_id) as audit:
+        chapter = await get_manual_chapter(db, user_id, project_id, chapter_id, "content.edit", for_update=True)
+        if not await matches_chapter_identity(db, chapter_id, body.expected_scene_id):
+            raise ConflictError("章节已被替换，请刷新后重试", extra={"code": "stale_chapter_identity"})
+        if chapter.author_note_revision != body.expected_author_note_revision:
+            raise ConflictError("作者的话已在别处更新，请核对后重试", extra={
+                "code": "stale_author_note_revision",
+                "current_author_note_revision": chapter.author_note_revision,
+                "author_note_before": chapter.author_note_before,
+                "author_note_after": chapter.author_note_after,
+            })
+        # 作话与正文的生成占用、场景和版本独立，生成期间也允许保存。
+        notes = body.author_note_before, body.author_note_after
+        if notes != (chapter.author_note_before, chapter.author_note_after):
+            audit.target(chapter, label=f"修改作者的话 · {chapter.title}")
+            chapter.author_note_before, chapter.author_note_after = notes
+            chapter.author_note_revision += 1
+            await db.flush()
+            await db.refresh(chapter, ["updated_at"])
+            await audit.commit()
+        return ChapterAuthorNotesOut(
+            chapter_id=chapter.id, author_note_before=chapter.author_note_before,
+            author_note_after=chapter.author_note_after, author_note_revision=chapter.author_note_revision,
+            updated_at=chapter.updated_at,
+        )
 
 
 async def update_chapter(
