@@ -1,9 +1,11 @@
 import { api, request } from './client'
-import type { EditorActorIdentity } from './client'
+import type { EditorActorIdentity, RequestOptions } from './client'
 import type {
   BatchGenerateRequest,
   BatchPreview,
   Chapter,
+  ChapterAuthorNotesOut,
+  ChapterAuthorNotesUpdate,
   ChapterBrief,
   ChapterCreate,
   ChapterDone,
@@ -27,6 +29,12 @@ export const chapterApi = {
     api.patch<Chapter>(`/projects/${pid}/chapters/${cid}`, body),
   saveTitle: (pid: number, cid: number, body: ChapterTitleSave, editorActor: EditorActorIdentity, isCurrent: () => boolean) =>
     request<Chapter>(`/projects/${pid}/chapters/${cid}/editor-title`, { method: 'PATCH', body, isCurrent, editorActor }),
+  saveAuthorNotes: (
+    pid: number,
+    cid: number,
+    body: ChapterAuthorNotesUpdate,
+    opts?: Pick<RequestOptions, 'signal' | 'isCurrent' | 'editorActor'>,
+  ) => request<ChapterAuthorNotesOut>(`/projects/${pid}/chapters/${cid}/author-notes`, { ...opts, method: 'PUT', body }),
   remove: (pid: number, cid: number) => api.del(`/projects/${pid}/chapters/${cid}`),
 }
 

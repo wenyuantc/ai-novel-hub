@@ -1,12 +1,13 @@
-import { Alert, Button, Pagination, Space } from 'antd'
+import { Alert, Button, Pagination, Space, Tag } from 'antd'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { PreflightHit, PreflightPage } from '../../api/serialization'
+import { PREFLIGHT_FIELD_LABELS } from './preflightLabels'
 import SerializationManuscript, { type Manuscript } from './SerializationManuscript'
 
 interface Props {
   projectId: number
-  chapterId: number
+  chapterId: number | null
   manuscript: Manuscript
   target: string
   actionLabel: string
@@ -27,8 +28,13 @@ export default function SerializationPreflightReview({ projectId, chapterId, man
     {page.hits.length > 0 && <ol className="serialization-preflight-hits" start={page.offset + 1}>
       {page.hits.map((item, index) => <li key={index}>
         <button type="button" className="serialization-row" onClick={() => setHit({ ...item })}>
-          <span className="serialization-item-main"><strong>{item.field === 'title' ? '章名' : '正文'} · {item.term}</strong>
-            <small>{item.context}</small></span>
+          <span className="serialization-item-main">
+            <span className="serialization-preflight-hit-head">
+              <Tag className="serialization-field-tag">{PREFLIGHT_FIELD_LABELS[item.field]}</Tag>
+              <strong>{item.term}</strong>
+            </span>
+            <small>{item.context}</small>
+          </span>
           <span>定位原文</span>
         </button>
       </li>)}
@@ -39,7 +45,7 @@ export default function SerializationPreflightReview({ projectId, chapterId, man
     <Space wrap>
       <Button type="primary" loading={busy} onClick={onConfirm}>已核对，继续{actionLabel}</Button>
       <Button disabled={busy} onClick={onCancel}>取消核对</Button>
-      {!busy && <Link to={`/projects/${projectId}/chapters/${chapterId}`}>返回修改草稿</Link>}
+      {!busy && chapterId !== null && <Link to={`/projects/${projectId}/chapters/${chapterId}`}>返回修改草稿</Link>}
     </Space>
   </section>
 }

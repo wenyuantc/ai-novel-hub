@@ -47,6 +47,8 @@ export interface SerializationEditionBrief {
 export interface SerializationEdition extends SerializationEditionBrief {
   content: string
   blocks: ReaderBlock[] | null
+  author_note_before?: string
+  author_note_after?: string
 }
 
 export interface SerializationDraft {
@@ -56,6 +58,9 @@ export interface SerializationDraft {
   blocks: ReaderBlock[] | null
   content_revision: number
   fingerprint: string
+  author_note_before?: string
+  author_note_after?: string
+  author_note_revision?: number
 }
 
 export interface SerializationChapterDetail {
@@ -98,8 +103,10 @@ export interface SerializationEntryUpdate {
   planned_date?: string | null
 }
 
+export type PreflightField = 'title' | 'author_note_before' | 'content' | 'author_note_after'
+
 export interface PreflightHit {
-  field: 'title' | 'content'
+  field: PreflightField
   term: string
   start: number
   end: number
@@ -108,6 +115,18 @@ export interface PreflightHit {
 
 export interface PreflightPage {
   confirmation_token: string
+  total: number
+  offset: number
+  limit: number
+  hits: PreflightHit[]
+}
+
+export interface EditionPreflightOut {
+  edition_id: number
+  fingerprint: string
+  global_revision: number
+  personal_revision: number
+  passed: boolean
   total: number
   offset: number
   limit: number
@@ -178,6 +197,10 @@ export const serializationApi = {
     reviewedWrite<SerializationEditionBrief>(`${base(pid)}/chapters/${cid}/editions`, body, opts, offset),
   publish: (pid: number, cid: number, body: SerializationPublishRequest, opts?: SerializationRequestOptions, offset?: number) =>
     reviewedWrite<{ id: number }>(`${base(pid)}/chapters/${cid}/publications`, body, opts, offset),
+  preflightEdition: (pid: number, cid: number, editionId: number, offset = 0, opts?: SerializationRequestOptions) =>
+    request<EditionPreflightOut>(`${base(pid)}/chapters/${cid}/editions/${editionId}/preflight`, { ...opts, query: { offset } }),
+  preflightPublication: (pid: number, publicationId: number, offset = 0, opts?: SerializationRequestOptions) =>
+    request<EditionPreflightOut>(`${base(pid)}/publications/${publicationId}/preflight`, { ...opts, query: { offset } }),
   downloadEdition: async (pid: number, cid: number, editionId: number, opts: DownloadOptions) => {
     if (opts.signal?.aborted || !opts.isCurrent()) return null
     const response = await rawRequest(`${base(pid)}/chapters/${cid}/editions/${editionId}/export`, {

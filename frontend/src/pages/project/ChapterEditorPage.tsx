@@ -68,6 +68,8 @@ import { isTaskKey, queueLabel, SCENE_RESTRUCTURE_TASK_QUERY } from '../../api/t
 import type { Chapter, ChapterBrief, ChapterVersionBrief, Plan, ReviseChapterRequest, SceneMoveChapter, StyleChoice, Task } from '../../api/types'
 import AIConfigSelect from '../../components/AIConfigSelect'
 import AnalysisDrawer, { type ReviseCompare } from '../../components/chapter/AnalysisDrawer'
+import AuthorNotesBar from '../../components/chapter/AuthorNotesBar'
+import { formatAuthorNotesAnchorLabel, planChapterSave } from '../../components/chapter/authorNotesState'
 import { GenerateForm, type GenerateOptions, PolishForm } from '../../components/chapter/ChapterAIForms'
 import CastSelect from '../../components/chapter/CastSelect'
 import ChapterStyleSetting from '../../components/chapter/ChapterStyleSetting'
@@ -180,6 +182,18 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
   const inspectorTab: InspectorTab = !canUseAI && selectedInspectorTab === 'ai' ? 'scene' : selectedInspectorTab
   // 未保存状态并入本页离开拦截。
   const [noteDirty, setNoteDirty] = useState(false)
+  const [authorNotesDirty, setAuthorNotesDirty] = useState(false)
+  const [authorNotesSaving, setAuthorNotesSaving] = useState(false)
+  const [authorNotesOpen, setAuthorNotesOpen] = useState(false)
+  const [authorNotesFocusSignal, setAuthorNotesFocusSignal] = useState(0)
+  const [authorNotesPreview, setAuthorNotesPreview] = useState(() => ({
+    before: initial.author_note_before ?? '',
+    after: initial.author_note_after ?? '',
+  }))
+  const authorNotesSaveRef = useRef<((opts?: { silent?: boolean }) => Promise<boolean>) | null>(null)
+  const handleAuthorNotesPreview = useCallback((before: string, after: string) => {
+    setAuthorNotesPreview((prev) => (prev.before === before && prev.after === after ? prev : { before, after }))
+  }, [])
   // 同一容器在桌面侧栏和移动抽屉之间移动，保留笔记组件及其草稿。
   const [notePanelHost] = useState(() => typeof document === 'undefined' ? null : document.createElement('div'))
   const attachNotePanel = useCallback((slot: HTMLDivElement | null) => {
@@ -378,17 +392,49 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
   })
   useProjectRefresh(pid, ['planning', 'setting-ai-visibility'], () => { void autosave.refreshedAuthority() })
 
+  // 当前数据没有章节 / 场景实例证明，不按后台任务里的旧整数关联自动恢复订阅。
+  const batchWriting = false
+  const otherSceneWriting = false
+  const stuck = canUseAI && !otherSceneWriting && chapter.status === 'generating' && !aiRunning && attachChecked && !batchWriting
+  // 批量正在写本章：正文 / 标题只读、不能保存（后端对生成中章节的正文 PATCH 返回 409，写完后会用服务端正文覆盖本地）
+  const batchLocked = otherSceneWriting || batchWriting && chapter.status === 'generating'
+
   const handleSave = useCallback(async () => {
-    if (!canEditNow()) return
-    if (editorLocked || autosave.actionLocked) return
-    if (autosave.composing) { message.info('输入法组合尚未结束，请确认文字后再保存。'); return }
-    if (autosave.reviewNeeded) { message.info('请先核对保存结果与服务端版本。'); return }
-    if (!autosave.dirty) {
-      message.info('没有需要保存的修改')
+    const plan = planChapterSave({
+      canEdit: canEditNow(),
+      editorLocked,
+      actionLocked: autosave.actionLocked,
+      stuck,
+      batchLocked,
+      bodyDirty: autosave.dirty,
+      bodyComposing: autosave.composing,
+      bodyReviewNeeded: autosave.reviewNeeded,
+      authorNotesDirty,
+    })
+    if (plan.kind === 'noop') return
+    if (plan.kind === 'composing') { message.info('输入法组合尚未结束，请确认文字后再保存。'); return }
+    if (plan.kind === 'review') { message.info('请先核对保存结果与服务端版本。'); return }
+    if (plan.kind === 'clean') { message.info('没有需要保存的修改'); return }
+
+    if (plan.saveBody && plan.saveNotes) {
+      const [bodyOk, notesOk] = await Promise.all([
+        autosave.saveNow(),
+        authorNotesSaveRef.current ? authorNotesSaveRef.current({ silent: true }) : Promise.resolve(true),
+      ])
+      if (!canEditNow()) return
+      if (bodyOk && notesOk) message.success('已保存正文与作者的话')
+      else if (bodyOk) message.success('正文已保存')
+      else if (notesOk) message.success('作者的话已保存')
       return
     }
-    if (await autosave.saveNow() && canEditNow()) message.success('已保存')
-  }, [editorLocked, autosave, message, canEditNow])
+    if (plan.saveBody) {
+      if (await autosave.saveNow() && canEditNow()) message.success('已保存')
+      return
+    }
+    if (plan.saveNotes) {
+      await authorNotesSaveRef.current?.()
+    }
+  }, [editorLocked, autosave, stuck, batchLocked, authorNotesDirty, message, canEditNow])
 
   // Ctrl/Cmd + S 保存
   const saveShortcutRef = useRef(handleSave)
@@ -408,7 +454,7 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
 
   // 未保存 / 局部改写预览中（流式或待采纳）离开提示；AI 任务在后台运行，可以直接离开
   const pageGuard = dirty || autosave.unknown || rewriteLocked || sectionLocked || structureDirty
-  const guard = pageGuard || noteDirty
+  const guard = pageGuard || noteDirty || authorNotesDirty
   useEffect(() => {
     if (!guard) return
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
@@ -418,10 +464,13 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => window.removeEventListener('beforeunload', onBeforeUnload)
   }, [guard])
-  // 笔记草稿只拦截离开本页；切场景不卸载笔记栏，因此不因笔记草稿拦截
+  // 笔记与作者的话草稿只拦截离开本页；切场景不卸载笔记栏和附笺，因此不因它们拦截切场景
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) => chapterLeaveBlocked(
-      (canEditNow() && autosave.hasLocalChanges()) || rewriteLocked || sectionLocked || structureDirty, noteDirty, currentLocation, nextLocation,
+      (canEditNow() && autosave.hasLocalChanges()) || rewriteLocked || sectionLocked || structureDirty,
+      noteDirty || authorNotesDirty,
+      currentLocation,
+      nextLocation,
     ),
   )
 
@@ -448,6 +497,10 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
     if (!canReadNow()) return
     if (canEditNow() && (autosave.hasLocalChanges() || autosave.reviewNeeded || autosave.restored || saving)) {
       if (!await ensureSaved()) return
+    }
+    if (canEditNow() && authorNotesDirty) {
+      const savedNotes = await authorNotesSaveRef.current?.()
+      if (!savedNotes) return
     }
     if (canReadNow()) navigate(`/projects/${pid}/serialization?chapter=${chapter.id}`)
   }
@@ -550,8 +603,6 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
     if (outcome.status === 'cancelled') message.info('已停止，正文保持原样')
     await reloadChapter()
   }
-  // 当前数据没有章节 / 场景实例证明，不按后台任务里的旧整数关联自动恢复订阅。
-  const batchWriting = false
 
   const sceneForAI = () => {
     const snapshot = sceneEditor.controller.getSnapshot()
@@ -708,10 +759,6 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
     })
   }
 
-  const otherSceneWriting = false
-  const stuck = canUseAI && !otherSceneWriting && chapter.status === 'generating' && !aiRunning && attachChecked && !batchWriting
-  // 批量正在写本章：正文 / 标题只读、不能保存（后端对生成中章节的正文 PATCH 返回 409，写完后会用服务端正文覆盖本地）
-  const batchLocked = otherSceneWriting || batchWriting && chapter.status === 'generating'
   const status = starting ? { color: 'processing', label: '正在创建任务' }
     : aiTask.running ? CHAPTER_STATUS.generating : CHAPTER_STATUS[chapter.status]
   const revising = aiTask.running && aiTask.task?.kind === 'chapter.revise'
@@ -809,8 +856,23 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
         type="primary"
         size="small"
         icon={<SaveOutlined />}
-        loading={saving}
-        disabled={!canEdit || (editorLocked || actionLocked || stuck || batchLocked || autosave.composing || !dirty || autosave.reviewNeeded)}
+        loading={saving || authorNotesSaving}
+        disabled={
+          !canEdit
+          || saving
+          || authorNotesSaving
+          || planChapterSave({
+            canEdit,
+            editorLocked,
+            actionLocked,
+            stuck,
+            batchLocked,
+            bodyDirty: dirty,
+            bodyComposing: autosave.composing,
+            bodyReviewNeeded: autosave.reviewNeeded,
+            authorNotesDirty,
+          }).kind !== 'save'
+        }
         onClick={() => void handleSave()}
       >
         保存
@@ -1239,7 +1301,7 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
               variant="borderless"
               style={{ fontSize: 20, fontWeight: 600, paddingInline: 0, marginBottom: 8 }}
             />
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
               <Space size={8} wrap style={{ fontSize: 12 }}>
                 <Tag color="default" style={{ margin: 0, borderRadius: 10 }}>
                   风格：{chapter.style_id ? '本章专属风格' : (projectDefaultStyle ? `默认 (${projectDefaultStyle.name})` : '继承项目')}
@@ -1256,6 +1318,17 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
                   ⚙️ 章节设置 (角色/风格) →
                 </Button>
               </Space>
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                onClick={() => {
+                  setAuthorNotesOpen(true)
+                  setAuthorNotesFocusSignal((n) => n + 1)
+                }}
+              >
+                {formatAuthorNotesAnchorLabel(authorNotesPreview.before, authorNotesPreview.after)}
+              </Button>
             </div>
             {otherSceneWriting && <Alert type="info" showIcon message="本章另一场景正在后台写作；当前草稿保留，完成后请核对最新版本。" style={{ marginBottom: 12 }} />}
             {aiTask.error && !aiRunning && aiMode !== 'rewrite' && (
@@ -1356,6 +1429,34 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
                 if (!canEditNow()) { navigateToMarker(); return true }
                 return (await autosave.runSavedAction(async () => { navigateToMarker(); return true })) === true
               }}
+            />
+            <AuthorNotesBar
+              projectId={pid}
+              chapterId={chapter.id}
+              sceneId={scene?.id ?? sceneEditor.page?.items[0]?.id}
+              initialBefore={chapter.author_note_before ?? ''}
+              initialAfter={chapter.author_note_after ?? ''}
+              initialRevision={chapter.author_note_revision ?? 0}
+              canEdit={canEdit}
+              canEditNow={canEditNow}
+              generating={chapter.status === 'generating' || aiRunning || batchWriting || managedGenerating || stuck || otherSceneWriting}
+              open={authorNotesOpen}
+              onOpenChange={setAuthorNotesOpen}
+              focusSignal={authorNotesFocusSignal}
+              onSaved={(out) => {
+                setChapter((prev) => ({
+                  ...prev,
+                  author_note_before: out.author_note_before,
+                  author_note_after: out.author_note_after,
+                  author_note_revision: out.author_note_revision,
+                  updated_at: out.updated_at,
+                }))
+              }}
+              onDraftPreviewChange={handleAuthorNotesPreview}
+              onDirtyChange={setAuthorNotesDirty}
+              onSavingChange={setAuthorNotesSaving}
+              saveRef={authorNotesSaveRef}
+              onReloadChapter={() => { void reloadChapter() }}
             />
             <div style={{ marginTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -1477,7 +1578,7 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
       />}
       <Modal
         open={blocker.state === 'blocked'}
-        title={dirty ? '有未保存的修改' : structureDirty ? '场景顺序尚未保存' : (rewriteLocked || sectionLocked) ? '局部改写结果未采纳' : '笔记有未保存修改'}
+        title={dirty ? '有未保存的修改' : structureDirty ? '场景顺序尚未保存' : (rewriteLocked || sectionLocked) ? '局部改写结果未采纳' : authorNotesDirty ? '作者的话有未保存修改' : '笔记有未保存修改'}
         okText="离开"
         cancelText="留下"
         okButtonProps={{ danger: true }}
@@ -1493,8 +1594,10 @@ function ChapterEditor({ pid, initial, siblings, onChanged }: EditorProps) {
             : '尚未确认最近的输入已保留。现在离开可能丢失这些修改。'
           : structureDirty ? '离开将丢弃尚未提交的拟排序（服务端顺序不受影响）。确定离开吗？'
             : (rewriteLocked || sectionLocked) ? '离开将丢弃局部改写的预览结果（正文不受影响）。确定离开吗？'
-              : '离开将丢弃笔记栏中当前笔记的未保存修改（正文不受影响）。确定离开吗？'}
-        {pageGuard && noteDirty && ' 笔记栏中的笔记也有未保存修改，离开后同样会丢失。'}
+              : authorNotesDirty ? '离开将丢弃作者的话中尚未保存的修改（正文不受影响）。确定离开吗？'
+                : '离开将丢弃笔记栏中当前笔记的未保存修改（正文不受影响）。确定离开吗？'}
+        {(pageGuard || authorNotesDirty) && noteDirty && ' 笔记栏中的笔记也有未保存修改，离开后同样会丢失。'}
+        {pageGuard && authorNotesDirty && ' 作者的话也有未保存修改，离开后同样会丢失。'}
         {dirty && structureDirty && ' 尚未提交的拟排序会丢失。'}
         {dirty && (rewriteLocked || sectionLocked) && ' 尚未采纳的局部改写预览会丢失。'}
       </Modal>

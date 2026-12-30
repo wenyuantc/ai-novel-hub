@@ -958,6 +958,24 @@ export interface ChapterBrief {
 
 export interface Chapter extends ChapterBrief {
   content: string
+  author_note_before?: string
+  author_note_after?: string
+  author_note_revision?: number
+}
+
+export interface ChapterAuthorNotesUpdate {
+  author_note_before: string
+  author_note_after: string
+  expected_author_note_revision: number
+  expected_scene_id: number
+}
+
+export interface ChapterAuthorNotesOut {
+  chapter_id: number
+  author_note_before: string
+  author_note_after: string
+  author_note_revision: number
+  updated_at: string
 }
 
 // ---------------- 独立场景（backend/app/schemas/scene.py） ----------------
