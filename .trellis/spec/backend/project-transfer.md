@@ -90,7 +90,7 @@ class NewThing(TimestampMixin, Base):        # 新表引用 projects / character
 
 - `GET /projects/{pid}/backup?versions=1&snapshots=0&logs=0&inspiration=0` → `application/json` 附件，
   `书名-备份-YYYYMMDD.ainovel.json`（RFC 5987）。他人项目 404。
-- 结构：`{format: "ainovel.project", version: 28（当前最新；v25–v28 见文末「备份版本演进补充」，v24 引入作品级社区插件 KV，v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0099"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
+- 结构：`{format: "ainovel.project", version: 29（当前最新；v25–v29 见文末演进补充，v24 引入作品级社区插件 KV，v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0100"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
   options, styles: [{ref, preset_key, name, 全部风格字段}], pen_name: string|null, project: {…, default_style_ref}, thumbnails: [{ref, mime_type, data}], tables: {表名: [行]}}`。
   `kb_settings` 也是数组（0 或 1 行）；行里保留原 `id` 与外键原值，`project_id` / `user_id` 不导出，`created_at` / `updated_at` 原样导出。
 - v19 的核心组包含短剧的 13 张文字资料表。已登记插件处于停用状态时，导出、导入和估算仍遍历它贡献的规则。导入为剧、集、素材和分镜分配新的 ID，同时重映射来源章节、小说角色、地点和剧内素材引用。同一集的非空来源章节 ID 必须唯一，多个已删除章节各自保留标题和顺序。小说地点在建联后重新分类时仍保留原关联。
@@ -309,4 +309,11 @@ target / before / after / field_key；快照自洽且可恢复）、可选项、
 - **v28 / `0098`（`0098_drama_canvas_v2v_roles.py`）**：`drama_canvas_edges.role` 扩展允许 `motion_ref` 与 `style_ref`，节点 `settings` 扩展支持 `camera_control`、`motion_strength`、`subject_refs`、`motion_brush`（单书导出剔除 `ai_config_id`）。提升 `exporter.VERSION = 28`，新增 `_migrate_v27_to_v28` 显式拒绝 v1–v27 备份夹带 V2V 边角色或新视频原生参数字段；`sqlite_restore._snapshot_revision` 双向校验 `revision >= 98` 的边角色 CHECK 约束。
 - **`0099`（`0099_ai_config_video_tool.py`）保持 v28、升 `APP_SCHEMA = "0099"`**：`0099` 仅修改账号/实例/运行态表（`ai_external_jobs.kind` 增 `video_tool`、`ai_model_prices` 与 `ai_usage_calls` 计费约束、`drama_canvas_model_preferences` 增 `video_upscale_config_id` 与 `video_interpolate_config_id`），不改变任何单书备份表结构，故沿用 `VERSION = 28` 仅更新 `APP_SCHEMA = "0099"`。
 - **`0099` 整库恢复与降级守卫**：`sqlite_restore._snapshot_revision` 在 `revision >= 99` 时校验两偏好列 + `SET NULL` 外键 + 单列索引、`ai_external_jobs.kind` 含 `'video_tool'`、`ck_ai_model_prices_rate_shape` 与 `ck_ai_usage_calls_model_type` 含 `'video_tool'`，`revision < 99` 反向拒绝；降级回 `0098` 前在 PG `ACCESS EXCLUSIVE` / SQLite 写锁内扫描 `ai_configs`、`ai_model_prices`、`ai_usage_calls`、`ai_external_jobs`、`drama_canvas_model_preferences` 与活跃 `drama.canvas_video_enhance` 任务，任一非空即抛出 `RuntimeError` 拒绝有损降级。
-- **必需测试**：`test_drama_canvas_v2v_kling.py`（v28 往返、v27 拒绝与 `0098` 迁移）、`test_video_tool_migration.py`（`0099` 升级形状、全表降级守卫与 `sqlite_restore` 双向校验）、`test_project_transfer.py`（`VERSION = 28`、`APP_SCHEMA = "0099"`）。
+- **必需测试**：`test_drama_canvas_v2v_kling.py`（v28 往返、v27 拒绝与 `0098` 迁移）、`test_video_tool_migration.py`（`0099` 升级形状、全表降级守卫与 `sqlite_restore` 双向校验）、`test_project_transfer.py`（`VERSION = 29`、`APP_SCHEMA = "0100"`）。
+
+## 场景：v29（`0100`）章节与定稿「作者的话」
+
+- **表结构与注册表**：迁移 `0100_chapter_author_notes.py`（父版本 `0099`）原位为 `chapters` 增加 `author_note_before`、`author_note_after`、`author_note_revision >= 0`（约束 `ck_chapters_author_note_revision_nonnegative`），为 `serialization_editions` 增加 `author_note_before`、`author_note_after`（保留 `AUTOINCREMENT` 与 `sqlite_sequence` 高水位）。`chapters` 的 `TableRule.exclude` 排除 `author_note_revision`（导入新书重置为 `0`），前/后置作话随 `chapters` 与 `serialization_editions` 核心行自动往返。
+- **格式升级与一致性守卫**：提升 `exporter.VERSION = 29`、`exporter.APP_SCHEMA = "0100"`。`ExportPlan` 与 `validate_export` 纳入全部章节 `author_note_revision`，流式导出期间仅修改作话返回 `409 author_notes_changed`。`importer.migrate` 在 `version < 29` 前置拦截阶段拒绝 `chapters` 夹带 `author_note_before`/`author_note_after`/`author_note_revision` 或 `serialization_editions` 夹带 `author_note_before`/`author_note_after` 的伪造旧备份（返回 `400`「旧版备份不支持章节作者的话，请使用原始版本文件」）；合法 `v1–v28` 经 `_migrate_v28_to_v29` 补齐空作话。`v29` 预览与 `validate_serialization_tables` 严格校验两表作话为字符串、无 `\x00`、码点长度 `<= 5000` 并校验向后兼容指纹（双空 4 元组 / 非空 6 元组）。
+- **降级守卫与 `sqlite_restore` 双向校验**：`0100.downgrade()` 在 PostgreSQL `ACCESS EXCLUSIVE` 锁或 SQLite 写锁内检查 `chapters` 与 `serialization_editions` 是否存在任一非空作话，存在即抛 `RuntimeError` 拒绝有损降级；`sqlite_restore._snapshot_revision` 在 `revision >= 100` 与 `< 100` 双向核对两表作话列、`ck_chapters_author_note_revision_nonnegative` 表达式及 `serialization_editions` 的 `AUTOINCREMENT` 属性。
+- **必需测试**：`tests/test_author_notes_and_typesetting.py`（`0100` 升降级、有损降级拦截、`sqlite_restore` 双向快照拒收、v29 往返与修订号重置、v28 迁移与伪造旧版夹带拒收、导出流中途改作话中止）及 `tests/test_project_transfer.py`。

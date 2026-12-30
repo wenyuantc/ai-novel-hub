@@ -29,7 +29,7 @@
 | [全书节奏看板跨层契约](../backend/pacing-dashboard.md) | `/projects/:pid/pacing` 懒加载分包与双入口、`ChartPalette.pacingBoard` 双主题 38 色、SVG 多维折线/钩子色带/三类预警、空章口径统一、`submitPendingAnalysis` 串行刷新防竞态与 `viewer`/代管管理员隔离 | 已填写 |
 | [全文提及与作品笔记跨层契约](../backend/mention-tracking.md) | 草稿/阅读标记、设定预览、四来源深链、失效位置、热力图、笔记保存与加载重试 | 已填写 |
 | [全书搜索与批量修订](../backend/book-search.md) | 字面搜索、阅读定位、逐项预览、整批撤销与版本冲突 | 已填写 |
-| [连载与存稿工作台](../backend/serialization.md) | 共用排期、稿件确认、首次发布统计、历史稿导出与单书恢复 | 已填写 |
+| [连载与存稿工作台](../backend/serialization.md) | 共用排期、稿件确认、编辑页与抽屉前置/后置作者的话、四字段敏感词预检高亮、6 预设多平台无损排版与一键复制、首次发布统计、历史稿导出与单书恢复 | 已填写 |
 | [站内通知](../backend/notifications.md) | 四类事件、未读与偏好、撤权和目标定位 | 已填写 |
 | [个人写作统计与码字目标](../backend/writing-stats.md) | 按人和作品计字、AI 实际落稿、目标修订号与趋势区间 | 已填写 |
 | [可阅读文档组合导出跨层契约](../backend/document-export.md) | 章景及资料多选、DOCX／MD／TXT、下载身份与弹窗失效 | 已填写 |

@@ -16,14 +16,15 @@
 | PATCH /chapters/{id} | 必须携带 `expected_scene_id` 和 `expected_revision`。未传的状态或日期保持原值，`planned_date=null` 清除排期。 |
 | POST /chapters/{id}/editions | 额外传 `expected_content_revision` 与 `expected_fingerprint`，冻结确认时读者可见的章号、标题、正文和排版。 |
 | POST /chapters/{id}/publications | 传 `expected_revision`、`edition_id`、渠道、实际时间及请求 UUID，返回发布记录 ID。 |
-| GET /chapters/{id}/editions/{edition_id}/export | 按作品、章节及所选有效稿次读取原稿，首发登记前即可下载 UTF-8 TXT。 |
-| GET /publications、GET /publications/{id}、GET /publications/{id}/export | 支持按渠道和现存章节筛选。详情可对比草稿，下载格式为 txt、md、docx。 |
+| GET /chapters/{id}/editions/{edition_id}/preflight、GET /publications/{id}/preflight | 只读敏感词实时预检（`content.read`），按作品作者当前两级词表返回四字段命中与分页，源章已删除的发布记录仍可核验。 |
+| GET /chapters/{id}/editions/{edition_id}/export | 按作品、章节及所选有效稿次读取原稿，首发登记前即可下载 UTF-8 TXT；存在非空作话时以清晰分隔段附带。 |
+| GET /publications、GET /publications/{id}、GET /publications/{id}/export | 支持按渠道和现存章节筛选。详情可对比草稿（含作话差异），下载格式为 txt、md、docx。 |
 
-迁移 0064 建立 `serialization_goals`、`serialization_entries`、`serialization_editions` 和 `serialization_publications`。冻结章号使用物理列 `chapter_no_at_confirmation`，避免被章节重排规则改写。
+迁移 0064 建立 `serialization_goals`、`serialization_entries`、`serialization_editions` 和 `serialization_publications`。冻结章号使用物理列 `chapter_no_at_confirmation`，避免被章节重排规则改写。迁移 `0100` 为 `chapters` 新增 `author_note_before`、`author_note_after`、`author_note_revision >= 0` 并为 `serialization_editions` 新增冻结作话列。
 
 ## 3. 跨层契约
 
-- 有效定稿允许继续修改草稿。重新定稿使新版本成为默认待发稿，普通章节版本清理不影响定稿。可见内容指纹只覆盖章号、标题、原文及排版。作者备注、标记与场景规划都不属于发布正文。
+- 有效定稿允许继续修改草稿。重新定稿使新版本成为默认待发稿，普通章节版本清理不影响定稿。可见内容指纹在双空作话时保持原 4 元组 `[chapter_no, title, content, blocks]` 哈希不变（100% 兼容 `v15–v28` 存量定稿），任一作话非空时升为 6 元组追加 `[author_note_before, author_note_after]`，从而准确触发 `draft_changed` 与作话差异对照。作者备注、标记与场景规划都不属于发布正文。
 - 章节数字 ID 在 SQLite 上可能被复用。用预览中的真实场景身份在章锁内核验章节归属，包括该场景已经退场的情况。日期或编辑状态变化使用条目修订号。草稿正生成时允许安排日期和登记已有定稿。
 - 存稿等于有有效定稿且没有任何发布记录的现存章节数。按章取最早的实际发布时间，再按北京时间归日。补录较早发布会移动首发所属日。改期、补发和同章重定稿都不额外扣库存。
 - 登记绑定指定定稿。重复提交同一操作者、作品、请求 UUID 和内容可取既有收据。相同 UUID 配上其他内容时产生冲突。不同平台可以同时登记同一章。回退编辑状态会撤下当前待发稿，曾发布过的旧稿仍可用于补录。
@@ -67,3 +68,13 @@
 - 有命中时，写接口返回 409，由操作者核对后带确认凭据重试。确认绑定操作者、动作、作品、章节、稿件与两份有效词表的版本，发布还绑定提交目标。稿件或词表版本变化后重验；已成功登记的相同请求仍返回原收据。
 - 词表从作品作者取用。协作者只拿到实际稿件中的命中及位置。以操作人的个人词表代替作者词表会让同一本书得到不同结果。
 - 通用 TXT 供作者手动投稿。下载、进入平台审核队列均不写发布记录。作者确认远端已发布后沿用原登记和首发统计。
+
+## 作者的话与多平台一键排版复制（迁移 `0100` / 备份 `v29`）
+
+| 能力 | 契约与隔离边界 |
+| --- | --- |
+| `PUT /api/v1/projects/{project_id}/chapters/{chapter_id}/author-notes` | 请求体（`extra="forbid"`）携带 `author_note_before` / `author_note_after`（Unicode 码点上限 5000、禁 `\x00`、统一 `\r\n`/`\r` 为 `\n`）、`expected_author_note_revision` 与 `expected_scene_id`；经 `get_manual_chapter(..., "content.edit", for_update=True)` 与 `matches_chapter_identity` 校验，冲突返回 `409 stale_author_note_revision`（携带服务端最新作话与修订号）。**允许在 `chapter.status == "generating"` 期间保存**。 |
+| 正文与阅读隔离 | 作话完全隔离于 `Chapter.word_count`、`writing_stats`、`ChapterVersion`、`scenes`、`ChapterAnalysis` 指纹、AI 上下文、`ReaderPage`（阅读器使用独立 `ReaderChapterContent(ChapterBrief)` 不暴露作话）以及 EPUB / 全书组合文档导出；仅在章节编辑页底部折叠附笺、连载草稿/定稿抽屉及连载定稿/发布记录导出（`_edition_document`，仅 `.strip()` 非空时附加分隔段）出现。 |
+| 四字段敏感词与复制前预检 | `publication_term_matching.hit_page` 按 `title -> author_note_before -> content -> author_note_after` 顺序计算 Unicode 码点区间。复制前只读端点 `GET .../chapters/{cid}/editions/{eid}/preflight` 与 `GET .../publications/{pub_id}/preflight`（兼容源章已删记录）在工作台只读快照内取作品作者两级词表返回 `{edition_id, fingerprint, global_revision, personal_revision, passed, total, offset, limit, hits}`；词表修订号变更或切换账号后重新拦检。 |
+| 前端 6 预设无损排版与双处交互 | `frontend/src/utils/platformTypesetting.ts` 纯函数实现起点/阅文、番茄小说、晋江文学城、刺猬猫/轻小说、海外 Webnovel 与自定义 6 套预设（去段首旧空白防二次缩进、豁免场景分隔行、按段双层嵌套引号互转并保护英文撇号、标准化省略号/破折号），偏好按 `userId + projectId` 隔离存储于 `localStorage`。编辑页附笺置于 `SceneWritingPanel` 下方默认折叠（零页头新增按钮，接入 `Ctrl/Cmd + S`、自动保存、离页拦截与 `409` 对照）；连载与发布抽屉嵌入受 `canExport` 守卫的 `PlatformCopyPanel`（支持折叠预览、缩进/空行标记、四字段命中定位及剪贴板受限手动复制弹窗回退）。 |
+| 验证入口 | 后端 `tests/test_author_notes_and_typesetting.py`、`tests/test_serialization*.py`、`tests/test_project_transfer.py`、`tests/test_agent_effects.py`；前端 `src/utils/platformTypesetting.test.ts`、`src/components/chapter/authorNotesState.test.ts`、`src/components/serialization/PlatformCopyPanel.test.ts`、`src/theme/noHardcodedColors.test.ts`。 |
