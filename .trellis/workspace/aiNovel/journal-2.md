@@ -1267,3 +1267,35 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Next Steps
 
 - 按方案 A 推进下一项 P0 任务 F-02（各网文平台一键排版复制 +「作者的话」字段）。
+
+
+## Session 109: 各网文平台一键排版复制与作者的话字段 (TASKS F-02)
+<!-- trellis-session: v=2 fp=283eab69b7762229 -->
+
+**Date**: 2026-12-30
+**Task**: 各网文平台一键排版复制与作者的话字段 (TASKS F-02)
+**Branch**: `main`
+
+### Summary
+
+完成 TASKS F-02：新增 Alembic 0100 迁移（chapters 与 serialization_editions 前后置作者的话、独立 author_note_revision、有损降级硬拒与 sqlite_restore 双向校验）及单书备份 v29（APP_SCHEMA=0100、排除并重置作话修订号、旧版夹带拒收、流式导出并发中断及 agent/effects 旧快照桥接）；新增 PUT .../author-notes 独立 CAS 接口（generating 期可写、严格隔离于正式字数/手写统计/AI上下文/分析过期/ReaderPage/EPUB）；扩展四字段敏感词扫描与只读复制前预检端点；前端落地 6 预设（起点/番茄/晋江/刺猬猫/Webnovel/自定义）无损排版纯函数引擎、编辑页底部折叠作者附笺（Ctrl/Cmd+S 联动、1280px 页头零挤压）与连载抽屉一键复制预检台；同步规范、README 与 TASKS。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `a949218c` | feat(serialization): 新增章节作者的话迁移0100、备份v29与四字段敏感词预检 |
+| `0f6f0d8b` | feat(frontend): 落地章节作者附笺与多平台无损排版一键复制台 |
+| `eb7b37b9` | docs: 同步作者的话与多平台排版复制规范、README 及待办清单 |
+
+### Testing
+
+- [OK] 后端 ruff check 0 告警、SQLite + PostgreSQL 16.2 共 594 passed；前端 eslint 0 告警、Vitest 专项与全量（含 noHardcodedColors 零豁免）通过、vite build 493ms 通过。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 按方案 A 推进最后一项 P0 任务 F-03（阅读器接入云端多角色神经 TTS 与有声书导出）。
