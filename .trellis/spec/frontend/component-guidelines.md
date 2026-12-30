@@ -269,6 +269,7 @@ dayjs.locale('zh-cn')
 
 - 章节列表 `ChaptersPanel`：「分析」列 = `ANALYSIS_STATUS` Tag + 整体评分（`formatScore`）；状态来自 `GET /projects/{pid}/analysis/statuses`，loader 依赖章节列表的 `data`（列表每次重载后跟着刷新；**不要**依赖 `data = []` 默认值产生的新数组，否则会无限重载），失败只影响该列。
 - 项目概览`AnalysisSettingsCard`仍在以updated_at为key的表单之外，切换不清外层草稿；整章成功后原流程分析一次，单Scene改稿只使旧分析过期。Switch仍PATCH auto_analyze；分析全部未分析／过期仍走原任务流程，不把单景稿自动分析成全章。
+- 全书节奏看板（`PacingPage`，`/projects/:pid/pacing`，懒加载路由；契约见 [../backend/pacing-dashboard.md](../backend/pacing-dashboard.md)）：左侧导航「写作与校验」与 `ChaptersPanel` 顶栏按 `canViewUsage`（`canRead && (role === 'owner' || isCollaborator)`）展示跳转入口；**`ChaptersPanel` 严禁静态 import 任何 `components/pacing/*` 或 `PacingPage`**。一键补跑通过 `submitPendingAnalysis` 先 `await useTasksStore.getState().refresh()` 再重拉趋势，防止快速终态任务卡在「分析中」。
 
 ### 大纲进阶（`10-23-outline-pro`）
 
@@ -400,7 +401,7 @@ dayjs.locale('zh-cn')
 - `ThemeSwitch compact` 在侧栏账号旁显示当前模式图标，点击打开浅色/暗色/跟随系统菜单；非 compact 继续使用三段 `Segmented`。保留 `ainovel.theme` 设备偏好、系统监听及单独导出的主题纯函数，不随账号重置。
 - **取色规则**：
   - antd 组件与普通 DOM：`const { token } = theme.useToken()`，常用 `colorBgContainer`、`colorFillQuaternary`（浅灰底）、`colorBorderSecondary`（分隔线）、`colorText*`、`colorPrimary` / `colorSuccess` / `colorError` / `colorWarning`、`colorSuccessBg` / `colorErrorBg`（TextDiff 增删底色）、`colorTextLightSolid`（深色顶栏上的白字）。
-  - 非 antd 绘制（关系图、伏笔时间线、评分走势）：`theme/usePalette()` → `chartPalette(resolved)`，浅 / 暗两套（`roles` 节点色、`series` 评分线、`grid`、`muted` 等）。`utils/graphFilter.nodeColor(n, palette)` 第二个参数缺省为浅色调色板；`RelationGraph` 另传 `colorMode={resolved}` 给 React Flow。`api/analysis.deltaColor(delta, token)` 由调用方传入 `colorSuccess` / `colorError`。
+  - 非 antd 绘制（关系图、伏笔时间线、评分走势、节奏看板）：`theme/usePalette()` → `chartPalette(resolved)`，浅 / 暗两套（`roles` 节点色、`series` 评分线、`pacingBoard` 书墨色谱 38 项、`grid`、`muted` 等）。`utils/graphFilter.nodeColor(n, palette)` 第二个参数缺省为浅色调色板；`RelationGraph` 另传 `colorMode={resolved}` 给 React Flow。`api/analysis.deltaColor(delta, token)` 由调用方传入 `colorSuccess` / `colorError`。
   - 书封（`utils/shelf.coverColor`）与阅读背景（`READER_TONES`）的具体色值也集中在 `palette.ts`。
 - **防回归**：`theme/noHardcodedColors.test.ts` 用 `import.meta.glob(?raw)` 扫描 `src/**/*.{ts,tsx,css}`（不含测试），匹配 `#hex`（3–8 位）、`rgb(a)(`、`hsl(a)(`。白名单只有 `theme/palette.ts`，以及行内带 `// theme-allow` 注释的行（需说明理由）。新增颜色先加到 palette 或改用 token。
 

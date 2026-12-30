@@ -26,6 +26,7 @@
 | [独立场景跨层契约](../backend/scenes.md) | 稳定身份草稿、目录与矩阵、按项继承、码点拆并、结构历史、跨章预览与 AI 建议 | 已填写 |
 | [富文档跨层契约](../backend/rich-documents.md) | 编辑器码点映射、组合输入、区块与标记身份、AI 出站确认、任务核对及会话隔离 | 已填写 |
 | [一致性检查与修改影响跨层契约](../backend/consistency-check.md) | 只读显隐、迟到响应、证据跳转四种情况、状态冲突保留草稿、任务结束后刷新；修改影响页签的深链与任务定位、评估期间的轻量轮询、确认勾选与冲突、编辑页提示（第 8 节） | 已填写 |
+| [全书节奏看板跨层契约](../backend/pacing-dashboard.md) | `/projects/:pid/pacing` 懒加载分包与双入口、`ChartPalette.pacingBoard` 双主题 38 色、SVG 多维折线/钩子色带/三类预警、空章口径统一、`submitPendingAnalysis` 串行刷新防竞态与 `viewer`/代管管理员隔离 | 已填写 |
 | [全文提及与作品笔记跨层契约](../backend/mention-tracking.md) | 草稿/阅读标记、设定预览、四来源深链、失效位置、热力图、笔记保存与加载重试 | 已填写 |
 | [全书搜索与批量修订](../backend/book-search.md) | 字面搜索、阅读定位、逐项预览、整批撤销与版本冲突 | 已填写 |
 | [连载与存稿工作台](../backend/serialization.md) | 共用排期、稿件确认、首次发布统计、历史稿导出与单书恢复 | 已填写 |

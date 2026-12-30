@@ -39,6 +39,7 @@
 | [独立场景闭环](./scenes.md) | 单一正文权威、按项继承、场景时点、无损拆并、结构历史、跨章移动与 AI 建议 | 已填写 |
 | [富文档、作者区块与正文标记](./rich-documents.md) | 0040 文档与码点、身份和 CAS、AI 出站确认、待核对提案、阅读导出、v8 备份 | 已填写 |
 | [一致性检查、问题清单与修改影响追踪](./consistency-check.md) | `consistency.check` 多步任务、事实台账契约、出站边界、问题合并与派生字段、截断告警、证据锚点、备份 v12；`consistency.impact` 两级判定（派生内容过期、评估影响）、确认合并语义、轻量轮询接口、备份 v13 | 已填写 |
+| [全书节奏看板](./pacing-dashboard.md) | `GET /projects/{pid}/analysis/trends` 只读批量聚合（零迁移/零模型调用）、全书分卷与范围筛选、空章指标优先置空与本地 `live` 兜底、多租户 404 与私有任务快照复验、双主题 `pacingBoard` 色板及补跑串行防竞态 | 已填写 |
 | [全文提及与作品笔记](./mention-tracking.md) | 四来源字面索引、歧义/Unicode/原文指纹、双向导航与章节热力图、笔记CAS、世界观别名及备份兼容 | 已填写 |
 | [全书搜索与批量修订](./book-search.md) | 字面搜索、阅读定位、逐项预览、整批撤销与版本冲突 | 已填写 |
 | [AI 批量关系生成](./relationship-generation.md) | 所选 ID 范围、只读草稿与勾选保存、关系/类型并发冲突、事务所有权、任务重开及刷新 | 已填写 |
@@ -89,6 +90,7 @@
 | 章节上下文组装（选角 D4、裁剪顺序） | [story-entities.md](./story-entities.md#场景章节上下文组装选角与裁剪d4) |
 | 章节号平移（`CHAPTER_NO_REFS`）、细纲建章、快照恢复 | [outline.md](./outline.md) |
 | 批量顺序生成（断点、待审核、范围锁、任务内分析） | [batch-generate.md](./batch-generate.md) |
+| 全书节奏看板（`/analysis/trends` 批量聚合、空章置空、权限与私有任务复验、补跑串行刷新） | [pacing-dashboard.md](./pacing-dashboard.md) |
 | 拆书导入（切章与校正、修订号乐观并发、开始导入事务、反推断点 / 暂停 / 跳过、只写空字段） | [book-import.md](./book-import.md) |
 | 项目智能体（工具调用协议、提案确认、效果快照与撤销、续跑） | [agent.md](./agent.md) |
 | Skill 权限与导入格式、生成任务快照、正文组件引用、MCP 适配与安全、动态工具映射、external 提案与中断回收 | [skills-mcp.md](./skills-mcp.md) |
