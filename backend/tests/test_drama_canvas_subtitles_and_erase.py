@@ -36,7 +36,7 @@ from app.services.project_transfer.importer import parse_backup
 from tests.helpers import create_ai_config, create_project, register, task_params, wait_task
 from tests.test_drama_canvas_generation import _enable_drama
 from tests.test_drama_canvas_m5 import _make_wav_bytes
-from tests.test_project_transfer import _backup, _import
+from tests.test_project_transfer import _backup, _import, _without_author_notes
 
 BASE = "/api/v1/plugins/drama"
 HAS_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
@@ -813,7 +813,7 @@ async def test_timeline_backup_v22_roundtrip_remaps_video_audio_and_preserves_su
     assert saved.status_code == 200, saved.text
     saved_timeline = saved.json()["timeline"]
     exported = await _backup(client, project["id"])
-    assert (exported["version"], exported["app_schema"]) == (29, "0100")
+    assert (exported["version"], exported["app_schema"]) == (30, "0101")
     old_row = exported["tables"]["drama_canvases"][0]
     assert old_row["timeline"] == saved_timeline
     restored = await _import(client, exported)
@@ -877,7 +877,7 @@ async def test_legacy_v19_v20_v21_and_v22_missing_or_empty_timeline_import(clien
     ).is_success
     exported = await _backup(client, project["id"])
     for version, missing in [(19, True), (20, True), (21, False), (22, True), (22, False)]:
-        legacy = deepcopy(exported)
+        legacy = _without_author_notes(deepcopy(exported))
         legacy["version"] = version
         if version == 19:
             for table in (

@@ -35,6 +35,12 @@ def task_grant_identity(task_input: Any) -> GrantIdentity | None:
     return invitation, revision
 
 
+def cached_audiobook(task: Task) -> bool:
+    """只有纯拼接任务能让只读成员凭原邀请跟踪、取消自己的导出。"""
+    return (task.kind == "reader.audiobook_export" and isinstance(task.input, dict)
+            and "_project_model" not in task.input and isinstance(task.input.get("_local_media"), dict))
+
+
 def task_requires_owner_ai(task_input: Any) -> bool:
     """任务内服务端绑定是否依赖作者模型授权；破损值保守地视为依赖。
 
@@ -122,10 +128,15 @@ def task_visible_to_actor(
         ProjectCollaborator.user_id == actor_id,
         ProjectCollaborator.status == "accepted",
     )
-    current_editor = and_(ProjectCollaborator.role == "editor", _matching_grant(db))
-    member_rule = current_editor if active_grant_required else or_(
+    local_export = and_(
+        Task.kind == "reader.audiobook_export",
+        cast(Task.input["_local_media"]["project_owner_id"].as_string(), String) == cast(Project.user_id, String),
+        Task.input["_project_model"].as_string().is_(None),
+    )
+    current_grant = and_(or_(ProjectCollaborator.role == "editor", local_export), _matching_grant(db))
+    member_rule = current_grant if active_grant_required else or_(
         Task.status.in_(FINISHED_TASK_STATUSES),
-        and_(Task.status.in_(OPEN_TASK_STATUSES), current_editor),
+        and_(Task.status.in_(OPEN_TASK_STATUSES), current_grant),
     )
     membership = exists(select(ProjectCollaborator.id).where(member_is_current, member_rule).correlate(Project, Task))
     project_rule = exists(select(Project.id).where(

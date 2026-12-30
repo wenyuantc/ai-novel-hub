@@ -25,6 +25,8 @@ from app.models import (
     GenerationLog,
     Outline,
     PlanningUnit,
+    ReaderTtsChapterCue,
+    ReaderTtsSegment,
     RetrievalChunk,
     RevisionBatch,
     RevisionBatchScene,
@@ -70,6 +72,8 @@ _REVIEWED_FKS = frozenset({
     ("chapters", "consistency_impacts", "chapter_id", "id", "CASCADE"),
     ("chapters", "consistency_ledgers", "chapter_id", "id", "CASCADE"),
     ("chapters", "generation_logs", "chapter_id", "id", "SET NULL"),
+    ("chapters", "reader_tts_chapter_cues", "chapter_id", "id", "CASCADE"),
+    ("chapters", "reader_tts_segments", "chapter_id", "id", "SET NULL"),
     ("chapters", "planning_units", "chapter_id", "id", "SET NULL"),
     ("chapters", "revision_batch_scenes", "chapter_id", "id", "SET NULL"),
     ("chapters", "scene_review_analysis_receipts", "chapter_id", "id", "CASCADE"),
@@ -233,6 +237,8 @@ async def ensure_chapter_delete_isolation(db: AsyncSession, project_id: int, cha
             ).exists()
             checks = [
                 _foreign_moves(project_id, batch, scenes),
+                *(select(model.id).where(model.chapter_id.in_(batch), model.project_id.is_distinct_from(project_id))
+                  for model in (ReaderTtsChapterCue, ReaderTtsSegment)),
                 select(AnnotationThread.id).outerjoin(Scene, Scene.id == AnnotationThread.scene_id)
                 .where(or_(AnnotationThread.chapter_id.in_(batch), AnnotationThread.scene_id.in_(scenes)),
                        or_(AnnotationThread.project_id.is_distinct_from(project_id),

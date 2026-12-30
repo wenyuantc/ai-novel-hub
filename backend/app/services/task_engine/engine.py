@@ -58,6 +58,7 @@ from app.services.ai_dispatch import (
 )
 from app.services.collaboration_task_access import (
     GRANT_KEY,
+    cached_audiobook,
     task_grant_identity,
     task_requires_owner_ai,
     task_visible_to_actor,
@@ -183,6 +184,7 @@ _COLLABORATION_QUEUED_CLEANUP_KINDS = frozenset({
     "outline.continue", "outline.expand", "character.generate", "organization.generate", "career.generate",
     "relations.parse", "relations.generate", "wizard.outline", "wizard.characters", "wizard.world", "wizard.careers",
     "agent.turn", "consistency.check", "consistency.impact", "scene.restructure",
+    "reader.tts_synthesize", "reader.audiobook_export",
 })
 # 待审核协作任务在降级/撤权/轮次失效后可由系统受限收尾的类型（E5-a；Agent 待确认轮次 E4-i 裁决 11）：
 # 知识库索引不会暂停，拆书不在白名单。
@@ -1239,7 +1241,7 @@ class TaskEngine:
             ).where(
                 ProjectCollaborator.project_id == task.project_id, ProjectCollaborator.user_id == task.user_id,
             ))).one_or_none()
-        if (member is None or member.status != "accepted" or member.role != "editor"
+        if (member is None or member.status != "accepted" or (member.role != "editor" and not cached_audiobook(task))
                 or (member.invitation_id, member.revision) != grant):
             return "collaboration_revoked"
         if task_requires_owner_ai(payload) and member.allow_owner_ai is not True:

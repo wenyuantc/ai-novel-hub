@@ -111,6 +111,7 @@ EFFECT_TABLES = frozenset(
         "outlines",
         "chapter_plans",
         "chapters",
+        "reader_tts_chapter_cues",
         "scenes",
         "foreshadows",
         "foreshadow_characters",
@@ -168,6 +169,7 @@ _LABELS = {
     "outlines": "大纲",
     "chapter_plans": "细纲",
     "chapters": "章节",
+    "reader_tts_chapter_cues": "章节台词分角",
     "scenes": "场景",
     "planning_unit_characters": "场景角色关联",
     "foreshadows": "伏笔",
@@ -231,6 +233,8 @@ def _columns(rule: TableRule):
                if rule.model is Project else _IGNORED)
     if rule.table == "chapters":
         ignored = ignored | _CHAPTER_RUNTIME_FIELDS
+    if rule.table == "reader_tts_chapter_cues":
+        ignored = ignored | set(rule.exclude)
     return [col for col in table.columns if col.name not in ignored and col.name != "word_count"]
 
 
@@ -1232,6 +1236,8 @@ def _values(rule: TableRule, row: dict) -> dict:
     if rule.table == "projects":
         for key in _PROJECT_RUNTIME_REVISIONS:
             values.pop(key, None)
+    if rule.table == "reader_tts_chapter_cues":
+        values.pop("revision", None)
     if rule.table == "chapters":
         for key in _CHAPTER_RUNTIME_FIELDS:
             values.pop(key, None)

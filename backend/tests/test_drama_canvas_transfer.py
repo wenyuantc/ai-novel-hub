@@ -17,7 +17,7 @@ from app.schemas.transfer import BackupOptions
 from app.services.project_transfer import exporter
 from app.services.project_transfer.importer import parse_backup
 from tests.helpers import create_ai_config, create_project, register
-from tests.test_project_transfer import _backup, _import
+from tests.test_project_transfer import _backup, _import, _without_author_notes
 
 BASE = "/api/v1/plugins/drama"
 
@@ -153,7 +153,7 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
 
     # 2. 导出 v21 备份：含分组、结构与文本结果，不含图片结果和 current_result_id
     exported = await _backup(client, pid)
-    assert (exported["version"], exported["app_schema"]) == (29, "0100")
+    assert (exported["version"], exported["app_schema"]) == (30, "0101")
     tables = exported["tables"]
     assert len(tables["drama_canvases"]) == 1
     assert len(tables["drama_canvas_groups"]) == 1
@@ -254,6 +254,7 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
 
     # 5. 旧版本 v19 / v20 备份（无画布表 / 无分组表）仍可干净导入
     v20 = deepcopy(exported)
+    _without_author_notes(v20)
     v20["version"] = 20
     v20["tables"].pop("drama_canvas_groups", None)
     for node_row in v20["tables"]["drama_canvas_nodes"]:
@@ -265,6 +266,7 @@ async def test_canvas_backup_roundtrip_remaps_refs_excludes_media_and_supports_l
     assert v20_detail["groups"] == [] and len(v20_detail["nodes"]) == 8
 
     v19 = deepcopy(exported)
+    _without_author_notes(v19)
     v19["version"] = 19
     for tbl in (
         "drama_canvases",
@@ -354,7 +356,7 @@ def _normalized_comments(rows, nodes):
 async def test_v23_note_and_all_comment_anchors_roundtrip_preserves_threads_and_timestamps(app, client, system_admin):
     _, pid, cid, old_nodes, _ = await _review_project(app, client, system_admin)
     exported = await _backup(client, pid)
-    assert (exported["version"], exported["app_schema"]) == (29, "0100")
+    assert (exported["version"], exported["app_schema"]) == (30, "0101")
     comments = exported["tables"]["drama_canvas_comments"]
     assert len(comments) == 8
     assert {row["target_type"] for row in comments} == {"canvas", "image", "video", "audio", "node"}
@@ -390,6 +392,7 @@ async def test_v23_note_and_all_comment_anchors_roundtrip_preserves_threads_and_
 async def test_v22_without_notes_or_comments_still_imports(app, client, system_admin):
     _, pid, _, _, _ = await _review_project(app, client, system_admin)
     exported = await _backup(client, pid)
+    _without_author_notes(exported)
     exported["version"] = 22
     exported["app_schema"] = "0089"
     exported["tables"].pop("drama_canvas_comments")

@@ -67,6 +67,9 @@ async def _response(db: DbDep, obj: MediaObject, range_header: str | None, *, do
         "Cache-Control": "private, no-store", "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff",
         "Content-Disposition": "attachment" if download else "inline",
     }
+    if download and obj.source == "reader.audiobook_export":
+        suffix = "m4b" if obj.mime == "audio/mp4" else "mp3"
+        headers["Content-Disposition"] = f'attachment; filename="audiobook.{suffix}"'
     start = end = None
     if range_header is not None:
         start, end = _byte_range(range_header, size)

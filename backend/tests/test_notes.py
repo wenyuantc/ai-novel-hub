@@ -9,6 +9,7 @@ from sqlalchemy import update
 from app.models import ProjectNote
 from tests.helpers import create_project, register
 from tests.rbac_helpers import assign_roles, create_role
+from tests.test_project_transfer import _without_author_notes
 
 
 async def _setup(client):
@@ -234,7 +235,7 @@ async def test_note_flags_backup_v9_roundtrip_v8_defaults_and_rejections(client)
     await client.put(f"{base}/notes/{pinned['id']}/flags", json={"is_pinned": True})
     await client.put(f"{base}/notes/{favorite['id']}/flags", json={"is_favorite": True})
     backup = (await client.get(f"{base}/backup")).json()
-    assert (backup["version"], backup["app_schema"]) == (29, "0100")
+    assert (backup["version"], backup["app_schema"]) == (30, "0101")
     flags = {row["title"]: (row["is_favorite"], row["is_pinned"]) for row in backup["tables"]["project_notes"]}
     assert flags == {"固定": (False, True), "收藏": (True, False), "普通": (False, False)}
 
@@ -251,7 +252,7 @@ async def test_note_flags_backup_v9_roundtrip_v8_defaults_and_rejections(client)
             "file": ("bad.json", json.dumps(bad).encode(), "application/json")})
         assert preview.status_code == 400 and "is_pinned" in json.dumps(preview.json(), ensure_ascii=False), value
 
-    v8 = json.loads(json.dumps(backup))
+    v8 = _without_author_notes(json.loads(json.dumps(backup)))
     v8.update(version=8, app_schema="0040")
     for row in v8["tables"]["project_notes"]:
         del row["is_favorite"], row["is_pinned"]

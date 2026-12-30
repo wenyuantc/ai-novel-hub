@@ -11,6 +11,7 @@ from app.schemas.rich_document_review import ReviewAccept, ReviewIdentity
 from app.schemas.task import TaskClearResult, TaskKind, TaskOut, TaskOutput
 from app.services import authorization_service, project_access, project_ai_config, rich_document_review
 from app.services import task_service as svc
+from app.services.collaboration_task_access import cached_audiobook
 from app.services.task_engine import peer_stream
 from app.services.task_engine.admission import capture_retry_source, prepare_task_admission
 from app.services.task_engine.execution_identity import _TASK_TOKEN_KEY, _TOKEN_KEYS
@@ -91,7 +92,7 @@ async def retry_task(task_id: int, task_key: str, user: CurrentUser, db: DbDep, 
     actor_id = user.id
     original = await svc.get_owned_task(db, actor_id, task_id, expected_task_key=task_key)
     handler = get_handler(original.kind)
-    if (getattr(handler, "admission_preflight_aware", False) is not True
+    if (cached_audiobook(original) or getattr(handler, "admission_preflight_aware", False) is not True
             or original.status not in svc.RETRYABLE_STATUSES):
         return await svc.retry_task(db, engine, actor_id, task_id, expected_task_key=task_key)
 

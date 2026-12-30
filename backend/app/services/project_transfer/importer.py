@@ -53,6 +53,7 @@ from app.models.entities import PROJECT_STATUSES
 from app.schemas import consistency as consistency_schema
 from app.schemas.planning import PLANNING_TONES
 from app.schemas.project import WizardProgress
+from app.schemas.reader_tts import ChapterCloudTtsCuesUpdate, ReaderTtsVoiceIn
 from app.schemas.setting_ai_visibility import MAX_AI_LINKS, StoredAiSettings, legacy_ai_settings
 from app.schemas.setting_categories import normalize_setting_tags
 from app.schemas.setting_fields import DefinitionCreate
@@ -152,6 +153,8 @@ TABLE_LABELS: dict[str, str] = {
     "consistency_ledgers": "事实台账",
     "consistency_issues": "一致性问题",
     "consistency_impacts": "修改影响记录",
+    "reader_tts_voices": "云端朗读音色",
+    "reader_tts_chapter_cues": "章节台词分角",
     "kb_settings": "知识库设置",
     "kb_documents": "知识库文档",
     "outline_snapshots": "大纲快照",
@@ -826,6 +829,14 @@ def _migrate_v28_to_v29(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
+def _migrate_v29_to_v30(data: dict[str, Any]) -> dict[str, Any]:
+    if isinstance(tables := data.get("tables"), dict):
+        if "reader_tts_voices" in tables or "reader_tts_chapter_cues" in tables:
+            raise BadRequestError("旧版备份不支持云端朗读音色与分角配置，请使用原始版本文件")
+        tables.update(reader_tts_voices=[], reader_tts_chapter_cues=[])
+    return data
+
+
 def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
     """按版本逐级升级到当前版本。"""
     # 必须先检查原始文件，不能让较早的迁移把未来资料静默丢弃。
@@ -889,6 +900,7 @@ def migrate(data: dict[str, Any], version: int) -> dict[str, Any]:
         26: _migrate_v26_to_v27,
         27: _migrate_v27_to_v28,
         28: _migrate_v28_to_v29,
+        29: _migrate_v29_to_v30,
     }
     while version < VERSION:
         data = steps[version](data)
@@ -1075,6 +1087,26 @@ def _check_refs(backup: Backup, errors: _Errors) -> None:
                     errors.add(f"{name}第 {i} 行的 {col} 引用了不存在的{label(target)} #{v}")
             if rule.table == "chapters" and row.get("style_ref") is not None and row["style_ref"] not in refs:
                 errors.add(f"{name}第 {i} 行引用的风格 {row['style_ref']} 不在 styles 中")
+
+
+def _check_reader_tts(tables, errors: _Errors) -> None:
+    speakers, chapters = set(), set()
+    for row in tables["reader_tts_voices"]:
+        try:
+            voice = ReaderTtsVoiceIn.model_validate({k: row[k] for k in ReaderTtsVoiceIn.model_fields if k in row})
+            if voice.speaker in speakers or voice.speaker != row["speaker"] or voice.voice_id != row["voice_id"]:
+                raise ValueError
+            speakers.add(voice.speaker)
+        except ValueError:
+            errors.add("云端朗读音色无效或角色重复")
+    for row in tables["reader_tts_chapter_cues"]:
+        try:
+            ChapterCloudTtsCuesUpdate(content_hash=row["content_hash"], cues=row.get("cues", []))
+            if row["chapter_id"] in chapters:
+                raise ValueError
+            chapters.add(row["chapter_id"])
+        except ValueError:
+            errors.add("章节台词分角无效或重复")
 
 
 def _check_community_plugin_kv(rows: list[dict[str, Any]], errors: _Errors) -> None:
@@ -1614,7 +1646,8 @@ def parse_backup(raw: bytes | bytearray) -> Backup:
     for table in ("setting_timelines", "setting_text_fields", "setting_progressions",
                   *FIELD_TABLES, *CATEGORY_TABLES, *PLANNING_TABLES, "setting_ai_links", "scenes",
                   "scene_documents", "scene_sections", "scene_markers", "scene_moves", *SERIALIZATION_TABLES,
-                  *ANNOTATION_TABLES, *TIMELINE_TABLES, "community_plugin_kv"):
+                  *ANNOTATION_TABLES, *TIMELINE_TABLES, "community_plugin_kv",
+                  "reader_tts_voices", "reader_tts_chapter_cues"):
         if table not in tables or tables[table] is None:
             errors.add(f"备份缺少核心表 {table}")
     _check_rows(PROJECT_RULE, [project], errors)
@@ -1657,6 +1690,7 @@ def parse_backup(raw: bytes | bytearray) -> Backup:
         thumbnails=thumbnail_data,
     )
     _check_refs(backup, errors)
+    _check_reader_tts(backup.tables, errors)
     _check_community_plugin_kv(backup.tables.get("community_plugin_kv", []), errors)
     errors.raise_if_any()
     for validate in transfer_catalog().validators:

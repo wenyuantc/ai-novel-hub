@@ -51,6 +51,7 @@ from app.services import (
     ai_dispatch,
     ai_usage_recording,
     chapter_claim,
+    project_access,
     project_ai_config,
     project_lifecycle,
     scene_ai_context,
@@ -64,10 +65,22 @@ from app.services.ai_dispatch import (
     require_visibility_stamp,
 )
 from app.services.authorization_service import AuthenticatedActor, require_authenticated, require_authenticated_for_send
-from app.services.collaboration_task_access import GRANT_KEY
+from app.services.collaboration_task_access import GRANT_KEY, task_grant_identity
 from app.services.task_engine import execution_identity
 
+
+@dataclass(frozen=True, slots=True)
+class CachedAudiobookBinding:
+    """仅凭 export 权限校验纯拼接任务的写入和订阅，永远不能构造模型或发起请求。"""
+
+    actor_id: int
+    project_id: int
+    project_owner_id: int
+    grant_identity: tuple[str, int] | None
+
+
 type ModelBinding = project_ai_config.ResolvedProjectModel | project_ai_config.ResolvedSharedEmbedding
+type TaskBinding = ModelBinding | CachedAudiobookBinding
 type AfterVerify = Callable[[], Awaitable[None]]
 type HttpSourceVerify = Callable[[AsyncSession], Awaitable[None]]
 MODEL_KEY = "_project_model"
@@ -341,7 +354,7 @@ def _checked_binding(binding: ModelBinding) -> None:
         raise CollaborationSendBlocked()
 
 
-def _matches_task_binding(payload: object, binding: ModelBinding, *, legacy_owner_index: bool = False) -> bool:
+def _matches_task_binding(payload: object, binding: TaskBinding, *, legacy_owner_index: bool = False) -> bool:
     """可信 Task 行内的独立 grant 和模型绑定必须与本执行体的原绑定一致。
 
     ``legacy_owner_index`` 仅供 kb.index：作者文档/重建/旧记忆任务不在 Task 中冻结选择，接受作者本人
@@ -349,6 +362,10 @@ def _matches_task_binding(payload: object, binding: ModelBinding, *, legacy_owne
     """
     if type(payload) is not dict:
         return False
+    if type(binding) is CachedAudiobookBinding:
+        return (payload.get("_local_media") == {"project_owner_id": binding.project_owner_id}
+                and MODEL_KEY not in payload and EMBEDDING_KEY not in payload
+                and task_grant_identity(payload) == binding.grant_identity)
     expected = {
         "actor_id": binding.actor_id, "project_id": binding.project_id, "project_owner_id": binding.project_owner_id,
     }
@@ -389,6 +406,15 @@ async def _lock_active_project(db: AsyncSession, project_id: int) -> None:
 
 
 async def require_model_bindings(db, primary, extras, *, cipher, allow_private, write=False) -> None:
+    if type(primary) is CachedAudiobookBinding:
+        project = await project_access.require_project(
+            db, primary.actor_id, primary.project_id, "export", grant_identity=primary.grant_identity,
+        )
+        if extras or project.user_id != primary.project_owner_id or (
+            (primary.actor_id == primary.project_owner_id) != (primary.grant_identity is None)
+        ):
+            raise CollaborationSendBlocked()
+        return
     # 多绑定不能先锁文本配置行再等向量配置选择门禁，否则与配置写入的门禁→行锁顺序相反。
     for owner_id in sorted({primary.actor_id, primary.project_owner_id}):
         await ai_config_service.lock_config_owner(db, owner_id, write=False)
@@ -473,7 +499,7 @@ def _batch_attempt_state(
 
 
 async def _check_task(
-    db: AsyncSession, expected: execution_identity.TaskExecutionIdentity, binding: ModelBinding,
+    db: AsyncSession, expected: execution_identity.TaskExecutionIdentity, binding: TaskBinding,
     attempt: BatchAttemptIdentity | None, *, write: bool = False, analysis_execution: object = None,
     analysis_pending: object = None, analysis_reference: object = None, streaming: bool = False,
 ) -> None:
@@ -564,7 +590,7 @@ def _same_time(first: datetime, second: datetime) -> bool:
 
 
 def _matches_chapter_identity(
-    chapter: chapter_claim.ChapterClaim, task: execution_identity.TaskExecutionIdentity, binding: ModelBinding,
+    chapter: chapter_claim.ChapterClaim, task: execution_identity.TaskExecutionIdentity, binding: TaskBinding,
     scene: scene_ai_context.SceneContextStamp | None,
 ) -> bool:
     return (
@@ -592,7 +618,7 @@ class SendGuard:
     """一次执行的固定绑定；不要记录或向客户端序列化本对象。"""
 
     _actor: AuthenticatedActor
-    _binding: ModelBinding
+    _binding: TaskBinding
     _stamp: VisibilityStamp
     _cipher: SecretCipher
     _allow_private: bool
@@ -631,6 +657,8 @@ class SendGuard:
         raise CollaborationSendBlocked()
 
     async def _verify_locked(self, db: AsyncSession, *, preflight: bool) -> None:
+        if type(self._binding) is CachedAudiobookBinding:
+            raise CollaborationSendBlocked()
         await _lock_active_project(db, self._binding.project_id)
         # 调用方可能还在检查缓存命中；锁后再次校验才能避免预检与项目锁之间的代次变化。
         await require_visibility_stamp(db, self._stamp)
@@ -1109,7 +1137,7 @@ class SendGuard:
         """
         failure: VisibilityPolicyError
         try:
-            if (not _trusted_factory(factory) or self._publication_only
+            if (not _trusted_factory(factory) or self._publication_only or type(self._binding) is CachedAudiobookBinding
                     or (type(self._binding) is project_ai_config.ResolvedProjectModel
                         and self._binding.model_type in ("video", "lip_sync"))):
                 # 视频与对口型只复用原执行写入/发布围栏；真实厂商发送走 external_jobs 独立协议。
@@ -1460,7 +1488,7 @@ def _check_analysis_identity(
 
 
 def _check_extra_bindings(
-    task: execution_identity.TaskExecutionIdentity | None, binding: ModelBinding, extras: tuple[ModelBinding, ...],
+    task: execution_identity.TaskExecutionIdentity | None, binding: TaskBinding, extras: tuple[ModelBinding, ...],
 ) -> None:
     if type(extras) is not tuple or len(extras) > 1:
         raise CollaborationSendBlocked()
@@ -1590,7 +1618,7 @@ def _check_entity_sources(task: execution_identity.TaskExecutionIdentity | None,
 
 
 def _check_embedding_inputs(
-    task: execution_identity.TaskExecutionIdentity | None, binding: ModelBinding, snapshots: object,
+    task: execution_identity.TaskExecutionIdentity | None, binding: TaskBinding, snapshots: object,
 ) -> None:
     if task is None or task.kind != "kb.index":
         if snapshots is not None:
@@ -1610,7 +1638,7 @@ def _check_embedding_inputs(
 
 
 def _make(
-    actor: AuthenticatedActor, binding: ModelBinding, stamp: VisibilityStamp, *, cipher: SecretCipher,
+    actor: AuthenticatedActor, binding: TaskBinding, stamp: VisibilityStamp, *, cipher: SecretCipher,
     allow_private: bool, task: execution_identity.TaskExecutionIdentity | None,
     chapter: chapter_claim.ChapterClaim | None, batch_attempt: BatchAttemptIdentity | None,
     analysis_execution: object, analysis_pending: object, analysis_reference: object,
@@ -1635,7 +1663,11 @@ def _make(
             raise CollaborationSendBlocked()
         if publication_only and resume is not None and resume_epoch is None:
             raise CollaborationSendBlocked()
-        _checked_binding(binding)
+        if type(binding) is CachedAudiobookBinding:
+            if task is None or task.kind != "reader.audiobook_export" or extra_bindings:
+                raise CollaborationSendBlocked()
+        else:
+            _checked_binding(binding)
         actor_id = actor.id
         if (not _positive(actor_id) or actor_id != binding.actor_id or not isinstance(stamp, VisibilityStamp)
                 or type(allow_private) is not bool):
@@ -1723,7 +1755,7 @@ def for_http(
 
 
 def for_task(
-    task: execution_identity.TaskExecutionIdentity, binding: ModelBinding, stamp: VisibilityStamp, *,
+    task: execution_identity.TaskExecutionIdentity, binding: TaskBinding, stamp: VisibilityStamp, *,
     cipher: SecretCipher,
     allow_private: bool = False, scene: scene_ai_context.SceneContextStamp | None = None,
     chapter: chapter_claim.ChapterClaim | None = None,

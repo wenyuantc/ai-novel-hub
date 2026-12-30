@@ -29,6 +29,8 @@ CoreTaskKind = Literal[
     "book.import",
     "consistency.check",
     "consistency.impact",
+    "reader.tts_synthesize",
+    "reader.audiobook_export",
     "scene.restructure",
 ]
 

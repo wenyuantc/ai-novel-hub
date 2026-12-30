@@ -22,6 +22,7 @@ from app.services import ai_config_service, ai_dispatch, authorization_service, 
 from app.services.authorization_service import AuthenticatedActor
 from app.services.collaboration_task_access import (
     GrantIdentity,
+    cached_audiobook,
     owner_ai_allowed,
     task_grant_identity,
     task_requires_owner_ai,
@@ -182,7 +183,9 @@ async def _capture_stream_binding(db: AsyncSession, task: Task, actor: Authentic
             member_grant = task_grant_identity({"_collaboration_grant": {
                 "invitation_id": member.invitation_id, "revision": member.revision,
             }})
-            if member_grant is None or (active and (member.role != "editor" or task_grant != member_grant)):
+            if member_grant is None or (active and (
+                (member.role != "editor" and not cached_audiobook(task)) or task_grant != member_grant
+            )):
                 raise NotFoundError("任务不存在")
     # 首次读与成员读取之间也可能改变，不能把新任务实例替换进原请求。
     current = await task_service.get_owned_task(db, actor.id, task.id, expected_task_key=task_key)
@@ -275,7 +278,8 @@ async def _task_frame_lease(
                     ProjectCollaborator.invitation_id == binding.member_grant[0],
                     ProjectCollaborator.revision == binding.member_grant[1],
                 ).with_for_update(read=True))
-                if member is None or (binding.active_grant_required and member.role != "editor"):
+                if member is None or (binding.active_grant_required and member.role != "editor"
+                                      and not cached_audiobook(task)):
                     raise NotFoundError("任务不存在")
                 # E5-f：活动协作订阅依赖作者模型时，锁内直接核对当前 allow_owner_ai（不只依赖成员轮次递增）。
                 if (binding.active_grant_required and task_requires_owner_ai(task.input)

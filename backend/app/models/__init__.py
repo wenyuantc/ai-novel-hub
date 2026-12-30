@@ -86,6 +86,13 @@ from app.models.project_import_preview import ProjectImportPreview, ProjectImpor
 from app.models.prompt_components import PromptComponent
 from app.models.publication_terms import PublicationTerms
 from app.models.rbac import AuthorizationState, Role, UserQuota, UserRole
+from app.models.reader_tts import (
+    ReaderAudiobookExport,
+    ReaderTtsChapterCue,
+    ReaderTtsSegment,
+    ReaderTtsSetting,
+    ReaderTtsVoice,
+)
 from app.models.rich_document import (
     SceneDocumentMeta,
     SceneMarker,
@@ -192,6 +199,11 @@ __all__ = [
     "Outline",
     "OutlineSnapshot",
     "Project",
+    "ReaderAudiobookExport",
+    "ReaderTtsChapterCue",
+    "ReaderTtsSegment",
+    "ReaderTtsSetting",
+    "ReaderTtsVoice",
     "ProjectCover",
     "ProjectCollaborator",
     "ProjectImportPreview",

@@ -9,11 +9,13 @@ import re
 import shutil
 import struct
 import unicodedata
+import wave
 from collections.abc import Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 from app.core.errors import BadRequestError
 
@@ -44,14 +46,14 @@ def require_available(*, settings=None) -> None:
     binary("ffprobe", settings=settings)
 
 
-async def _drain(reader) -> bytes:
+async def _drain(reader, limit: int = _MAX_OUTPUT) -> bytes:
     if reader is None:
         return b""
     result = bytearray()
     while chunk := await reader.read(8192):
         result.extend(chunk)
-        if len(result) > _MAX_OUTPUT:
-            del result[:-_MAX_OUTPUT]
+        if len(result) > limit:
+            del result[:-limit]
     return bytes(result)
 
 
@@ -84,7 +86,9 @@ async def _run(name: str, args: Sequence[str], *, deadline: float = 1800, settin
         )
     except OSError as exc:
         raise FfmpegError("无法启动视频处理程序，请检查 FFmpeg 安装与执行权限") from exc
-    output = asyncio.create_task(_drain(process.stdout))
+    # 一百章的 UTF-8 章名和时间码可能超过默认 64 KiB，仍保持有界读取。
+    limit = 256 * 1024 if name == "ffprobe" and "-show_chapters" in args else _MAX_OUTPUT
+    output = asyncio.create_task(_drain(process.stdout, limit))
     errors = asyncio.create_task(_drain(process.stderr))
     try:
         try:
@@ -96,6 +100,8 @@ async def _run(name: str, args: Sequence[str], *, deadline: float = 1800, settin
         if code:
             diagnostic = stderr.decode("utf-8", errors="replace")
             logger.warning("%s failed (exit=%s): %s", name, code, diagnostic[-4096:])
+            if "-vn" in args:
+                raise FfmpegError("音频处理失败，请检查句段文件和 FFmpeg 音频编码器", stderr=diagnostic)
             raise FfmpegError(
                 "视频处理失败，请检查分镜视频是否完整以及 FFmpeg 是否支持 H.264/AAC", stderr=diagnostic,
             )
@@ -956,3 +962,228 @@ async def interpolate_video_frames(
     except BaseException:
         await asyncio.shield(asyncio.to_thread(Path(target_abs).unlink, missing_ok=True))
         raise
+
+
+@dataclass(frozen=True)
+class AudiobookChapterMark:
+    chapter_id: int
+    chapter_no: int
+    title: str
+    start_ms: int
+    end_ms: int
+
+
+@dataclass(frozen=True)
+class AudiobookSubtitleEntry:
+    start_ms: int
+    end_ms: int
+    text: str
+    speaker: str | None = None
+
+
+@dataclass(frozen=True)
+class AudiobookSegment:
+    path: Path
+    text: str
+    paragraph_start: int
+    speaker: str | None = None
+
+
+@dataclass(frozen=True)
+class AudiobookChapterAudio:
+    chapter_id: int
+    chapter_no: int
+    title: str
+    segments: Sequence[AudiobookSegment]
+
+
+@dataclass(frozen=True)
+class AudiobookRenderResult:
+    duration_ms: int
+    chapter_marks: list[AudiobookChapterMark]
+    entries: list[AudiobookSubtitleEntry]
+
+
+def _single_line(value: str) -> str:
+    return " ".join(value.replace("\x00", "").splitlines())
+
+
+def escape_ffmetadata(value: str) -> str:
+    return re.sub(r"[\\=;#]", lambda m: "\\" + m[0], _single_line(value))
+
+
+def build_ffmetadata(book_title: str, chapters: Sequence[AudiobookChapterMark]) -> str:
+    lines = [";FFMETADATA1", "title=" + escape_ffmetadata(book_title)]
+    for chapter in chapters:
+        lines.extend(["[CHAPTER]", "TIMEBASE=1/1000", f"START={chapter.start_ms}", f"END={chapter.end_ms}",
+                      "title=" + escape_ffmetadata(chapter.title)])
+    # 旧版 FFmpeg 即使遇到双反斜杠也会吞掉下一行。保留一个空行，隔离下一个章节头。
+    return "".join(line + ("\n\n" if line.endswith("\\") else "\n") for line in lines)
+
+
+def _subtitle_line(entry: AudiobookSubtitleEntry, include_speaker: bool) -> str:
+    named = entry.speaker and entry.speaker not in {"@narrator", "@dialogue"}
+    prefix = f"【{_single_line(entry.speaker)}】" if include_speaker and named else ""
+    return prefix + _single_line(entry.text).strip()
+
+
+def _srt_timestamp(ms: int) -> str:
+    return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
+
+
+def build_srt_subtitles(entries: Sequence[AudiobookSubtitleEntry], *, include_speaker: bool = True) -> str:
+    return "\n".join(
+        f"{i}\n{_srt_timestamp(e.start_ms)} --> {_srt_timestamp(e.end_ms)}\n{_subtitle_line(e, include_speaker)}\n"
+        for i, e in enumerate(entries, 1)
+    )
+
+
+def _lrc_timestamp(ms: int) -> str:
+    return f"[{ms // 60000:02}:{ms // 1000 % 60:02}.{ms % 1000 // 10:02}]"
+
+
+def build_lrc_subtitles(
+    entries: Sequence[AudiobookSubtitleEntry], *, book_title: str, chapters: Sequence[AudiobookChapterMark],
+    include_speaker: bool = True,
+) -> str:
+    lines = [f"[ti:{_single_line(book_title).replace(']', '］')}]"]
+    next_chapter = 0
+    for entry in entries:
+        while next_chapter < len(chapters) and chapters[next_chapter].start_ms <= entry.start_ms:
+            chapter = chapters[next_chapter]
+            # 章标题不占用首句时间码，避免播放器将同一时间的两行互相覆盖。
+            lines.append(f"【{_single_line(chapter.title)}】")
+            next_chapter += 1
+        lines.append(_lrc_timestamp(entry.start_ms) + _subtitle_line(entry, include_speaker))
+    return "\n".join(lines) + "\n"
+
+
+async def probe_audiobook_metadata(path: str | Path, *, settings=None) -> dict:
+    raw = await _run("ffprobe", [
+        "-show_entries", "format=duration:stream=codec_type,codec_name:chapter=start_time,end_time:chapter_tags=title",
+        "-show_chapters", "-of", "json", await asyncio.to_thread(os.path.abspath, path),
+    ], deadline=60, settings=settings)
+    try:
+        info = json.loads(raw)
+        info["duration_ms"] = round(float(info["format"]["duration"]) * 1000)
+        kinds = {stream["codec_type"] for stream in info["streams"]}
+        if info["duration_ms"] <= 0 or "audio" not in kinds or "video" in kinds:
+            raise ValueError
+        for mark in info.get("chapters", []):
+            mark["start_ms"] = round(float(mark["start_time"]) * 1000)
+            mark["end_ms"] = round(float(mark["end_time"]) * 1000)
+            mark["title"] = mark["tags"]["title"]
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
+        raise FfmpegError("无法读取有声书音轨、时长或章节书签") from exc
+    return info
+
+
+_AUDIO_RATE = 44100
+
+
+def _silence(path: Path, frames: int) -> None:
+    with wave.open(str(path), "wb") as out:
+        out.setparams((1, 2, _AUDIO_RATE, 0, "NONE", ""))
+        out.writeframes(bytes(2 * frames))
+
+
+def _wav_frames(path: Path) -> int:
+    with wave.open(str(path), "rb") as audio:
+        frames = audio.getnframes()
+        if frames <= 0:
+            raise FfmpegError("句段音频为空，无法生成有声书")
+        return frames
+
+
+async def _mp3_encoder(settings) -> str:
+    encoders = await _run("ffmpeg", ["-encoders"], deadline=30, settings=settings)
+    available = set(re.findall(rb"^\s*A\S{5}\s+(\w+)\s", encoders, re.M))
+    for name in ("libmp3lame", "libshine", "mp3", "mp3_mf"):
+        if name.encode() in available:
+            return name
+    raise FfmpegError("当前 FFmpeg 缺少 MP3 编码器，请使用包含 libmp3lame 的版本")
+
+
+async def render_audiobook(
+    chapters_audio: Sequence[AudiobookChapterAudio], out_path: str | Path, *, book_title: str,
+    output_format: Literal["mp3", "m4b"], sentence_pause_ms: int = 220, paragraph_pause_ms: int = 480,
+    chapter_pause_ms: int = 1000, settings=None,
+) -> AudiobookRenderResult:
+    if not chapters_audio or any(not chapter.segments for chapter in chapters_audio):
+        raise FfmpegError("所选章节缺少可用的句段音频")
+    if output_format not in ("mp3", "m4b") or min(sentence_pause_ms, paragraph_pause_ms, chapter_pause_ms) < 0:
+        raise FfmpegError("有声书格式或停顿时长无效")
+    target = Path(await asyncio.to_thread(os.path.abspath, out_path))
+    marks: list[AudiobookChapterMark] = []
+    entries: list[AudiobookSubtitleEntry] = []
+    # 按解码出的实际 PCM 样本累加，仅在产生时间码时取整，避免长书上逐句漂移。
+    samples = 0
+
+    def timestamp() -> int:
+        return round(samples * 1000 / _AUDIO_RATE)
+
+    async with temporary_directory(prefix="reader-audio-", directory=target.parent) as work:
+        files: list[str] = []
+        normalized: dict[Path, tuple[str, int]] = {}
+        silence: dict[int, str] = {}
+        for number, chapter in enumerate(chapters_audio):
+            start = timestamp()
+            for index, segment in enumerate(chapter.segments):
+                if segment.path not in normalized:
+                    wav = work / f"{len(files)}.wav"
+                    await _run("ffmpeg", [
+                        "-y", "-i", await asyncio.to_thread(os.path.abspath, segment.path),
+                        "-map", "0:a:0", "-vn", "-ar", "44100", "-ac", "1", "-c:a", "pcm_s16le", str(wav),
+                    ], settings=settings)
+                    normalized[segment.path] = wav.name, await asyncio.to_thread(_wav_frames, wav)
+                name, frames = normalized[segment.path]
+                files.append(name)
+                begin = timestamp()
+                samples += frames
+                entries.append(AudiobookSubtitleEntry(begin, timestamp(), segment.text, segment.speaker))
+                if index + 1 < len(chapter.segments):
+                    same = segment.paragraph_start == chapter.segments[index + 1].paragraph_start
+                    pause = sentence_pause_ms if same else paragraph_pause_ms
+                else:
+                    pause = chapter_pause_ms if number + 1 < len(chapters_audio) else 0
+                if pause:
+                    frames = round(pause * _AUDIO_RATE / 1000)
+                    if frames not in silence:
+                        wav = work / f"{len(files)}.wav"
+                        await asyncio.to_thread(_silence, wav, frames)
+                        silence[frames] = wav.name
+                    files.append(silence[frames])
+                    samples += frames
+            marks.append(AudiobookChapterMark(chapter.chapter_id, chapter.chapter_no, _single_line(chapter.title),
+                                              start, timestamp()))
+        listing = work / "list.txt"
+        await asyncio.to_thread(listing.write_text, "".join(f"file '{name}'\n" for name in files), encoding="ascii")
+        args = ["-y", "-f", "concat", "-safe", "1", "-i", str(listing)]
+        if output_format == "m4b":
+            metadata = work / "meta.txt"
+            await asyncio.to_thread(metadata.write_text, build_ffmetadata(book_title, marks), encoding="utf-8")
+            args += ["-f", "ffmetadata", "-i", str(metadata), "-map", "0:a", "-map_metadata", "1", "-map_chapters", "1"]
+            # 旧版读取续行后会多保留一个换行，使用独立的 metadata 参数恢复原值。
+            for index, mark in enumerate(marks):
+                if mark.title.endswith("\\"):
+                    args += [f"-metadata:c:{index}", f"title={mark.title}"]
+            if book_title.endswith("\\"):
+                args += ["-metadata", f"title={_single_line(book_title)}"]
+            # 与媒体服务的 ftyp 魔数识别一致，纯音频 MP4 使用 M4B 主品牌。
+            codec = ["-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", "-brand", "M4B ", "-f", "mp4"]
+        else:
+            encoder = await _mp3_encoder(settings)
+            codec = ["-c:a", encoder, *(["-q:a", "4"] if encoder == "libmp3lame" else ["-b:a", "128k"]), "-f", "mp3"]
+        await _run("ffmpeg", [*args, "-vn", "-ar", "44100", "-ac", "1", *codec, str(target)], settings=settings)
+    info = await probe_audiobook_metadata(target, settings=settings)
+    # MP3 的编码延迟和尾帧填充会令容器略长；字幕止于实际语音结束。
+    if abs(info["duration_ms"] - timestamp()) > 80:
+        raise FfmpegError("有声书总时长与句段时间轴不符")
+    if output_format == "m4b":
+        chapters = info.get("chapters", [])
+        if len(chapters) != len(marks) or any(
+            c["title"] != m.title or abs(c["start_ms"] - m.start_ms) > 1 or abs(c["end_ms"] - m.end_ms) > 1
+            for c, m in zip(chapters, marks, strict=True)
+        ):
+            raise FfmpegError("有声书章节书签与句段时间轴不符")
+    return AudiobookRenderResult(info["duration_ms"], marks, entries)

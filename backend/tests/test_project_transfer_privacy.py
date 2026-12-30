@@ -170,6 +170,10 @@ async def test_imported_backup_cannot_forge_model_provenance(app, client, make_c
     response = await client.get(f"/api/v1/projects/{project['id']}/backup", params={"logs": "true"})
     assert response.status_code == 200, response.text
     backup = response.json()
+    if version == 8:
+        from tests.test_project_transfer import _without_author_notes
+
+        _without_author_notes(backup)
     backup["version"] = version
     log = backup["tables"]["generation_logs"][0]
     log["model_source"] = "actor"

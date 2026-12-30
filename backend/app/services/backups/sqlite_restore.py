@@ -117,6 +117,58 @@ def _check_author_notes(db: sqlite3.Connection, revision: int) -> None:
             raise ValueError("快照的连载定稿表缺少 AUTOINCREMENT 属性")
 
 
+_READER_REVISION = "0101"
+_READER_COLUMNS = {
+    "reader_tts_voices": "id project_id speaker voice_id voice_label speed emotion created_at updated_at",
+    "reader_tts_chapter_cues": "id project_id chapter_id content_hash cues revision created_at updated_at",
+    "reader_tts_settings": "project_id audio_config_id sentence_pause_ms paragraph_pause_ms revision updated_at",
+    "reader_tts_segments": (
+        "id project_id chapter_id segment_hash media_object_id mime_type duration_ms char_count "
+        "provider model voice_id created_at"
+    ),
+    "reader_audiobook_exports": (
+        "id project_id created_by_user_id task_id title format status chapter_ids chapter_marks audio_object_id "
+        "duration_ms include_speaker_in_subtitles srt_text lrc_text error_detail created_at updated_at"
+    ),
+}
+_READER_CHECKS = {
+    "reader_tts_voices": {"speed": "speed >= 0.5 AND speed <= 2.0"},
+    "reader_tts_chapter_cues": {"revision": "revision >= 0"},
+    "reader_tts_settings": {
+        "sentence_pause_ms": "sentence_pause_ms >= 0 AND sentence_pause_ms <= 2000",
+        "paragraph_pause_ms": "paragraph_pause_ms >= 0 AND paragraph_pause_ms <= 3000",
+        "revision": "revision >= 0",
+    },
+    "reader_tts_segments": {"duration_ms": "duration_ms > 0", "char_count": "char_count > 0"},
+    "reader_audiobook_exports": {
+        "format": "format IN ('mp3','m4b')",
+        "status": "status IN ('queued','running','succeeded','failed','cancelled')",
+    },
+}
+
+
+def _check_reader_tts(db: sqlite3.Connection, revision: int) -> None:
+    expected = revision >= int(_READER_REVISION)
+    for table, checks in _READER_CHECKS.items():
+        row = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone()
+        if bool(row) != expected:
+            raise ValueError(f"快照的阅读器云端配音表 {table} 与迁移版本不一致")
+        if not expected:
+            continue
+        ddl = re.sub(r"/\*.*?\*/|--[^\n]*", " ", row[0], flags=re.S)
+        actual = {column[1] for column in db.execute(f"PRAGMA table_info({table})")}
+        if not set(_READER_COLUMNS[table].split()) <= actual:
+            raise ValueError(f"快照的 {table} 字段不完整")
+        for suffix, expression in checks.items():
+            body = _extract_named_check(ddl, f"ck_{table}_{suffix}")
+            if not body or re.sub(r"\s+", "", body) != expression.replace(" ", ""):
+                raise ValueError(f"快照的 {table} 约束 {suffix} 与迁移版本不一致")
+        if table in {"reader_tts_segments", "reader_audiobook_exports"} and not re.search(
+            r"\bPRIMARY\s+KEY\s+AUTOINCREMENT\b", ddl, re.I
+        ):
+            raise ValueError(f"快照的 {table} 缺少 AUTOINCREMENT 属性")
+
+
 def _snapshot_revision(path: Path) -> str:
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
@@ -130,6 +182,7 @@ def _snapshot_revision(path: Path) -> str:
         if len(versions) != 1 or not isinstance(revision := versions[0][0], str) or not revision.isdecimal():
             raise ValueError("无法识别快照的迁移版本")
         _check_author_notes(db, int(revision))
+        _check_reader_tts(db, int(revision))
         if int(revision) >= 87 and {"drama_canvas_nodes", "drama_canvas_results"} <= tables:
             nodes_ddl = db.execute(
                 "SELECT sql FROM sqlite_schema WHERE type='table' AND name='drama_canvas_nodes'"

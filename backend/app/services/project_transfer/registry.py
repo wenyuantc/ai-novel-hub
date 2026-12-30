@@ -51,6 +51,8 @@ from app.models import (
     OutlineSnapshot,
     Project,
     ProjectNote,
+    ReaderTtsChapterCue,
+    ReaderTtsVoice,
     Relationship,
     RelationshipHistory,
     RelationshipType,
@@ -105,6 +107,9 @@ OPTIONS: tuple[Option, ...] = ("versions", "snapshots", "generation_logs", "insp
 # 与项目相关、但不导出的表（理由见值）。
 # book_imports（拆书解析记录）只引用 users、与任何项目都无关，不在这张注册表的范围内（反射测试也不会把它算进来）
 NOT_EXPORTED: dict[str, str] = {
+    "reader_tts_settings": "依赖本实例的音频模型选择",
+    "reader_tts_segments": "云端朗读音频缓存在本实例媒体存储中",
+    "reader_audiobook_exports": "有声书文件与导出任务仅在本实例有效",
     "ai_external_jobs": "厂商任务号与用量记录只归属原部署",
     "media_objects": "媒体文件及元数据不随单书备份迁移",
     "notifications": "个人收件箱记录本实例事件和协作授权轮次，不随单书迁移",
@@ -308,6 +313,11 @@ RULES: tuple[TableRule, ...] = (
         # 单书导入不能继承旧书的生成占用或并发版本。
         exclude=("content_revision", "author_note_revision", "generation_claim_key", "generation_claim_task_key",
                  "generation_claim_prev_status"),
+    ),
+    TableRule("reader_tts_voices", ReaderTtsVoice, _own(ReaderTtsVoice), fill=_P),
+    TableRule(
+        "reader_tts_chapter_cues", ReaderTtsChapterCue, _own(ReaderTtsChapterCue), fill=_P,
+        fk={"chapter_id": "chapters"}, exclude=("revision",), json_plain=("cues",),
     ),
     TableRule("serialization_goals", SerializationGoal, _own(SerializationGoal), fill=_P, exclude=("revision",)),
     TableRule(

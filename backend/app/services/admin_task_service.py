@@ -37,13 +37,15 @@ KIND_LABELS = {
     "ai.video_probe": "视频测试生成",
     "chapter.batch": "批量生成", "kb.index": "建索引", "book.import": "拆书反推", "agent.turn": "项目智能体",
     "consistency.check": "一致性检查", "consistency.impact": "修改影响评估",
+    "reader.tts_synthesize": "阅读器语音合成", "reader.audiobook_export": "有声书导出",
     "scene.restructure": "场景拆并建议",
 }
 # 只允许完全匹配的内部固定文案，绝不截断后透传任意原始阶段。
 SAFE_STAGES = frozenset((*STAGE_LABELS.values(), "调用工具", "写入设定", "排队深度分析", "提取写作风格",
-                         "汇总设定", "从中断处继续", "比对准备中", "合并问题",
+                         "正在拼接有声书", "汇总设定", "从中断处继续", "比对准备中", "合并问题",
                          "抽取本章事实", "判定事实变化", "查找受影响章节", "保存评估结果"))
 NUMERIC_STAGES = (
+    re.compile(r"正在合成第 [0-9]+/[0-9]+ 句"),
     re.compile(r"字数不足，自动续写第 [1-2] 轮"),
     re.compile(r"第 [0-9]{1,8}/[0-9]{1,8} 章 · (?:生成中|分析中|生成失败，第 [0-9]{1,2} 次重试)"),
     re.compile(r"等待确认 [0-9]{1,8} 项修改"),

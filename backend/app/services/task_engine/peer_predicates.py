@@ -22,14 +22,15 @@ from app.services import (
 )
 from app.services import entity_ai_service as entities
 from app.services.authorization_service import AuthenticatedActor, require_authenticated_for_send
-from app.services.collaboration_task_access import GRANT_KEY, task_grant_identity
+from app.services.collaboration_task_access import GRANT_KEY, cached_audiobook, task_grant_identity
 from app.services.task_engine.execution_identity import require_live_worker
 from app.services.task_engine.peer_protocol import digest
 from app.services.task_engine.stream_lease import require_task_stream_physical_lease
 
 _SINGLE = {"chapter.generate", "chapter.polish", "chapter.revise"}
 _ENTITY = {"character.generate", "organization.generate", "career.generate", "relations.generate", "relations.parse"}
-_SIMPLE = {"outline.continue", "outline.expand", "consistency.check", "consistency.impact", "agent.turn"}
+_SIMPLE = {"reader.tts_synthesize", "reader.audiobook_export",
+           "outline.continue", "outline.expand", "consistency.check", "consistency.impact", "agent.turn"}
 _SUPPORTED = (_SINGLE | _ENTITY | _SIMPLE | local._WIZARD_KINDS
               | {"chapter.batch", "chapter.analyze", "scene.restructure"})
 _NO_PUBLICATION = {"claim", "queued", "view"}
@@ -50,8 +51,12 @@ def _stamp_hash(stamp):
                   stamp.last_deleted_at.isoformat() if stamp.last_deleted_at else None])
 
 
-def _models_hash(primary, extra):
-    _require(type(primary) is project_ai_config.ResolvedProjectModel and primary.model_type == "text")
+def _models_hash(primary, extra, kind):
+    if type(primary) is local.CachedAudiobookBinding:
+        _require(kind == "reader.audiobook_export" and not extra)
+        return _hash(asdict(primary))
+    expected = "audio" if kind in {"reader.tts_synthesize", "reader.audiobook_export"} else "text"
+    _require(type(primary) is project_ai_config.ResolvedProjectModel and primary.model_type == expected)
     _require(len(extra) <= 1)
     return _hash([project_ai_config.serialize_project_model(primary),
                   *[project_ai_config.serialize_shared_embedding(selection) for selection in extra]])
@@ -60,6 +65,10 @@ def _models_hash(primary, extra):
 def _read_models(task, project):
     payload = task.input
     expected = {"actor_id": task.user_id, "project_id": task.project_id, "project_owner_id": project.user_id}
+    if cached_audiobook(task):
+        primary = local.CachedAudiobookBinding(**expected, grant_identity=task_grant_identity(payload))
+        _require(local._matches_task_binding(payload, primary))
+        return primary, ()
     primary = project_ai_config.deserialize_project_model(payload[local.MODEL_KEY], **expected)
     _require(primary is not None and local._matches_task_binding(payload, primary))
     extra = ()
@@ -143,7 +152,8 @@ async def capture(db: AsyncSession, task: Task, project: Project, *, source, eve
                                              task_id=task.id, task_key=task.statistics_key)
     return {
         "kind": task.kind, "token": guard._actor.token_version, "visibility": _stamp_hash(guard._stamp),
-        "models": _models_hash(guard._binding, guard._extra_bindings), "business": _business_conditions(task, guard),
+        "models": _models_hash(guard._binding, guard._extra_bindings, task.kind),
+        "business": _business_conditions(task, guard),
     }
 
 
@@ -250,10 +260,11 @@ async def verify(
             stamp = await ai_dispatch.read_visibility_stamp(db, project.id)
             _require(conditions["visibility"] == _stamp_hash(stamp))
             primary, extra = _read_models(task, project)
-            _require(conditions["models"] == _models_hash(primary, extra))
+            _require(conditions["models"] == _models_hash(primary, extra, task.kind))
             grant = task_grant_identity(task.input)
             _require(grant == primary.grant_identity)
-            await project_access.require_project(db, task.user_id, project.id, "ai.use", grant_identity=grant)
+            capability = "export" if cached_audiobook(task) else "ai.use"
+            await project_access.require_project(db, task.user_id, project.id, capability, grant_identity=grant)
             if task.status == "running":
                 await require_live_worker(db, task.worker_key, read_only=True)
             await _check_business(db, task, conditions["business"], grant, stamp.epoch)

@@ -82,6 +82,11 @@ async def record_state_change(
         .where(TaskStatistic.key == record.key, TaskStatistic.finished_event_at.is_(None))
         .values(**values)
     )
+    if task.kind == "reader.audiobook_export" and status in ("failed", "cancelled", "interrupted"):
+        # 失败、取消、撤权和重启恢复均在确认本轮 Task 状态变更的同一事务内收尾。
+        from app.services.task_engine.handlers.reader_tts import finalize_failure
+
+        await finalize_failure(db, task, status)
     if changed.rowcount == 1 and status in ("succeeded", "failed"):
         await notify_terminal(db, task, status)
 

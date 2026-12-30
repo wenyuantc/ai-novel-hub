@@ -81,6 +81,8 @@ TASK_KINDS = (
     "agent.turn",
     "consistency.check",
     "consistency.impact",
+    "reader.tts_synthesize",
+    "reader.audiobook_export",
     "scene.restructure",
 )
 TASK_STATUSES = ("queued", "running", "paused", "succeeded", "failed", "cancelled", "interrupted")

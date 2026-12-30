@@ -10,6 +10,7 @@
 """
 
 import base64
+import hashlib
 import json
 import re
 from collections.abc import AsyncIterator
@@ -23,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import ConflictError, NotFoundError
 from app.models import Chapter, ChapterCharacter, GenerationLog, InspirationSession, Project, ProjectCover, WritingStyle
+from app.models.reader_tts import ReaderAudiobookExport, ReaderTtsChapterCue, ReaderTtsSegment, ReaderTtsVoice
 from app.models.story_timeline import StoryCalendar
 from app.schemas.transfer import BackupEstimate, BackupOptions, EstimateGroup
 from app.services import authorization_service, personal_projection, project_lifecycle, setting_ai_visibility
@@ -34,9 +36,9 @@ from app.services.project_transfer.serialization import SerializationState, seri
 from app.services.style_service import FIELD_LIMITS
 
 FORMAT = "ainovel.project"
-VERSION = 29
+VERSION = 30
 # 导出时的数据库迁移版本，仅供参考（新增迁移时同步更新）
-APP_SCHEMA = "0100"
+APP_SCHEMA = "0101"
 BATCH = 500
 # 单个富文档 JSON 的上限远高于普通行：逐行查询避免一个批次放大到数 GB。
 RICH_ROW_BATCH = 1
@@ -58,6 +60,7 @@ class ExportPlan:
     planning_revision: int
     content_revisions: dict[int, int]
     author_note_revisions: dict[int, int]
+    reader_state: bytes
     timeline_revision: int | None
     annotation_state: AnnotationState
     serialization_state: SerializationState
@@ -83,6 +86,16 @@ async def _plugin_state(db: AsyncSession, project_id: int) -> dict[str, object]:
     return {name: await snapshot(db, project_id) for name, snapshot in transfer_catalog().snapshots.items()}
 
 
+async def _reader_state(db: AsyncSession, project_id: int) -> bytes:
+    # 音色没有独立修订号，秒级时间戳也不能识别同一秒内的覆盖。
+    digest = hashlib.sha256()
+    for model in (ReaderTtsVoice, ReaderTtsChapterCue):
+        rows = await db.stream(select(model.__table__).where(model.project_id == project_id).order_by(model.id))
+        async for row in rows:
+            digest.update(json.dumps(list(row), ensure_ascii=False, sort_keys=True, default=str).encode())
+    return digest.digest()
+
+
 async def _chapter_revisions(db: AsyncSession, project_id: int) -> tuple[dict[int, int], dict[int, int]]:
     rows = await db.execute(
         select(Chapter.id, Chapter.content_revision, Chapter.author_note_revision)
@@ -104,6 +117,7 @@ async def prepare_export(db: AsyncSession, user_id: int, project_id: int, option
                       image_versions=await thumbnails.versions(db, project.id),
                       ai_revision=project.ai_visibility_revision, planning_revision=project.planning_revision,
                       content_revisions=content_revisions, author_note_revisions=author_note_revisions,
+                      reader_state=await _reader_state(db, project.id),
                       timeline_revision=await _timeline_revision(db, project.id),
                       annotation_state=await annotation_state(db, project.id),
                       serialization_state=await serialization_state(db, project.id),
@@ -429,6 +443,8 @@ async def validate_export(db: AsyncSession, plan: ExportPlan, *, complete: bool 
         raise ConflictError("备份导出期间插件资料已变化，请重新导出", extra={"code": "plugin_data_changed"})
     if current_revisions != plan.content_revisions or current_planning != plan.planning_revision:
         raise ConflictError("备份导出期间章节或场景已变化，请重新导出", extra={"code": "scene_context_changed"})
+    if await _reader_state(db, plan.project_id) != plan.reader_state:
+        raise ConflictError("备份导出期间云端配音已变化，请重新导出", extra={"code": "reader_tts_changed"})
     if current_notes != plan.author_note_revisions:
         raise ConflictError("备份导出期间作者的话已变化，请重新导出", extra={"code": "author_notes_changed"})
 
@@ -477,6 +493,11 @@ async def estimate(db: AsyncSession, user_id: int, project_id: int) -> BackupEst
             sizes.update(dict(rows.all()))
         groups["core"].bytes += sum(4 * ((sizes.get(version, 0) + 2) // 3) for version in image_versions.values())
     warnings = []
+    if await db.scalar(select(
+        select(ReaderTtsSegment.id).where(ReaderTtsSegment.project_id == project_id).exists()
+        | select(ReaderAudiobookExport.id).where(ReaderAudiobookExport.project_id == project_id).exists()
+    )):
+        warnings.append("云端朗读音频缓存与有声书文件保存在原部署实例，导入后保留角色音色与分角配置")
     for notice in catalog.notices:
         message = await notice(db, project_id)
         if message:

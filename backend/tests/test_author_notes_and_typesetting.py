@@ -409,7 +409,7 @@ async def test_backup_v29_roundtrip_preserves_distinct_draft_and_edition_notes(c
     successful(await client.post(f"{base}/editions", json=confirmation(await preview(client, base))))
     successful(await client.put(f"{url}/author-notes", json=_notes(scene["id"], 1, "草稿前", "草稿后")))
     backup = await _backup(client, project["id"])
-    assert (backup["version"], backup["app_schema"]) == (29, "0100")
+    assert (backup["version"], backup["app_schema"]) == (30, "0101")
     row, = backup["tables"]["chapters"]
     assert "author_note_revision" not in row
     row["author_note_revision"] = 99

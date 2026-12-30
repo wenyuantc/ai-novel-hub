@@ -37,7 +37,12 @@ from app.schemas.skill import SkillRef
 from app.schemas.task import TaskOut
 from app.services import authorization_service as authz
 from app.services import project_access, project_lifecycle, task_statistics_service
-from app.services.collaboration_task_access import GRANT_KEY, task_grant_identity, task_visible_to_actor
+from app.services.collaboration_task_access import (
+    GRANT_KEY,
+    cached_audiobook,
+    task_grant_identity,
+    task_visible_to_actor,
+)
 from app.services.project_service import get_owned_project
 from app.services.task_engine import cleanup_work
 from app.services.task_engine.drain import require_task_admission_open
@@ -556,6 +561,9 @@ async def create_task(
     handler = get_handler(kind)
     preflight = accepted_model = None
     admission_aware = getattr(handler, "admission_preflight_aware", False) is True
+    # 全缓存导出不创建模型凭据。handler 在作品锁内再确认无缺句，缺句时不能转为付费调用。
+    if kind == "reader.audiobook_export" and admission is None:
+        admission_aware = False
     if admission_aware or admission is not None:
         from app.services import project_ai_config
         from app.services.task_engine.admission import consume_task_admission
@@ -616,7 +624,8 @@ async def create_task(
                     await db.rollback()
                     raise ConflictError("任务授权轮次已变化，请重新发起")
                 await project_access.require_project(
-                    db, user_id, spec.project_id, "content.edit", for_update=True, visibility_write=True,
+                    db, user_id, spec.project_id, "export" if kind == "reader.audiobook_export" else "content.edit",
+                    for_update=True, visibility_write=True,
                     grant_identity=spec_grant,
                 )
             elif (accepted_model is None
@@ -936,7 +945,8 @@ async def _lock_user_task_project(
         if member is None or member.status != "accepted":
             raise NotFoundError("任务不存在")
         if active_grant_required or task.status in OPEN_TASK_STATUSES:
-            if member.role != "editor" or task_grant_identity(task.input) != (member.invitation_id, member.revision):
+            if ((member.role != "editor" and not cached_audiobook(task))
+                    or task_grant_identity(task.input) != (member.invitation_id, member.revision)):
                 raise NotFoundError("任务不存在")
 
 

@@ -14,7 +14,12 @@ from app.core.errors import NotFoundError
 from app.models import Project, ProjectCollaborator, Task, TaskWorker, User
 from app.models.entities import ACTIVE_TASK_STATUSES
 from app.services import authorization_service, task_service
-from app.services.collaboration_task_access import owner_ai_allowed, task_grant_identity, task_requires_owner_ai
+from app.services.collaboration_task_access import (
+    cached_audiobook,
+    owner_ai_allowed,
+    task_grant_identity,
+    task_requires_owner_ai,
+)
 from app.services.task_engine import workers
 from app.services.task_engine.peer_protocol import PeerUnavailable
 from app.services.task_engine.stream_evidence import stream_kind_open
@@ -113,7 +118,7 @@ async def _bound_task(engine, db, binding):
         ProjectCollaborator.revision == revision,
     ))
     if role is None or (binding.active_grant_required and (
-        role != "editor" or (task_requires_owner_ai(row.input)
+        (role != "editor" and not cached_audiobook(row)) or (task_requires_owner_ai(row.input)
                              and not await owner_ai_allowed(db, binding.project_id, binding.actor.id))
     )):
         return None

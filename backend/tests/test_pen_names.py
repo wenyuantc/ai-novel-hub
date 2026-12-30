@@ -3,6 +3,7 @@
 import io
 import json
 import zipfile
+from copy import deepcopy
 from xml.etree import ElementTree
 
 import pytest
@@ -15,7 +16,7 @@ from app.services import pen_name_service
 from app.services.pen_name_service import set_project_pen_name
 from tests.helpers import create_project, register
 from tests.test_open_api import new_key
-from tests.test_project_transfer import _backup, _import
+from tests.test_project_transfer import _backup, _import, _without_author_notes
 
 API = "/api/v1"
 
@@ -182,7 +183,7 @@ async def test_backup_only_current_pen_name_and_restores_per_importer(client, ma
     await make_pen(client, "绝不能导出")
     project = await create_project(client, pen_name_id=pen["id"])
     backup = await _backup(client, project["id"])
-    assert backup["version"] == 29 and backup["app_schema"] == "0100"
+    assert backup["version"] == 30 and backup["app_schema"] == "0101"
     assert backup["pen_name"] == "当前署名" and "绝不能导出" not in json.dumps(backup, ensure_ascii=False)
     guest = make_client()
     await register(guest, "backup-guest")
@@ -195,7 +196,7 @@ async def test_backup_only_current_pen_name_and_restores_per_importer(client, ma
     new_restored = await _import(third, backup)
     assert new_restored["project"]["pen_name"]["name"] == "当前署名"
     assert len((await third.get(f"{API}/pen-names")).json()) == 1
-    old = dict(backup, version=9)
+    old = _without_author_notes(dict(deepcopy(backup), version=9))
     old.pop("pen_name")
     assert (await _import(guest, old))["project"]["pen_name"] is None
     bad = dict(backup, pen_name={"name": "非法"})
@@ -204,7 +205,7 @@ async def test_backup_only_current_pen_name_and_restores_per_importer(client, ma
     })
     assert response.status_code == 400
     assert len((await guest.get(f"{API}/pen-names")).json()) == 1
-    forged_old = dict(backup, version=9)
+    forged_old = dict(old, pen_name=backup["pen_name"])
     response = await guest.post(f"{API}/projects/import/preview", files={
         "file": ("bad-old.json", json.dumps(forged_old, ensure_ascii=False).encode(), "application/json"),
     })

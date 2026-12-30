@@ -28,7 +28,7 @@ async def _current_price(
 
 async def _check_budget(
     db: AsyncSession, identity: storage.UsageCallIdentity, measurement: storage.UsageMeasurement,
-    now: datetime, price: storage.EffectiveUsagePrice | None,
+    now: datetime, price: storage.EffectiveUsagePrice | None, *, count: int = 1,
 ) -> None:
     if price is None or identity.payer_id is None:
         return
@@ -46,7 +46,7 @@ async def _check_budget(
     budgets = await budget_progress(db, identity.payer_id, now=now)
     if identity.author_paid and identity.project_id is not None:
         budgets += await budget_progress(db, identity.payer_id, project_id=identity.project_id, now=now)
-    estimate = Decimal(estimated) / NANOS_PER_UNIT
+    estimate = Decimal(estimated) * count / NANOS_PER_UNIT
     for budget in budgets:
         if budget.currency == price.currency and Decimal(budget.spent) + estimate > Decimal(budget.limit):
             raise BadRequestError("预计生成费用超过可用预算")
@@ -57,10 +57,13 @@ async def check_audio_budget(
     identity: storage.UsageCallIdentity,
     *,
     chars: int,
+    calls: int = 1,
     duration_seconds: float | None,
     now: datetime,
 ) -> None:
     """音频发起前预算预检：字符/次/显式秒数精确预估；按秒价且未指定时长时仅拦截已达或超额预算。"""
+    if type(calls) is not int or calls < 1:
+        raise BadRequestError("音频调用次数无效")
     if type(chars) is not int or not 0 <= chars <= MAX_AUDIO_CHARS:
         raise BadRequestError("音频输入字符数无效")
     price = await _current_price(db, identity, now)
@@ -70,7 +73,7 @@ async def check_audio_budget(
         await _check_budget(db, identity, storage.UsageMeasurement(audio_chars=chars), now, price)
         return
     if price.audio_call_price_nano is not None:
-        await _check_budget(db, identity, storage.UsageMeasurement(audio_calls=1), now, price)
+        await _check_budget(db, identity, storage.UsageMeasurement(audio_calls=1), now, price, count=calls)
         return
     if price.audio_second_price_nano is not None:
         if duration_seconds is not None:
