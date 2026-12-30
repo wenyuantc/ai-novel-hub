@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/serialization.md", "reason": "连载工作台、定稿指纹、导出与发布前敏感词核对契约"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "单书备份表规则注册表、版本迁移与字段排除契约"}
+{"file": ".trellis/spec/backend/database-guidelines.md", "reason": "Alembic迁移、外键约束、有损降级保护与字数统计规范"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端测试隔离、迁移冻结契约与README同步门禁"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "章节编辑器与抽屉交互规范"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端零硬编码颜色、构建分包与质量门禁"}
+{"file": ".trellis/tasks/12-30-platform-typesetting-author-notes/research/ui-design.md", "reason": "编辑页作者附笺与连载抽屉一键排版复制视觉交互规范"}

@@ -1,0 +1,5 @@
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "跨层数据流、并发修订号与权限一致性核查"}
+{"file": ".trellis/spec/backend/serialization.md", "reason": "核对连载定稿指纹兼容与四字段敏感词预检契约"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "核对单书备份v29与迁移0100完整性"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端质量与主题规范核查"}
+{"file": ".trellis/tasks/12-30-platform-typesetting-author-notes/research/ui-design.md", "reason": "核对1280px页头保护、375px窄屏、canExport权限、409冲突与剪贴板降级契约"}
