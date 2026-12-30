@@ -36,7 +36,7 @@ from app.ai.prompts import build_analysis_messages
 from app.ai.providers import AIProviderError, ChatMessage, LLMProvider, ProviderFactory, ThinkingLevel
 from app.core.errors import AppError, BadRequestError, ConflictError, NotFoundError, UnauthorizedError
 from app.core.security import SecretCipher
-from app.models import Chapter, ChapterAnalysis, Character, Project, ProjectCollaborator, Task, User
+from app.models import Chapter, ChapterAnalysis, Character, Outline, Project, ProjectCollaborator, Task, User
 from app.models.entities import (
     ACTIVE_TASK_STATUSES,
     LIFE_STATUSES,
@@ -48,9 +48,15 @@ from app.schemas.analysis import (
     AnalysisBrief,
     AnalysisChangeOut,
     AnalysisOut,
+    AnalysisTrendHook,
+    AnalysisTrendItem,
+    AnalysisTrendSummary,
+    AnalysisTrendVolume,
     AnalyzePendingResult,
     AnalyzeRequest,
     ChapterAnalysisState,
+    MetricsSource,
+    ProjectAnalysisTrendsOut,
 )
 from app.services import (
     ai_config_service,
@@ -529,7 +535,7 @@ def _state(
         chapter_id=chapter.id,
         status=status,
         latest_analysis_id=latest.id if latest else None,
-        scores=latest.scores if latest else None,
+        scores=latest.scores if latest and isinstance(latest.scores, dict) else None,
         analyzed_at=latest.created_at if latest else None,
         active_task_id=active_task_id,
     )
@@ -537,11 +543,13 @@ def _state(
 
 async def _states(
     db: AsyncSession, chapters: list[Chapter], actor_id: int, project_id: int,
+    *, latest: dict[int, ChapterAnalysis] | None = None,
 ) -> list[ChapterAnalysisState]:
     from app.services.rich_document_ai import analysis_fingerprints
 
     ids = [c.id for c in chapters]
-    latest = await latest_analyses(db, ids)
+    if latest is None:
+        latest = await latest_analyses(db, ids)
     active = await _active_tasks(db, ids, actor_id)
     fingerprints = await analysis_fingerprints(db, chapters)
     visible = await _recheck_task_references(db, actor_id, project_id, {ref.task_id: ref for ref in active.values()},
@@ -601,6 +609,132 @@ async def project_states(
         )
     )
     return await _states(db, chapters, actor_id, project_id)
+
+
+def _trend_item(
+    chapter: Chapter, volume_no: int | None, volume_title: str,
+    state: ChapterAnalysisState, latest: ChapterAnalysis | None,
+) -> AnalysisTrendItem:
+    is_empty = not bool((chapter.content or "").strip())
+    metrics_source: MetricsSource | None
+    if is_empty:
+        metrics, metrics_source = None, None
+    elif latest and isinstance(latest.metrics, dict) and latest.metrics:
+        metrics, metrics_source = latest.metrics, "analysis"
+    else:
+        metrics, metrics_source = compute_metrics(chapter.content), "live"
+
+    scores = None
+    if state.scores is not None:
+        scores = {key: _num(state.scores.get(key)) for key in ("overall", *SCORE_KEYS)}
+    hooks = []
+    for hook in _dicts(latest.hooks if latest else None):
+        text = _text(hook.get("text"))
+        if text:
+            hooks.append(AnalysisTrendHook(
+                type=_text(hook.get("type")) or "其他",
+                strength=_clamp_int(hook.get("strength"), 1, 10, 5),
+                text=text,
+            ))
+    conflict = latest.conflict if latest and isinstance(latest.conflict, dict) else {}
+    level = conflict.get("level")
+    types = conflict.get("types")
+    emotion = None
+    if latest and isinstance(latest.emotion, dict):
+        emotion = {key: str(latest.emotion.get(key) or "") for key in ("tone", "start", "middle", "end")}
+
+    return AnalysisTrendItem(
+        chapter_id=chapter.id,
+        chapter_no=chapter.chapter_no,
+        title=chapter.title,
+        word_count=chapter.word_count,
+        chapter_status=chapter.status,
+        volume_no=volume_no,
+        volume_title=volume_title,
+        is_empty=is_empty,
+        status=state.status,
+        latest_analysis_id=state.latest_analysis_id,
+        analyzed_at=state.analyzed_at,
+        active_task_id=state.active_task_id,
+        scores=scores,
+        metrics=metrics,
+        metrics_source=metrics_source,
+        hook_count=len(hooks),
+        strongest_hook=max(hooks, key=lambda hook: hook.strength, default=None),
+        hooks=hooks,
+        conflict_level=level if type(level) is int else None,
+        conflict_types=[t for t in types if isinstance(t, str)] if isinstance(types, list) else [],
+        emotion=emotion,
+        summary=latest.summary if latest and isinstance(latest.summary, str) else "",
+        suggestion_count=len(latest.suggestions) if latest and isinstance(latest.suggestions, list) else 0,
+    )
+
+
+async def project_trends(
+    db: AsyncSession, user_id: int, project_id: int, *,
+    volume_no: int | None = None, unassigned: bool = False,
+    from_chapter_no: int | None = None, to_chapter_no: int | None = None,
+) -> ProjectAnalysisTrendsOut:
+    """分卷选项按全书统计，分析状态和趋势只读取筛选范围内的章节。"""
+    try:
+        await require_project(db, user_id, project_id, "content.read")
+        actor_id = await _task_actor(db, user_id, project_id)
+    except NotFoundError as exc:
+        raise NotFoundError("分析结果不存在") from exc
+
+    rows = await db.execute(
+        select(Chapter, Outline.volume_no, Outline.volume_title)
+        .outerjoin(Outline, and_(Outline.id == Chapter.outline_id, Outline.project_id == Chapter.project_id))
+        .where(Chapter.project_id == project_id)
+        .order_by(Chapter.chapter_no, Chapter.id)
+    )
+    volumes: dict[int, AnalysisTrendVolume] = {}
+    unassigned_count = 0
+    filtered = []
+    for chapter, number, title in rows:
+        title = (title or "").strip()
+        if number is None:
+            unassigned_count += 1
+        else:
+            if number not in volumes:
+                volumes[number] = AnalysisTrendVolume(volume_no=number, volume_title="", chapter_count=0)
+            volume = volumes[number]
+            volume.chapter_count += 1
+            if not volume.volume_title:
+                volume.volume_title = title
+
+        if (volume_no is not None and number != volume_no) or (unassigned and number is not None):
+            continue
+        if from_chapter_no is not None and chapter.chapter_no < from_chapter_no:
+            continue
+        if to_chapter_no is not None and chapter.chapter_no > to_chapter_no:
+            continue
+        filtered.append((chapter, number, title))
+
+    # 与状态接口共用同一批分析和任务复验，空范围也要在新事务中核验成员与作品状态。
+    chapters = [chapter for chapter, _, _ in filtered]
+    latest = await latest_analyses(db, [chapter.id for chapter in chapters])
+    states = await _states(db, chapters, actor_id, project_id, latest=latest)
+    items = []
+    for (chapter, number, title), state in zip(filtered, states, strict=True):
+        if number is not None and not title:
+            title = volumes[number].volume_title
+        items.append(_trend_item(chapter, number, title, state, latest.get(chapter.id)))
+
+    return ProjectAnalysisTrendsOut(
+        volumes=[volumes[number] for number in sorted(volumes)],
+        unassigned_chapter_count=unassigned_count,
+        summary=AnalysisTrendSummary(
+            total_chapters=len(items),
+            empty_chapters=sum(1 for item in items if item.is_empty),
+            analyzed_chapters=sum(1 for item in items if item.status == "analyzed"),
+            stale_chapters=sum(1 for item in items if item.status == "stale"),
+            analyzing_chapters=sum(1 for item in items if item.status == "analyzing"),
+            unanalyzed_chapters=sum(1 for item in items if not item.is_empty and item.status == "none"),
+            pending_analyze_chapters=sum(1 for item in items if not item.is_empty and item.status in ("none", "stale")),
+        ),
+        items=items,
+    )
 
 
 async def chapter_state(db: AsyncSession, user_id: int, chapter_id: int) -> ChapterAnalysisState:

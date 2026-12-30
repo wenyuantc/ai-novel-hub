@@ -1,6 +1,6 @@
 """章节分析、回写条目与按建议重写。全部先做归属校验，他人资源一律 404。"""
 
-from fastapi import APIRouter, Response, status
+from fastapi import APIRouter, HTTPException, Query, Response, status
 
 from app.core.deps import CurrentUser, DbDep, TaskEngineDep
 from app.schemas.analysis import (
@@ -10,6 +10,7 @@ from app.schemas.analysis import (
     AnalyzePendingResult,
     AnalyzeRequest,
     ChapterAnalysisState,
+    ProjectAnalysisTrendsOut,
 )
 from app.schemas.chapter import ReviseChapterRequest
 from app.schemas.foreshadow import ConfirmChangeRequest
@@ -45,6 +46,29 @@ async def analyze_pending(
 @router.get("/projects/{project_id}/analysis/statuses", response_model=list[ChapterAnalysisState])
 async def analysis_statuses(project_id: int, user: CurrentUser, db: DbDep) -> list[ChapterAnalysisState]:
     return await analysis_service.project_states(db, user.id, project_id, manual=True)
+
+
+@router.get("/projects/{project_id}/analysis/trends", response_model=ProjectAnalysisTrendsOut)
+async def analysis_trends(
+    project_id: int,
+    user: CurrentUser,
+    db: DbDep,
+    volume_no: int | None = Query(default=None, ge=1),
+    unassigned: bool = Query(default=False),
+    from_chapter_no: int | None = Query(default=None, ge=1),
+    to_chapter_no: int | None = Query(default=None, ge=1),
+) -> ProjectAnalysisTrendsOut:
+    if volume_no is not None and unassigned:
+        raise HTTPException(status_code=422, detail="分卷编号与未归卷筛选不能同时使用")
+    if from_chapter_no is not None and to_chapter_no is not None and from_chapter_no > to_chapter_no:
+        raise HTTPException(status_code=422, detail="起始章号不能大于截止章号")
+    return await analysis_service.project_trends(
+        db, user.id, project_id,
+        volume_no=volume_no,
+        unassigned=unassigned,
+        from_chapter_no=from_chapter_no,
+        to_chapter_no=to_chapter_no,
+    )
 
 
 @router.get("/chapters/{chapter_id}/analysis-status", response_model=ChapterAnalysisState)
