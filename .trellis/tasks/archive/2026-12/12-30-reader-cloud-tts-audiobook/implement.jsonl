@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/reader.md", "reason": "阅读器目录、正文投影、本机朗读与AI自动配音契约"}
+{"file": ".trellis/spec/backend/ai-media-models.md", "reason": "云端音频模型三供应商协议、流式防OOM与三层包装规范"}
+{"file": ".trellis/spec/backend/media-storage.md", "reason": "媒体对象存储、配额预留、清理回收与FFmpeg子进程安全规范"}
+{"file": ".trellis/spec/backend/ai-usage.md", "reason": "音频三单位计价、预算门禁与协作者费用归属规范"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "单书备份表规则注册表、NOT_EXPORTED与版本迁移规范"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端零硬编码色值、构建分包与质量门禁"}
+{"file": ".trellis/tasks/12-30-reader-cloud-tts-audiobook/research/ui-design.md", "reason": "阅读器纸上听书室三底色READER_TONES令牌、句段缓存墨尺、双引擎播放与有声书导出交互规范"}

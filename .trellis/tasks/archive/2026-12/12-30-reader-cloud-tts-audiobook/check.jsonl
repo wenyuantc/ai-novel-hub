@@ -1,0 +1,6 @@
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "跨层状态、任务流与权限撤权核查"}
+{"file": ".trellis/spec/backend/reader.md", "reason": "核对阅读器隔离与只读协作者行为"}
+{"file": ".trellis/spec/backend/media-storage.md", "reason": "核对FFmpeg安全转义、媒体配额与删除回收"}
+{"file": ".trellis/spec/backend/project-transfer.md", "reason": "核对0101迁移与v30备份完整性"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核对前端质量与零硬编码色值"}
+{"file": ".trellis/tasks/12-30-reader-cloud-tts-audiobook/research/ui-design.md", "reason": "核对sepia/light/dark三底色WCAG令牌、375px底部收听坞、viewer只读共听与零硬编码色值"}
