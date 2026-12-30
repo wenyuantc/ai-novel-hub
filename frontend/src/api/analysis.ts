@@ -1,7 +1,7 @@
 // 章节分析与回写：分析任务、状态、历史、回写条目操作、按建议重写，以及展示用的纯函数
 
 import { lifeStatusLabel } from './characters'
-import { api } from './client'
+import { api, request } from './client'
 import { foreshadowStatusLabel } from './foreshadowLabels'
 import { memberStatusLabel } from './organizations'
 import { RELATION_CATEGORY, RELATION_STATUS } from './relationships'
@@ -11,6 +11,7 @@ import type {
   AnalysisChange,
   AnalysisScores,
   AnalysisStatus,
+  AnalysisTrendsQuery,
   AnalyzeDone,
   AnalyzePendingResult,
   AnalyzeRequest,
@@ -18,6 +19,7 @@ import type {
   ChangeStatus,
   ChapterAnalysisState,
   ForeshadowOverrides,
+  ProjectAnalysisTrends,
   RelationCategory,
   RelationStatus,
   ReviseChapterRequest,
@@ -27,6 +29,8 @@ import type {
 } from './types'
 
 export const analysisApi = {
+  trends: (pid: number, query?: AnalysisTrendsQuery, signal?: AbortSignal, isCurrent?: () => boolean) =>
+    request<ProjectAnalysisTrends>(`/projects/${pid}/analysis/trends`, { query, signal, isCurrent }),
   /** 202 新任务；同章已有排队中的分析时 200 返回那条任务 */
   analyze: (cid: number, body: AnalyzeRequest = {}) => api.post<Task>(`/chapters/${cid}/analyze`, body),
   analyzePending: (pid: number, body: AnalyzeRequest = {}) =>
@@ -35,7 +39,8 @@ export const analysisApi = {
   status: (cid: number) => api.get<ChapterAnalysisState>(`/chapters/${cid}/analysis-status`),
   /** 新在前 */
   list: (cid: number) => api.get<AnalysisBrief[]>(`/chapters/${cid}/analyses`),
-  get: (aid: number) => api.get<Analysis>(`/analyses/${aid}`),
+  get: (aid: number, signal?: AbortSignal, isCurrent?: () => boolean) =>
+    request<Analysis>(`/analyses/${aid}`, { signal, isCurrent }),
   revert: (id: number) => api.post<AnalysisChange>(`/analysis-changes/${id}/revert`),
   /** overrides 只对 foreshadow_new 生效（确认时修改字段），其他类型不传 */
   confirm: (id: number, overrides?: ForeshadowOverrides) =>

@@ -2495,6 +2495,70 @@ export interface AnalysisEmotion {
   end: string
 }
 
+export type MetricsSource = 'analysis' | 'live'
+
+export type AnalysisTrendsQuery = {
+  volume_no?: number
+  unassigned?: boolean
+  from_chapter_no?: number
+  to_chapter_no?: number
+}
+
+export interface AnalysisTrendHook {
+  type: string
+  strength: number
+  text: string
+}
+
+export interface AnalysisTrendVolume {
+  volume_no: number
+  volume_title: string
+  chapter_count: number
+}
+
+export interface AnalysisTrendSummary {
+  total_chapters: number
+  empty_chapters: number
+  analyzed_chapters: number
+  stale_chapters: number
+  analyzing_chapters: number
+  unanalyzed_chapters: number
+  pending_analyze_chapters: number
+}
+
+export interface AnalysisTrendItem {
+  chapter_id: number
+  chapter_no: number
+  title: string
+  word_count: number
+  chapter_status: ChapterStatus
+  volume_no: number | null
+  volume_title: string
+  is_empty: boolean
+  status: AnalysisStatus
+  latest_analysis_id: number | null
+  analyzed_at: string | null
+  active_task_id: number | null
+  scores: AnalysisScores | null
+  metrics: Partial<AnalysisMetrics> | null
+  metrics_source: MetricsSource | null
+  hook_count: number
+  strongest_hook: AnalysisTrendHook | null
+  hooks: AnalysisTrendHook[]
+  conflict_level: number | null
+  conflict_types: string[]
+  emotion: Partial<AnalysisEmotion> | null
+  summary: string
+  suggestion_count: number
+}
+
+export interface ProjectAnalysisTrends {
+  volumes: AnalysisTrendVolume[]
+  unassigned_chapter_count: number
+  summary: AnalysisTrendSummary
+  items: AnalysisTrendItem[]
+}
+
 export type SuggestionPriority = 'high' | 'medium' | 'low'
 
 export interface Suggestion {

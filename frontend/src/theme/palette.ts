@@ -274,7 +274,67 @@ export interface CanvasSegmentPalette {
   markerHalo: string
 }
 
+export interface PacingBoardPalette {
+  /** 评分与冲突曲线（书墨矿物色，均校准至 WCAG AA ≥ 4.5:1） */
+  series: {
+    overall: string
+    pacing: string
+    engagement: string
+    coherence: string
+    conflict: string
+  }
+  /** 客观文风曲线 */
+  metrics: {
+    dialogue: string
+    paragraph: string
+    words: string
+    wordsBarFill: string
+  }
+  /** 5 类章末钩子 + 无钩子占位 */
+  hooks: {
+    suspense: string
+    conflict: string
+    emotion: string
+    twist: string
+    other: string
+    none: string
+    textOnStrong: string
+  }
+  /** 3 类异常预警语义色（文字/竖条 + 低饱和底带） */
+  alerts: {
+    lowEngagement: string
+    lowEngagementBg: string
+    weakHook: string
+    weakHookBg: string
+    dialogueOutlier: string
+    dialogueOutlierBg: string
+    rangeHighlightBg: string
+    rangeHighlightStroke: string
+  }
+  /** 5 类章节状态节点与基线 */
+  states: {
+    staleStroke: string
+    analyzingRing: string
+    noneStroke: string
+    emptyFill: string
+    emptyStroke: string
+  }
+  /** 网格、刻度、参考线与卷界 */
+  chrome: {
+    gridMajor: string
+    gridMinor: string
+    axisText: string
+    thresholdLine: string
+    crosshair: string
+    tooltipBg: string
+    tooltipBorder: string
+    tooltipShadow: string
+    minimapBand: string
+  }
+}
+
 export interface ChartPalette {
+  pacingBoard: PacingBoardPalette
   primary: string
   success: string
   danger: string
@@ -317,6 +377,58 @@ export interface ChartPalette {
 }
 
 const LIGHT: ChartPalette = {
+  pacingBoard: {
+    series: {
+      overall: '#285548',
+      engagement: '#a3560d',
+      pacing: '#246b7d',
+      coherence: '#6a4d8f',
+      conflict: '#a43b32',
+    },
+    metrics: {
+      dialogue: '#286b52',
+      paragraph: '#735b29',
+      words: '#4d6473',
+      wordsBarFill: 'rgba(77, 100, 115, 0.22)',
+    },
+    hooks: {
+      suspense: '#26607a',
+      conflict: '#a43b32',
+      emotion: '#964366',
+      twist: '#9c5711',
+      other: '#636e65',
+      none: '#e8eae1',
+      textOnStrong: '#fffef9',
+    },
+    alerts: {
+      lowEngagement: '#a43b32',
+      lowEngagementBg: 'rgba(164, 59, 50, 0.08)',
+      weakHook: '#915c13',
+      weakHookBg: 'rgba(145, 92, 19, 0.09)',
+      dialogueOutlier: '#26607a',
+      dialogueOutlierBg: 'rgba(38, 96, 122, 0.08)',
+      rangeHighlightBg: 'rgba(40, 85, 72, 0.10)',
+      rangeHighlightStroke: '#285548',
+    },
+    states: {
+      staleStroke: '#915c13',
+      analyzingRing: '#246b7d',
+      noneStroke: '#68736a',
+      emptyFill: '#eceee6',
+      emptyStroke: '#869186',
+    },
+    chrome: {
+      gridMajor: '#cfd4c7',
+      gridMinor: '#e3e6dc',
+      axisText: '#59655c',
+      thresholdLine: '#8f6246',
+      crosshair: 'rgba(40, 59, 51, 0.34)',
+      tooltipBg: '#fffefb',
+      tooltipBorder: '#c8cec2',
+      tooltipShadow: 'rgba(40, 59, 51, 0.14)',
+      minimapBand: 'rgba(40, 85, 72, 0.12)',
+    },
+  },
   primary: '#1677ff',
   success: '#389e0d',
   danger: '#cf1322',
@@ -516,6 +628,58 @@ const LIGHT: ChartPalette = {
 }
 
 const DARK: ChartPalette = {
+  pacingBoard: {
+    series: {
+      overall: '#a9c6af',
+      engagement: '#f0a756',
+      pacing: '#6cb8c4',
+      coherence: '#bda2de',
+      conflict: '#eb8c81',
+    },
+    metrics: {
+      dialogue: '#7ec7a6',
+      paragraph: '#d9bd80',
+      words: '#9ab5c7',
+      wordsBarFill: 'rgba(154, 181, 199, 0.20)',
+    },
+    hooks: {
+      suspense: '#6cb0c7',
+      conflict: '#e6867a',
+      emotion: '#e08da9',
+      twist: '#eba952',
+      other: '#99a69b',
+      none: '#354038',
+      textOnStrong: '#1f2823',
+    },
+    alerts: {
+      lowEngagement: '#edb3a5',
+      lowEngagementBg: 'rgba(237, 179, 165, 0.12)',
+      weakHook: '#e8be72',
+      weakHookBg: 'rgba(232, 190, 114, 0.12)',
+      dialogueOutlier: '#88c4d8',
+      dialogueOutlierBg: 'rgba(136, 196, 216, 0.12)',
+      rangeHighlightBg: 'rgba(169, 198, 175, 0.14)',
+      rangeHighlightStroke: '#a9c6af',
+    },
+    states: {
+      staleStroke: '#e8be72',
+      analyzingRing: '#6cb8c4',
+      noneStroke: '#9aa69c',
+      emptyFill: '#2c352f',
+      emptyStroke: '#748276',
+    },
+    chrome: {
+      gridMajor: '#3e4a40',
+      gridMinor: '#313b34',
+      axisText: '#b2bdb0',
+      thresholdLine: '#d4a27a',
+      crosshair: 'rgba(229, 234, 223, 0.36)',
+      tooltipBg: '#242c27',
+      tooltipBorder: '#4d5a4e',
+      tooltipShadow: 'rgba(0, 0, 0, 0.42)',
+      minimapBand: 'rgba(169, 198, 175, 0.18)',
+    },
+  },
   primary: '#3c89e8',
   success: '#6abe39',
   danger: '#e84749',

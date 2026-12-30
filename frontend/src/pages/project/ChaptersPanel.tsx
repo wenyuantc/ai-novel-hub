@@ -1,5 +1,5 @@
 import { useSettingsConfirmation } from '../../components/systemSettings/useSettingsConfirmation'
-import { MoreOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons'
+import { AreaChartOutlined, MoreOutlined, PlusOutlined, ThunderboltOutlined } from '@ant-design/icons'
 import { App, Button, Card, Dropdown, Form, Input, List, Modal, Popconfirm, Space, Table, Tag, Tooltip, Typography } from 'antd'
 import { lazy, Suspense, useCallback, useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -24,7 +24,8 @@ const DraftRecoveryPanel = lazy(() => import('../../components/editorDrafts/Draf
 
 export default function ChaptersPanel() {
   const pid = useProjectId()
-  const { canUseAI, canRead, canEdit, canEditNow } = useProjectAccess(pid)
+  const { role, isCollaborator, canUseAI, canRead, canEdit, canEditNow } = useProjectAccess(pid)
+  const canViewUsage = canRead && (role === 'owner' || isCollaborator)
   const { message, modal } = App.useApp()
   const confirm = useSettingsConfirmation(modal, !canEdit)
   const navigate = useNavigate()
@@ -110,6 +111,7 @@ export default function ChaptersPanel() {
       extra={
         <Space wrap>
           {canRead && <Button onClick={() => setDraftsOpen(true)}>本地草稿</Button>}
+          {canViewUsage && <Button icon={<AreaChartOutlined />} onClick={() => navigate(`/projects/${pid}/pacing`)}>节奏看板</Button>}
           {canUseAI && <Tooltip title={openBatch ? '已有进行中或待审核的批量生成' : undefined}>
             <Button
               icon={<ThunderboltOutlined />}

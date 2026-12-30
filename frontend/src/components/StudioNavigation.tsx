@@ -1,5 +1,5 @@
 import {
-  ApartmentOutlined, ApiOutlined, BgColorsOutlined, BlockOutlined, BookOutlined, BulbOutlined, CalendarOutlined, ClusterOutlined,
+  ApartmentOutlined, ApiOutlined, AreaChartOutlined, BgColorsOutlined, BlockOutlined, BookOutlined, BulbOutlined, CalendarOutlined, ClusterOutlined,
   DashboardOutlined, DatabaseOutlined, FileTextOutlined, GlobalOutlined, HistoryOutlined, LineChartOutlined,
   ImportOutlined, KeyOutlined, OrderedListOutlined, RocketOutlined, SafetyCertificateOutlined, SearchOutlined, SettingOutlined, ShopOutlined, TeamOutlined, TrophyOutlined,
 } from '@ant-design/icons'
@@ -51,6 +51,7 @@ const PROJECT_GROUPS = [
     { key: 'outlines', label: '大纲', icon: <OrderedListOutlined /> },
     { key: 'planning', label: '规划矩阵', icon: <DashboardOutlined /> },
     { key: 'chapters', label: '章节', icon: <BookOutlined /> },
+    { key: 'pacing', label: '节奏看板', icon: <AreaChartOutlined /> },
     { key: 'story-timeline', label: '故事时间线', icon: <HistoryOutlined /> },
     { key: 'serialization', label: '连载与存稿', icon: <CalendarOutlined /> },
     { key: 'foreshadows', label: '伏笔', icon: <BulbOutlined /> },
@@ -66,7 +67,7 @@ const PROJECT_GROUPS = [
 /** 桌面与移动导航共用定义；只映射项目已经存在的路由。 */
 export function studioNavigation(projectId: number | null, mcpEnabled: boolean, canUseAI = true, canViewUsage = true, enabledPlugins: readonly string[] = [], communityPlugins: readonly CommunityPluginPublic[] = []): NavGroup[] {
   const groups = projectId !== null ? PROJECT_GROUPS.map((group) => ({ title: group.title, items: group.items
-    .filter(({ key }) => (canUseAI || key !== 'wizard') && (canViewUsage || key !== 'ai-usage'))
+    .filter(({ key }) => (canUseAI || key !== 'wizard') && (canViewUsage || (key !== 'ai-usage' && key !== 'pacing')))
     .map(({ key, ...item }) => ({ ...item, to: `/projects/${projectId}/${key}` })) }))
     : GLOBAL_GROUPS.map((group) => ({ ...group, items: group.items.filter((item) => mcpEnabled || item.to !== '/mcp-plugins') }))
   return withPluginNav(groups, PLUGINS, enabledPlugins, projectId, communityPlugins)
