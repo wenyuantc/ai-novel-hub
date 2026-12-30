@@ -128,6 +128,7 @@ export const COLLABORATOR_STREAM_KINDS: readonly TaskKind[] = [
   'character.generate', 'organization.generate', 'career.generate', 'relations.parse', 'relations.generate',
   'consistency.check', 'consistency.impact',
   'agent.turn',
+  'reader.tts_synthesize', 'reader.audiobook_export',
 ]
 
 /** 作者（及个人任务）可订阅全部类型；协作者只订阅白名单内类型。 */
@@ -174,6 +175,8 @@ export const TASK_KIND_LABELS: Record<CoreTaskKind, string> = {
   'agent.turn': '项目智能体',
   'consistency.check': '一致性检查',
   'consistency.impact': '修改影响评估',
+  'reader.tts_synthesize': '阅读器语音合成',
+  'reader.audiobook_export': '有声书导出',
 }
 
 export function isCoreTaskKind(kind: string): kind is CoreTaskKind {
@@ -241,6 +244,9 @@ export function taskLink(task: Pick<Task, 'kind' | 'project_id' | 'chapter_id'> 
     case 'consistency.impact':
       if (task.chapter_id !== null) return `${base}/consistency?tab=impact&chapter=${task.chapter_id}`
       return `${base}/consistency?tab=impact${task.id === undefined ? '' : `&task=${task.id}`}`
+    case 'reader.tts_synthesize':
+    case 'reader.audiobook_export':
+      return `${base}/read${task.chapter_id !== null ? `/${task.chapter_id}` : ''}`
     case 'wizard.outline':
     case 'wizard.characters':
     case 'wizard.world':

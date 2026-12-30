@@ -783,6 +783,231 @@ export interface ReaderTocItem {
   volume_title: string | null
 }
 
+// ---------------- 阅读器云端多角色神经 TTS 与有声书导出（F-03） ----------------
+
+export type ReaderTtsEmotion = 'neutral' | 'happy' | 'angry' | 'afraid' | 'sad' | 'whisper'
+export type ReaderCloudTtsAudioSource = 'own' | 'owner' | 'none'
+
+export interface ReaderCloudTtsSettings {
+  audio_config_id: number | null
+  sentence_pause_ms: number
+  paragraph_pause_ms: number
+  revision: number
+  updated_at: string | null
+}
+
+export interface ReaderCloudTtsVoice {
+  id: number
+  speaker: string
+  voice_id: string
+  voice_label: string
+  speed: number
+  emotion: string
+  updated_at: string
+}
+
+export interface ReaderCloudTtsVoiceInput {
+  speaker: string
+  voice_id: string
+  voice_label?: string
+  speed?: number
+  emotion?: string
+}
+
+export interface ReaderCloudTtsAudioConfigOption {
+  id: number
+  name: string
+  provider: string
+  model: string
+  is_default: boolean
+}
+
+export interface ReaderCloudTtsCatalogVoice {
+  voice_id: string
+  label: string
+  gender: string
+  style: string
+}
+
+export interface ReaderCloudTtsCatalogGroup {
+  provider: string
+  provider_label: string
+  voices: ReaderCloudTtsCatalogVoice[]
+}
+
+export interface ReaderCloudTtsConfig {
+  settings: ReaderCloudTtsSettings
+  voices: ReaderCloudTtsVoice[]
+  audio_configs: ReaderCloudTtsAudioConfigOption[]
+  effective_audio_source: ReaderCloudTtsAudioSource
+  effective_provider: string | null
+  effective_model: string | null
+  effective_config_label: string | null
+  owner_audio_available: boolean
+  voice_catalog: ReaderCloudTtsCatalogGroup[]
+}
+
+export interface ReaderCloudTtsConfigUpdate {
+  expected_revision?: number | null
+  audio_config_id: number | null
+  sentence_pause_ms: number
+  paragraph_pause_ms: number
+  voices: ReaderCloudTtsVoiceInput[]
+}
+
+export interface ChapterCloudTtsCue {
+  start: number
+  end: number
+  paragraph_start: number
+  text: string
+  speaker: string | null
+  emotion: ReaderTtsEmotion
+  source: 'rule' | 'ai' | 'manual'
+}
+
+export interface ChapterCloudTtsCueInput {
+  start: number
+  speaker: string | null
+  emotion: ReaderTtsEmotion
+  source?: 'ai' | 'manual'
+}
+
+export interface ChapterCloudTtsSegment {
+  index: number
+  paragraph_start: number
+  start: number
+  end: number
+  text: string
+  kind: 'narration' | 'dialogue'
+  speaker: string | null
+  role: string
+  emotion: ReaderTtsEmotion
+  voice_id: string
+  speed: number
+  segment_hash: string
+  cached: boolean
+  media_object_id: string | null
+  duration_ms: number | null
+}
+
+export interface ChapterCloudTtsActiveTask {
+  id: number
+  task_key: string | null
+  status: TaskStatus
+  progress: number
+  stage: string
+}
+
+export interface ChapterCloudTtsPlan {
+  chapter_id: number
+  content_hash: string
+  cues_stale: boolean
+  cues_revision: number
+  cues: ChapterCloudTtsCue[]
+  roles: string[]
+  total_segments: number
+  cached_segments: number
+  missing_segments: number
+  estimated_missing_chars: number
+  total_cached_duration_ms: number
+  segments: ChapterCloudTtsSegment[]
+  active_task: ChapterCloudTtsActiveTask | null
+}
+
+export interface ChapterCloudTtsCuesUpdate {
+  content_hash: string
+  expected_revision?: number | null
+  cues: ChapterCloudTtsCueInput[]
+}
+
+export interface CloudTtsPreviewRequest {
+  text: string
+  voice_id: string
+  emotion?: ReaderTtsEmotion
+  speed?: number
+  ai_config_id?: number | null
+}
+
+export interface CloudTtsPreviewResult {
+  segment_hash: string
+  media_object_id: string
+  mime_type: string
+  duration_ms: number
+  cached: boolean
+}
+
+export interface ChapterCloudTtsSynthesizeRequest {
+  content_hash?: string | null
+  ai_config_id?: number | null
+}
+
+export interface ChapterCloudTtsSynthesizeResult {
+  task: Task | null
+  already_cached: boolean
+  total_segments: number
+  cached_segments: number
+  missing_segments: number
+}
+
+export interface ChapterCloudTtsSummaryItem {
+  chapter_id: number
+  chapter_no: number
+  title: string
+  word_count: number
+  volume_no: number | null
+  volume_title: string | null
+  total_segments: number
+  cached_segments: number
+  missing_segments: number
+  estimated_missing_chars: number
+}
+
+export type AudiobookFormat = 'mp3' | 'm4b'
+export type AudiobookExportStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+
+export interface AudiobookChapterMark {
+  chapter_id: number
+  chapter_no: number
+  title: string
+  start_ms: number
+  end_ms: number
+}
+
+export interface AudiobookExport {
+  id: number
+  project_id: number
+  created_by_user_id: number | null
+  task_id: number | null
+  task_key: string | null
+  title: string
+  format: AudiobookFormat
+  status: AudiobookExportStatus
+  chapter_ids: number[]
+  chapter_marks: AudiobookChapterMark[]
+  audio_object_id: string | null
+  duration_ms: number | null
+  include_speaker_in_subtitles: boolean
+  has_srt: boolean
+  has_lrc: boolean
+  error_detail: string
+  created_at: string
+  updated_at: string
+}
+
+export interface AudiobookExportCreateRequest {
+  chapter_ids: number[]
+  format: AudiobookFormat
+  title?: string | null
+  synthesize_missing?: boolean
+  include_speaker_in_subtitles?: boolean
+  ai_config_id?: number | null
+}
+
+export interface AudiobookExportCreateResult {
+  export: AudiobookExport
+  task: Task
+}
+
 /** 向导参数建议（灵感模式转为项目时写入；向导页优先用它初始化参数） */
 export interface WizardParams {
   volume_count: number
@@ -1391,6 +1616,8 @@ export type CoreTaskKind =
   | 'agent.turn'
   | 'consistency.check'
   | 'consistency.impact'
+  | 'reader.tts_synthesize'
+  | 'reader.audiobook_export'
 
 /** 插件任务使用 <插件标识>.<任务名>。核心目录仍须穷尽所有内置类型。 */
 export type TaskKind = CoreTaskKind | `${string}.${string}`

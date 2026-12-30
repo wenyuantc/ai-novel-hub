@@ -898,10 +898,86 @@ export function richMarkerPalette(resolved: ResolvedTheme) {
 
 /** 阅读器背景：浅色 / 护眼 / 暗色（「跟随全局」时按全局主题取 light / dark） */
 export type ReaderTone = 'light' | 'sepia' | 'dark'
-export const READER_TONES: Record<ReaderTone, { bg: string; text: string; secondary: string; dark: boolean }> = {
-  light: { bg: '#ffffff', text: '#262626', secondary: '#8c8c8c', dark: false },
-  sepia: { bg: '#f5ecd7', text: '#4a3b28', secondary: '#8a7a62', dark: false },
-  dark: { bg: '#1b1b1d', text: '#c8c8c8', secondary: '#7a7a7a', dark: true },
+
+export interface ReaderTonePalette {
+  bg: string
+  surface: string
+  text: string
+  /** 兼容既有调用方；与 muted 一致，均满足 WCAG AA 正文对比度 */
+  secondary: string
+  muted: string
+  border: string
+  borderStrong: string
+  accent: string
+  onAccent: string
+  highlightBg: string
+  ok: string
+  okBg: string
+  warn: string
+  warnBg: string
+  danger: string
+  dangerBg: string
+  dark: boolean
+}
+
+export const READER_TONES: Record<ReaderTone, ReaderTonePalette> = {
+  light: {
+    bg: '#ffffff',
+    surface: '#f4f5f1',
+    text: '#262626',
+    secondary: '#5a625c',
+    muted: '#5a625c',
+    border: '#d8dcd6',
+    borderStrong: '#757d76',
+    accent: '#285548',
+    onAccent: '#fffef9',
+    highlightBg: '#e6eee9',
+    ok: '#245240',
+    okBg: '#ebf2ee',
+    warn: '#7a4d11',
+    warnBg: '#f6efe2',
+    danger: '#99342b',
+    dangerBg: '#f7ebe9',
+    dark: false,
+  },
+  sepia: {
+    bg: '#f5ecd7',
+    surface: '#ece1c9',
+    text: '#4a3b28',
+    secondary: '#61523d',
+    muted: '#61523d',
+    border: '#d4c6aa',
+    borderStrong: '#7d6e57',
+    accent: '#234e41',
+    onAccent: '#f9f3e4',
+    highlightBg: '#e5dec6',
+    ok: '#234c3b',
+    okBg: '#e3e4cf',
+    warn: '#72440f',
+    warnBg: '#ece0c4',
+    danger: '#8a3027',
+    dangerBg: '#eedcd1',
+    dark: false,
+  },
+  dark: {
+    bg: '#1b1b1d',
+    surface: '#252629',
+    text: '#c8c8c8',
+    secondary: '#a1a6a0',
+    muted: '#a1a6a0',
+    border: '#36383c',
+    borderStrong: '#737973',
+    accent: '#a9c6af',
+    onAccent: '#1b2620',
+    highlightBg: '#242e28',
+    ok: '#b5d1b7',
+    okBg: '#233029',
+    warn: '#e3c083',
+    warnBg: '#332b1e',
+    danger: '#f2b2a4',
+    dangerBg: '#352423',
+    dark: true,
+  },
 }
 
 /** 书封文字色（底色按它压暗到对比度 ≥ 4.5） */

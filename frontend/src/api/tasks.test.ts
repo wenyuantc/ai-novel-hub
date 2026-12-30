@@ -664,6 +664,13 @@ describe('task helpers', () => {
     ])
   })
 
+  it('taskLink / 标签：阅读器语音合成与有声书导出跳到阅读页并允许协作者订阅', () => {
+    expect(TASK_KIND_LABELS['reader.tts_synthesize']).toBe('阅读器语音合成')
+    expect(TASK_KIND_LABELS['reader.audiobook_export']).toBe('有声书导出')
+    expect(taskLink(task({ kind: 'reader.tts_synthesize', chapter_id: 12 }))).toBe('/projects/2/read/12')
+    expect(taskLink(task({ kind: 'reader.audiobook_export', chapter_id: null }))).toBe('/projects/2/read')
+  })
+
   it('list / clearFinished 的查询参数', async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify([]), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)

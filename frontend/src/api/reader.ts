@@ -1,8 +1,24 @@
-// 阅读器：目录、阅读进度（reader-ui）
-import { api, ApiError, buildUrl, request } from './client'
+// 阅读器：目录、阅读进度、AI 分角、云端多角色 TTS 与有声书导出
+import { api, ApiError, buildUrl, request, type RequestOptions } from './client'
 import type { ReaderEmotion } from '../utils/readerDialogue'
 import type { ReaderVoice } from '../utils/readerVoices'
-import type { Chapter, ReaderTocItem, ReadingProgressUpdate } from './types'
+import type {
+  AudiobookExport,
+  AudiobookExportCreateRequest,
+  AudiobookExportCreateResult,
+  Chapter,
+  ChapterCloudTtsCuesUpdate,
+  ChapterCloudTtsPlan,
+  ChapterCloudTtsSummaryItem,
+  ChapterCloudTtsSynthesizeRequest,
+  ChapterCloudTtsSynthesizeResult,
+  CloudTtsPreviewRequest,
+  CloudTtsPreviewResult,
+  ReaderCloudTtsConfig,
+  ReaderCloudTtsConfigUpdate,
+  ReaderTocItem,
+  ReadingProgressUpdate,
+} from './types'
 
 export interface ReaderRun { start: number; end: number; bold: boolean; italic: boolean }
 export interface ReaderBlock {
@@ -24,8 +40,24 @@ export interface ReaderAICastingResult {
   voices: { speaker: string; voice_id: string }[]
 }
 
+export type ReaderRequestScope = Pick<RequestOptions, 'signal' | 'isCurrent'>
+
 export function castingContentChanged(error: unknown) {
   return error instanceof ApiError && error.status === 409 && error.body?.code === 'reader_casting_content_changed'
+}
+
+export function isStaleRevisionError(error: unknown) {
+  return error instanceof ApiError && error.status === 409 && error.body?.code === 'stale_revision'
+}
+
+/** 鉴权媒体音频流或下载链接（浏览器携带登录 cookie） */
+export function mediaUrl(objectId: string, download = false): string {
+  return buildUrl(`/media/${encodeURIComponent(objectId)}`, download ? { download: 1 } : undefined)
+}
+
+/** 有声书对齐字幕下载链接 */
+export function audiobookSubtitleUrl(pid: number, exportId: number, format: 'srt' | 'lrc'): string {
+  return buildUrl(`/projects/${pid}/reader/audiobooks/${exportId}/subtitles`, { format })
 }
 
 export const readerApi = {
@@ -34,6 +66,37 @@ export const readerApi = {
   aiCasting: (pid: number, cid: number, body: ReaderAICastingRequest, signal: AbortSignal, isCurrent: () => boolean) =>
     request<ReaderAICastingResult>(`/projects/${pid}/reader/chapters/${cid}/ai-casting`, { method: 'POST', body, signal, isCurrent }),
   saveProgress: (pid: number, body: ReadingProgressUpdate) => api.put<void>(`/projects/${pid}/reading-progress`, body),
+
+  // 云端多角色神经 TTS
+  cloudTtsConfig: (pid: number, scope?: ReaderRequestScope) =>
+    request<ReaderCloudTtsConfig>(`/projects/${pid}/reader/cloud-tts/config`, scope),
+  updateCloudTtsConfig: (pid: number, body: ReaderCloudTtsConfigUpdate, scope?: ReaderRequestScope) =>
+    request<ReaderCloudTtsConfig>(`/projects/${pid}/reader/cloud-tts/config`, { method: 'PUT', body, ...scope }),
+  chapterCloudTts: (pid: number, cid: number, aiConfigId?: number | null, scope?: ReaderRequestScope) =>
+    request<ChapterCloudTtsPlan>(`/projects/${pid}/reader/chapters/${cid}/cloud-tts`, {
+      query: aiConfigId != null ? { ai_config_id: aiConfigId } : undefined,
+      ...scope,
+    }),
+  updateChapterCloudTtsCues: (pid: number, cid: number, body: ChapterCloudTtsCuesUpdate, scope?: ReaderRequestScope) =>
+    request<ChapterCloudTtsPlan>(`/projects/${pid}/reader/chapters/${cid}/cloud-tts/cues`, { method: 'PUT', body, ...scope }),
+  previewCloudTts: (pid: number, cid: number, body: CloudTtsPreviewRequest, scope?: ReaderRequestScope) =>
+    request<CloudTtsPreviewResult>(`/projects/${pid}/reader/chapters/${cid}/cloud-tts/preview`, { method: 'POST', body, ...scope }),
+  synthesizeChapterCloudTts: (pid: number, cid: number, body: ChapterCloudTtsSynthesizeRequest, scope?: ReaderRequestScope) =>
+    request<ChapterCloudTtsSynthesizeResult>(`/projects/${pid}/reader/chapters/${cid}/cloud-tts/synthesize`, {
+      method: 'POST',
+      body,
+      ...scope,
+    }),
+  cloudTtsChaptersSummary: (pid: number, scope?: ReaderRequestScope) =>
+    request<ChapterCloudTtsSummaryItem[]>(`/projects/${pid}/reader/cloud-tts/chapters-summary`, scope),
+
+  // 有声书导出
+  listAudiobooks: (pid: number, scope?: ReaderRequestScope) =>
+    request<AudiobookExport[]>(`/projects/${pid}/reader/audiobooks`, scope),
+  createAudiobook: (pid: number, body: AudiobookExportCreateRequest, scope?: ReaderRequestScope) =>
+    request<AudiobookExportCreateResult>(`/projects/${pid}/reader/audiobooks`, { method: 'POST', body, ...scope }),
+  deleteAudiobook: (pid: number, exportId: number, scope?: ReaderRequestScope) =>
+    request<void>(`/projects/${pid}/reader/audiobooks/${exportId}`, { method: 'DELETE', ...scope }),
 }
 
 /**
