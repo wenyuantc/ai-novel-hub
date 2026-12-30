@@ -8,8 +8,8 @@
 
 <!-- @@@auto:current-status -->
 - **Active File**: `journal-2.md`
-- **Total Sessions**: 107
-- **Last Active**: 2026-12-14
+- **Total Sessions**: 108
+- **Last Active**: 2026-12-30
 <!-- @@@/auto:current-status -->
 
 ---
@@ -19,7 +19,7 @@
 <!-- @@@auto:active-documents -->
 | File | Lines | Status |
 |------|-------|--------|
-| `journal-2.md` | ~1237 | Active |
+| `journal-2.md` | ~1269 | Active |
 | `journal-1.md` | ~2000 | Archived |
 <!-- @@@/auto:active-documents -->
 
@@ -30,6 +30,7 @@
 <!-- @@@auto:session-history -->
 | # | Date | Title | Commits | Branch |
 |---|------|-------|---------|--------|
+| 108 | 2026-12-30 | 全书节奏曲线与情绪/爽点可视化诊断看板 (TASKS F-01) | `b45d32fc`, `52309ae5`, `5195c9c1` | `main` |
 | 107 | 2026-12-14 | 画布图像工坊 SAM 智能选区（点击/框选） (TODO 45) | `b9529ae0`, `612184b7`, `83e0353b` | `main` |
 | 106 | 2026-12-14 | 画布多人实时协同编辑（WebSocket 增量同步与在线光标） (TODO 44) | `b486da5a`, `f034b227`, `dbb9b3e4` | `main` |
 | 105 | 2026-12-12 | 视频到视频（V2V）动作迁移、运镜笔刷、可灵原生接入与画质增强 (TODO 43) | `3edf389`, `3d038f3` | `main` |

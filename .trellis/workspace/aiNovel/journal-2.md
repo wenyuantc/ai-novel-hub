@@ -1235,3 +1235,35 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 108: 全书节奏曲线与情绪/爽点可视化诊断看板 (TASKS F-01)
+<!-- trellis-session: v=2 fp=e75b5fbbc0a20730 -->
+
+**Date**: 2026-12-30
+**Task**: 全书节奏曲线与情绪/爽点可视化诊断看板 (TASKS F-01)
+**Branch**: `main`
+
+### Summary
+
+完成 TASKS F-01：新增零迁移/零额外模型调用的项目级章节分析趋势聚合接口 GET /api/v1/projects/{project_id}/analysis/trends（支持全书分卷聚合、范围筛选、未分析章本地文风兜底、空章旧指标隔离及多租户 404/私有任务快照隔离）；前端落地懒加载知页校样节奏看板（双入口、pacingBoard 书墨双主题 38 色、SVG 评分与文风双轨 + 钩子索引色带、三档密度、三类异常区间诊断、单章只读速览抽屉与一键补跑防竞态串行刷新）；同步跨层规范、README 与 TASKS。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `b45d32fc` | feat(analysis): 新增项目级章节分析趋势聚合接口 |
+| `52309ae5` | feat(pacing): 落地全书节奏曲线、钩子索引色带与异常诊断看板 |
+| `5195c9c1` | docs: 同步节奏看板跨层规范、README 与待办清单 |
+
+### Testing
+
+- [OK] 后端 ruff check 0 告警、pytest 31 passed；前端 eslint 0 告警、Vitest 2635+ passed（含 noHardcodedColors 零豁免与专项 34 passed）、vite build PacingPage 39.08 kB 独立 chunk 零污染主包。
+
+### Status
+
+[OK] **Completed**
+
+### Next Steps
+
+- 按方案 A 推进下一项 P0 任务 F-02（各网文平台一键排版复制 +「作者的话」字段）。
