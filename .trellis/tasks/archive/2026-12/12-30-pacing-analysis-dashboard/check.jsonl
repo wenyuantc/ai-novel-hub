@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "跨层数据流与权限一致性核查"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端质量与安全检查清单"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端质量、主题配色与分包检查清单"}
+{"file": ".trellis/tasks/12-30-pacing-analysis-dashboard/research/ui-design.md", "reason": "核对前端实现与视觉规范、WCAG色值及375px窄屏/只读态契约一致"}

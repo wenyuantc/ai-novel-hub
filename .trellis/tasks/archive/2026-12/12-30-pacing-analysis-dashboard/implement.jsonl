@@ -1,0 +1,7 @@
+{"file": ".trellis/spec/backend/index.md", "reason": "后端规范总索引与分层约束"}
+{"file": ".trellis/spec/backend/quality-guidelines.md", "reason": "后端测试隔离、FakeLLM与README同步门禁"}
+{"file": ".trellis/spec/backend/admin-projects.md", "reason": "跨用户管理与AI分析记录归属隔离契约"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "前端规范总索引"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "前端页面模式与组件规范"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "前端构建分包、无硬编码颜色与质量门禁"}
+{"file": ".trellis/tasks/12-30-pacing-analysis-dashboard/research/ui-design.md", "reason": "节奏看板校样节奏台视觉与交互规范、SVG布局与palette.pacingBoard色值表"}
