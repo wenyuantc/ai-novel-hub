@@ -1299,3 +1299,27 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Next Steps
 
 - 按方案 A 推进最后一项 P0 任务 F-03（阅读器接入云端多角色神经 TTS 与有声书导出）。
+
+
+## Session 110: F-03 阅读器云端多角色神经 TTS 与有声书导出
+<!-- trellis-session: v=2 fp=42b50a2573de66dd -->
+
+**Date**: 2026-12-30
+**Task**: F-03 阅读器云端多角色神经 TTS 与有声书导出
+**Branch**: `main`
+
+### Summary
+
+落地迁移 0101、单书备份 v30、阅读器云端多角色神经 TTS 句段增量缓存、边合成边跟读、viewer 只读零扣费共听、READER_TONES 三底色 WCAG AA 适配及 FFmpeg MP3/M4B 章节书签与 SRT/LRC 有声书导出。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `e74f165d` | feat(backend): add reader cloud neural tts, incremental cache and m4b/mp3 audiobook export |
+| `becf9194` | feat(frontend): add reader dual-engine cloud tts player, casting and audiobook panels |
+| `5f97151c` | docs(spec): sync reader cloud tts, audiobook export and v30 transfer specs |
+
+### Status
+
+[OK] **Completed**
