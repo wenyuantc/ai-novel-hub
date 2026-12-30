@@ -90,7 +90,7 @@ class NewThing(TimestampMixin, Base):        # 新表引用 projects / character
 
 - `GET /projects/{pid}/backup?versions=1&snapshots=0&logs=0&inspiration=0` → `application/json` 附件，
   `书名-备份-YYYYMMDD.ainovel.json`（RFC 5987）。他人项目 404。
-- 结构：`{format: "ainovel.project", version: 29（当前最新；v25–v29 见文末演进补充，v24 引入作品级社区插件 KV，v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0100"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
+- 结构：`{format: "ainovel.project", version: 30（当前最新；v25–v30 见文末演进补充，v24 引入作品级社区插件 KV，v19 引入短剧文字，v20–v22 扩展画布与分组/角色连线/时间线，v23 增加便签与审片批注，详见 drama.md）, exported_at, app_schema: "0101"（仅供参考，新增迁移时同步 exporter.APP_SCHEMA）,
   options, styles: [{ref, preset_key, name, 全部风格字段}], pen_name: string|null, project: {…, default_style_ref}, thumbnails: [{ref, mime_type, data}], tables: {表名: [行]}}`。
   `kb_settings` 也是数组（0 或 1 行）；行里保留原 `id` 与外键原值，`project_id` / `user_id` 不导出，`created_at` / `updated_at` 原样导出。
 - v19 的核心组包含短剧的 13 张文字资料表。已登记插件处于停用状态时，导出、导入和估算仍遍历它贡献的规则。导入为剧、集、素材和分镜分配新的 ID，同时重映射来源章节、小说角色、地点和剧内素材引用。同一集的非空来源章节 ID 必须唯一，多个已删除章节各自保留标题和顺序。小说地点在建联后重新分类时仍保留原关联。
@@ -317,3 +317,10 @@ target / before / after / field_key；快照自洽且可恢复）、可选项、
 - **格式升级与一致性守卫**：提升 `exporter.VERSION = 29`、`exporter.APP_SCHEMA = "0100"`。`ExportPlan` 与 `validate_export` 纳入全部章节 `author_note_revision`，流式导出期间仅修改作话返回 `409 author_notes_changed`。`importer.migrate` 在 `version < 29` 前置拦截阶段拒绝 `chapters` 夹带 `author_note_before`/`author_note_after`/`author_note_revision` 或 `serialization_editions` 夹带 `author_note_before`/`author_note_after` 的伪造旧备份（返回 `400`「旧版备份不支持章节作者的话，请使用原始版本文件」）；合法 `v1–v28` 经 `_migrate_v28_to_v29` 补齐空作话。`v29` 预览与 `validate_serialization_tables` 严格校验两表作话为字符串、无 `\x00`、码点长度 `<= 5000` 并校验向后兼容指纹（双空 4 元组 / 非空 6 元组）。
 - **降级守卫与 `sqlite_restore` 双向校验**：`0100.downgrade()` 在 PostgreSQL `ACCESS EXCLUSIVE` 锁或 SQLite 写锁内检查 `chapters` 与 `serialization_editions` 是否存在任一非空作话，存在即抛 `RuntimeError` 拒绝有损降级；`sqlite_restore._snapshot_revision` 在 `revision >= 100` 与 `< 100` 双向核对两表作话列、`ck_chapters_author_note_revision_nonnegative` 表达式及 `serialization_editions` 的 `AUTOINCREMENT` 属性。
 - **必需测试**：`tests/test_author_notes_and_typesetting.py`（`0100` 升降级、有损降级拦截、`sqlite_restore` 双向快照拒收、v29 往返与修订号重置、v28 迁移与伪造旧版夹带拒收、导出流中途改作话中止）及 `tests/test_project_transfer.py`。
+
+## 场景：v30（`0101`）阅读器云端配音音色与章节分角
+
+- **表结构与注册表**：迁移 `0101_reader_cloud_tts_audiobook.py`（父版本 `0100`）新增 5 张阅读器云端配音与有声书表。`RULES` 在 `chapters` 之后登记纯文本创作资产 `reader_tts_voices`（`fill=_P`）与 `reader_tts_chapter_cues`（`fill=_P`、`fk={"chapter_id": "chapters"}`、`exclude=("revision",)`、`json_plain=("cues",)`，并同步纳入 `agent/effects.py` 删章撤销与 `chapter_delete_guard.py`）；实例级模型偏好 `reader_tts_settings`、媒体句段缓存 `reader_tts_segments` 与有声书导出成品 `reader_audiobook_exports` 登记入 `NOT_EXPORTED`，并在备份估算中存在缓存或有声书记录时输出中文迁移提示。
+- **格式升级与一致性守卫**：提升 `exporter.VERSION = 30`、`exporter.APP_SCHEMA = "0101"`。`ExportPlan` 纳入 `reader_tts_voices` 与 `reader_tts_chapter_cues` 内容摘要以防导出期间并发变更；`importer.migrate` 新增 `_migrate_v29_to_v30`，显式拒绝 `version < 30` 夹带 `reader_tts_voices` / `reader_tts_chapter_cues`，为合法 `v1–v29` 补空数组 `[]`；`_check_reader_tts` 校验角色不重复、`speed ∈ [0.5, 2.0]` 及分角格式。
+- **降级守卫与 `sqlite_restore` 双向校验**：`0101.downgrade()` 在 PostgreSQL `ACCESS EXCLUSIVE` 表锁或 SQLite 写锁内扫描 5 张新表及未结束的 `reader.tts_synthesize` / `reader.audiobook_export` 任务，任一非空即抛出 `RuntimeError` 硬拒有损降级；`sqlite_restore._snapshot_revision` 对 `revision >= 101` 与 `< 101` 双向核对 5 张表结构、全部 CHECK 表达式及 `reader_tts_segments` / `reader_audiobook_exports` 的 `AUTOINCREMENT`。
+- **必需测试**：`tests/test_reader_cloud_tts_audiobook.py`、`tests/test_project_transfer.py`、`tests/test_agent_effects.py`（`(30, "0101")` 冻结断言与全套备份/迁移/撤销回归）。

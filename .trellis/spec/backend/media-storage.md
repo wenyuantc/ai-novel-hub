@@ -105,3 +105,11 @@ ASS 按输出尺寸写 `PlayResX/Y`、去重六项样式、转换 `#RRGGBB` 至 
 ### 7. 错误写法与正确方式
 
 错误：全局禁用 HTTPX 日志、给 CDN 复制默认鉴权头、信任 MIME 后直接关联结果、字幕不可用时吞掉所有编码异常。正确：仅过滤当前擦除上下文；下载显式不带鉴权；魔数与真实时长双校验；仅环境故障走字幕降级。
+
+## 10. 有声书纯音频拼接、M4B 章节书签与对齐字幕（`0101`）
+
+- **签名**：`app.media.ffmpeg` 新增 `escape_ffmetadata`、`build_ffmetadata`、`build_srt_subtitles`、`build_lrc_subtitles`、`probe_audiobook_metadata` 与 `render_audiobook(chapters_audio, out_path, *, book_title, output_format: Literal["mp3", "m4b"], sentence_pause_ms=220, paragraph_pause_ms=480, chapter_pause_ms=1000, settings=None) -> AudiobookRenderResult`。
+- **纯音频管线与零漂移时间轴**：不经 H.264 视频管线；在 `temporary_directory` 内将各句段解码为 `44100 Hz` 单声道 `pcm_s16le` WAV，并按句间/段间/章间精确采样帧生成静音 WAV，以受控数字文件名写入 `concat` 清单（用户输入永不进入路径或 shell）。以解码后的实际 PCM 采样总数累加计算每句起止与章节 `[CHAPTER]` 毫秒边界，避免长书逐句取整漂移。
+- **编码与元数据安全**：`mp3` 优先探测 `libmp3lame`（支持可用 MP3 编码器回退或清晰 `FfmpegError`）；`m4b` 写入转义 `\=;#` 与换行后的 `;FFMETADATA1` 受控临时文件（并以空行与 `-metadata:c:i` 防旧版 FFmpeg 将反斜杠结尾章名误判为续行），使用 `-c:a aac -b:a 96k -movflags +faststart -brand "M4B " -f mp4` 以兼容媒体魔数识别。导出完成后经 `probe_audiobook_metadata`（256 KiB 有界 stdout 读取）复核音轨、时长误差及 M4B 全部章节书签标题与起止毫秒。
+- **媒体下载与回收**：`api/v1/media.py` 对 `source == "reader.audiobook_export"` 且 `download=1` 附加 `.m4b` / `.mp3` 文件名。导出失败、取消、终态校验失败或用户删除导出记录时，均在事务内调用 `cleanup.mark_deleted` 释放用户媒体配额。
+- **验证**：`tests/test_reader_cloud_tts_audiobook.py`（命令构造、编码器探测/回退、真实 `ffmpeg`/`ffprobe` 单章 MP3 与多章 M4B 章节书签含特殊字符与反斜杠结尾章名、SRT/LRC 时间码单调对齐及终态失败媒体回收）。

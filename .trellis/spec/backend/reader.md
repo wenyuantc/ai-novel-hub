@@ -63,3 +63,34 @@ project_service.WRITTEN = Chapter.word_count > 0   # 「已写章节」
 project.reading_progress = {...}; await db.commit()   # ORM 赋值会触发 onupdate，项目「最近更新」被阅读刷新
 for p in projects: await _reading(db, [p])            # N+1：必须批量传入
 ```
+
+---
+
+## 场景：云端多角色神经 TTS、句段增量缓存与有声书导出（`0101`）
+
+### 1. 范围与触发条件
+
+迁移 `0101_reader_cloud_tts_audiobook.py`、模型 `app/models/reader_tts.py`、接口 `app/api/v1/reader.py`、服务 `app/services/reader_{script,cloud_tts,audiobook}_service.py`、任务处理器 `app/services/task_engine/handlers/reader_tts.py`、FFmpeg 纯音频拼接 `app/media/ffmpeg.py` 及前端阅读器双引擎播放与三底色主题。
+
+### 2. 存储与接口签名
+
+- **五张表（`0101`）**：
+  - `reader_tts_voices`（随单书备份 `v30`）：`(project_id, speaker)` 唯一，`speed ∈ [0.5, 2.0]`。
+  - `reader_tts_chapter_cues`（随单书备份 `v30`，`exclude=("revision",)`，纳入 `agent/effects.py` 删章撤销）：`chapter_id` 唯一，`content_hash`、`cues` JSON、`revision >= 0`。
+  - `reader_tts_settings`（`NOT_EXPORTED`）：`project_id` 主键，**作品所有者专属**的 `audio_config_id`（`ON DELETE SET NULL`）、`sentence_pause_ms ∈ [0, 2000]`、`paragraph_pause_ms ∈ [0, 3000]`、`revision >= 0`。
+  - `reader_tts_segments`（`NOT_EXPORTED`，`sqlite_autoincrement=True`）：`(project_id, segment_hash)` 唯一，指向 `media_objects.id`（`ON DELETE CASCADE`），`duration_ms > 0`、`char_count > 0`。
+  - `reader_audiobook_exports`（`NOT_EXPORTED`，`sqlite_autoincrement=True`）：`format ∈ ('mp3','m4b')`、`status ∈ ('queued','running','succeeded','failed','cancelled')`，存 `chapter_ids`、`chapter_marks`、`audio_object_id`、`srt_text`、`lrc_text`。
+- **11 个路由（`/api/v1/projects/{pid}/reader` 下）**：`GET/PUT /cloud-tts/config`、`GET /cloud-tts/chapters-summary`、`GET /chapters/{cid}/cloud-tts`、`PUT /chapters/{cid}/cloud-tts/cues`、`POST /chapters/{cid}/cloud-tts/preview`、`POST /chapters/{cid}/cloud-tts/synthesize`（`202`）、`GET/POST /audiobooks`、`DELETE /audiobooks/{eid}`、`GET /audiobooks/{eid}/subtitles?format=srt|lrc`。
+- **后台任务类型**：`reader.tts_synthesize`（同章唯一）与 `reader.audiobook_export`（同项目串行），均登记入任务目录与协作者可订阅白名单。
+
+### 3. 关键契约与安全边界
+
+- **确定性分句与正文隔离**：后端 `reader_script_service` 从 `load_chapter_projections` 读取读者可见正文（天然排除 F-02 前置/后置「作者的话」与作者私有区块），按 Unicode 码点 1:1 复刻前端 `readerParagraphs`、`buildReaderScript` 与 `shortSentences`（单句 `<= 120` 码点，收引号随前句）。存库 `cues` 仅在 `content_hash` 匹配当前正文时生效，正文改动后标记 `cues_stale=True` 回退规则识别，未变更句段仍按 `(project_id, segment_hash)` 命中缓存。
+- **作品共享 `audio_config_id` 归属隔离**：`ReaderTtsSetting.audio_config_id` 仅归作品所有者（`project.user_id`）所有。`selection()` 解析作品保存配置时必须限定 `AIConfig.user_id == project.user_id`；`update_config()` 仅在 `actor == project.user_id` 时允许变更 `row.audio_config_id`，协作者（`editor`）修改音色/停顿传 `audio_config_id=None` 时保留作者原值，传非空则 `403` 拒绝。非所有者使用个人多模型时以请求参数 `ai_config_id` 传入，不写入共享表。
+- **`viewer` 只读零扣费共听与纯代管管理员隔离**：无 `ai.use` 成员调用 `GET /cloud-tts/config` 隐藏模型列表与私有配置 ID；调用 `GET /chapters/{cid}/cloud-tts` 在服务端仅取非敏感 `(provider, model)` 匹配已就绪 `reader_tts_segments`，凭 `/api/v1/media/{oid}` 直接收听零扣费。具备 `export` 权限的 `viewer` 仅可零模型开销导出已 100% 缓存的章节（无模型绑定、走受限 `cached_audiobook` 任务流与邀请轮次/撤权校验），含未合成句段且 `synthesize_missing=False` 返回 `400`。`GET /audiobooks` 仅向任务创建者返回 `task_id` / `task_key`，对其他成员置空。
+- **三层 AI 门禁、增量缓存与媒体回收**：单句试听、整章合成与带补齐导出均走 `collaboration_ai_guard`、`ai_media_billing.check_audio_budget`（`usage_kind="reader.cloud_tts"`，按去重缺失句数预检）与 `media_service` 配额检查；并发撞唯一键、合成异常、导出失败/取消与删除导出记录均在事务内调用 `cleanup.mark_deleted` 回收 `MediaObject`。`GET /audiobooks/{eid}/subtitles` 执行下载前后双检 `capture_document_access` / `verify_document_access`。
+- **前端双引擎与三底色主题**：`palette.ts` `READER_TONES` 为 `light` / `sepia` / `dark` 补齐 WCAG AA 语义令牌并注入 `ReaderPage` 嵌套 `ConfigProvider` 与 `--reader-*` 变量（零硬编码色值）；本机 `useReadAloud`、云端双 `<audio>` 预加载 `useCloudReadAloud`（客户端 `playbackRate` 零扣费倍速、边合成边听自动接续）与导出记录内联试听三者严格互斥，切章/切引擎/失权/离页即时清空 `src` 与旧回调；云端 AI 分角按 `effective_provider` 过滤候选音色目录，试听与默认音色回退链与后端完全一致。
+
+### 4. 必需的测试
+
+`backend/tests/test_reader_cloud_tts_audiobook.py`（分句与作者的话隔离、增量缓存零重复计费、并发冲突回收、预算/配额/撤权/所有者 `audio_config_id` 隔离、`viewer` 只读共听与全缓存导出、非本人任务脱敏、真实 FFmpeg MP3/M4B 章节书签含反斜杠章名与 SRT/LRC 对齐、`0101` 有损降级与 `sqlite_restore` 双向校验、单书 `v30` 往返）；前端 `noHardcodedColors.test.ts`、`readerCloudTts.test.ts`、`useCloudReadAloud.test.ts`、`ReaderCloudCastingPanel.test.tsx`。
