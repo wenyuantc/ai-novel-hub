@@ -1,9 +1,11 @@
+import { ShareAltOutlined } from '@ant-design/icons'
 import { Alert, App, Button, Card, Empty, Form, Input, List, Modal, Pagination, Popconfirm, Select, Space, Spin, Tag, Typography } from 'antd'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ApiError, errorMessage } from '../api/client'
 import { novelTemplatesApi, type NovelTemplateContentGroup, type NovelTemplateDetail, type NovelTemplatePage, type NovelTemplateSummary } from '../api/novelTemplates'
 import { StudioPage } from '../components/StudioUI'
+import ShareToWorkshopModal from '../components/workshop/ShareToWorkshopModal'
 import { capturePenNameActor, usePenNameIdentity } from '../hooks/usePenNames'
 import { formatTime } from '../utils/time'
 
@@ -27,6 +29,7 @@ function NovelTemplatesContent() {
   const [replacement, setReplacement] = useState<NovelTemplateSummary | null>(null)
   const [creating, setCreating] = useState(false)
   const [removing, setRemoving] = useState<number | null>(null)
+  const [sharingId, setSharingId] = useState<number | null>(null)
   const alive = useRef(true)
   const actor = useRef(capturePenNameActor())
   const seq = useRef(0)
@@ -77,7 +80,7 @@ function NovelTemplatesContent() {
               {item.description && <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginBlock: 6 }}>{item.description}</p>}
               <Typography.Text type="secondary" style={{ overflowWrap: 'anywhere' }}>来源：{item.source_title} · 保存于 {formatTime(item.created_at)} · 更新于 {formatTime(item.updated_at)}</Typography.Text>
               <p><Typography.Text type="secondary">角色 {item.counts.characters} · 世界观 {item.counts.world_settings} · 组织 {item.counts.organizations} · 职业 {item.counts.careers} · 章纲 {item.counts.outlines} · 图片 {item.counts.images}</Typography.Text></p>
-              <Space wrap><Button size="small" onClick={() => setDetail(item)}>查看内容</Button><Button size="small" onClick={() => setEditing(item)}>编辑名称与说明</Button><Button size="small" onClick={() => setReplacement(item)}>从作品更新内容</Button>
+              <Space wrap><Button size="small" onClick={() => setDetail(item)}>查看内容</Button><Button size="small" onClick={() => setEditing(item)}>编辑名称与说明</Button><Button size="small" onClick={() => setReplacement(item)}>从作品更新内容</Button><Button size="small" icon={<ShareAltOutlined />} onClick={() => setSharingId(item.id)}>分享到工坊</Button>
                 <Popconfirm title="删除这个模板？" description="已用模板创建的作品不会删除。" okText="删除" cancelText="取消" onConfirm={() => void remove(item)}><Button danger size="small" loading={removing === item.id}>删除</Button></Popconfirm>
               </Space>
             </div>
@@ -89,6 +92,7 @@ function NovelTemplatesContent() {
     {editing && <TemplateNameModal item={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload() }} />}
     {creating && <Suspense fallback={null}><SaveNovelTemplateModal onClose={() => setCreating(false)} onSaved={() => { setCreating(false); setPage(1); reload() }} /></Suspense>}
     {replacement && <Suspense fallback={null}><SaveNovelTemplateModal replacement={replacement} onClose={() => setReplacement(null)} onSaved={() => { setReplacement(null); reload() }} /></Suspense>}
+    {sharingId !== null && <ShareToWorkshopModal prepareSource={{ kind: 'novel_template', sourceId: sharingId }} onClose={() => setSharingId(null)} />}
   </StudioPage>
 }
 

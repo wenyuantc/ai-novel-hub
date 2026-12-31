@@ -87,7 +87,7 @@ export default function AppLayout() {
 
   const accountMenu: MenuProps = {
     items: [
-      { key: 'workshop', icon: <ShopOutlined />, label: '提示词工坊' },
+      { key: 'workshop', icon: <ShopOutlined />, label: '创作工坊' },
       ...(can(user, 'dashboard.read') ? [{ key: 'admin-dashboard', icon: <DashboardOutlined />, label: '管理员首页' }] : []),
       ...(can(user, 'tasks.read') ? [{ key: 'admin-tasks', icon: <UnorderedListOutlined />, label: '全站任务监控' }] : []),
       ...(can(user, 'ai_usage.read') ? [{ key: 'admin-ai-usage', icon: <LineChartOutlined aria-hidden />, label: '全站 AI 用量与费用' }] : []),

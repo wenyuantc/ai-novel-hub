@@ -4110,9 +4110,10 @@ export interface McpToolPrefUpdate { enabled?: boolean; auto_confirm?: boolean }
 export interface McpToolPrefRequest extends McpToolPrefUpdate { tool: string }
 export interface McpCallResult { text: string; is_error: boolean; truncated: boolean }
 
-// ---------------- 实例内提示词工坊（backend/app/schemas/workshop.py） ----------------
+// ---------------- 实例内创作工坊（backend/app/schemas/workshop.py） ----------------
 
-export type WorkshopKind = 'style' | 'prompt'
+export type WorkshopKind = 'style' | 'prompt' | 'skill' | 'prompt_component' | 'novel_template' | 'drama_workflow'
+export type WorkshopPrepareKind = 'skill' | 'prompt_component' | 'novel_template' | 'drama_workflow'
 export type WorkshopCategory = 'general' | 'xuanhuan' | 'wuxia' | 'romance' | 'scifi' | 'suspense' | 'history' | 'urban' | 'other'
 export type WorkshopSubmissionStatus = 'pending' | 'approved' | 'rejected' | 'cancelled'
 
@@ -4121,13 +4122,38 @@ export interface WorkshopMetadata {
   tags: string[]
 }
 
+export interface WorkshopContentSummary {
+  filled_fields?: number | null
+  has_sample?: boolean | null
+  prompt_key?: string | null
+  slug?: string | null
+  skill_category?: string | null
+  triggers?: string[] | null
+  input_count?: number | null
+  reference_count?: number | null
+  char_count?: number | null
+  include_config?: boolean | null
+  counts?: {
+    characters: number
+    world_settings: number
+    organizations: number
+    careers: number
+    outlines: number
+    images?: number
+  } | null
+  node_count?: number | null
+  edge_count?: number | null
+  group_count?: number | null
+  node_type_counts?: Record<string, number> | null
+}
+
 export interface WorkshopSubmit extends WorkshopMetadata {
   kind: WorkshopKind
   item_id?: number | null
   prompt_key?: string | null
   name: string
   description: string
-  content: Record<string, string>
+  content: Record<string, unknown>
   is_anonymous: boolean
 }
 
@@ -4137,7 +4163,8 @@ export interface WorkshopItem extends WorkshopMetadata {
   prompt_key: string | null
   name: string
   description: string
-  content: Record<string, string>
+  content: Record<string, unknown>
+  summary?: WorkshopContentSummary
   author_name: string | null
   author_username: string | null
   is_mine: boolean
@@ -4161,7 +4188,7 @@ export interface WorkshopSubmission extends WorkshopMetadata {
   prompt_key: string | null
   name: string
   description: string
-  content: Record<string, string>
+  content: Record<string, unknown>
   is_anonymous: boolean
   author_name: string | null
   author_username: string | null
@@ -4174,11 +4201,59 @@ export interface WorkshopSubmission extends WorkshopMetadata {
 
 export interface WorkshopItemList { items: WorkshopItem[]; total: number }
 export interface WorkshopSubmissionList { items: WorkshopSubmission[]; total: number }
+
+export interface WorkshopPrepareRequest {
+  kind: WorkshopPrepareKind
+  source_id: number
+}
+
+export interface WorkshopPrepareResult {
+  kind: WorkshopPrepareKind
+  name: string
+  description: string
+  content: Record<string, unknown>
+  notices: string[]
+  byte_size: number
+}
+
+export interface WorkshopImportRequest {
+  on_conflict?: 'fail' | 'rename'
+  target_name?: string | null
+  target_slug?: string | null
+}
+
 export interface WorkshopImportResult {
   style_id: number | null
   prompt_key: string | null
+  skill_id: number | null
+  component_id: number | null
+  novel_template_id: number | null
+  workflow_id: number | null
+  imported_name: string | null
+  imported_slug: string | null
   download_count: number
   imported: boolean
+}
+
+export interface WorkshopImportConflict {
+  code: 'workshop_import_conflict'
+  detail: string
+  kind: WorkshopPrepareKind
+  conflict_name: boolean
+  conflict_slug: boolean
+  suggested_name: string
+  suggested_slug: string | null
+}
+
+/** 工坊载入个人画布工作流的轻量摘要，避免从工坊模块静态引入画布运行时代码。 */
+export interface WorkshopDramaWorkflowBrief {
+  id: number
+  name: string
+  description: string
+  node_count: number
+  edge_count: number
+  group_count: number
+  updated_at: string
 }
 
 // 管理员全站首页：日日期由后端按北京时间计算，null 表示未观测而不是真实的零。

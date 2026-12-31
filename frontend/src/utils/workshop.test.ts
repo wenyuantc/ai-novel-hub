@@ -1,7 +1,24 @@
 import { describe, expect, it } from 'vitest'
+import { ApiError } from '../api/client'
 import type { PromptTemplateDetail, WorkshopItem, WorkshopSubmission, WritingStyle } from '../api/types'
 import { emptyStyleDraft } from '../api/styles'
-import { canRestoreWorkshopItem, normalizeWorkshopTags, promptShare, styleShare, updateShare, workshopImportPairs, workshopSubmissionKindLabel, workshopTab, workshopTagsError } from './workshop'
+import {
+  WORKSHOP_KIND_ORDER,
+  WORKSHOP_KINDS,
+  canRestoreWorkshopItem,
+  deriveWorkshopSummary,
+  emptyWorkshopShare,
+  normalizeWorkshopTags,
+  parseWorkshopImportConflict,
+  promptShare,
+  styleShare,
+  updateShare,
+  workshopImportMeta,
+  workshopImportPairs,
+  workshopSubmissionKindLabel,
+  workshopTab,
+  workshopTagsError,
+} from './workshop'
 
 const template = (enabled = true): PromptTemplateDetail => ({
   key: 'chapter.generate', name: '写章节', category: 'chapter', category_label: '章节', description: '写作', overridden: true, enabled,
@@ -16,6 +33,26 @@ export const workshopItemFixture = (overrides: Partial<WorkshopItem> = {}): Work
 })
 
 describe('工坊分享与导入', () => {
+  it('支持全部 6 类资产定义与空草稿初始化', () => {
+    expect(WORKSHOP_KIND_ORDER).toEqual(['style', 'prompt', 'skill', 'prompt_component', 'novel_template', 'drama_workflow'])
+    for (const kind of WORKSHOP_KIND_ORDER) {
+      expect(WORKSHOP_KINDS[kind]).toBeTruthy()
+      const draft = emptyWorkshopShare(kind)
+      expect(draft.kind).toBe(kind)
+      expect(draft.category).toBe('general')
+      expect(draft.tags).toEqual([])
+      expect(workshopImportMeta(kind, 'chapter.generate').importLabel).toBeTruthy()
+    }
+    expect(emptyWorkshopShare('skill').content).toEqual({
+      slug: '', skill_category: '', triggers: [], body: '', inputs: [], references: [],
+    })
+    expect(emptyWorkshopShare('prompt_component').content).toEqual({ slug: '', content: '' })
+    expect(emptyWorkshopShare('novel_template').content).toEqual({})
+    expect(emptyWorkshopShare('drama_workflow').content).toEqual({})
+    expect(workshopImportMeta('drama_workflow').libraryTo).toBe('/projects')
+    expect(workshopImportMeta('drama_workflow').libraryHint).toContain('无限画布')
+  })
+
   it('审核深链接只允许管理员；非法页签和普通用户审核请求回退浏览', () => {
     expect(workshopTab('review', true)).toBe('review')
     expect(workshopTab('review', false)).toBe('browse')
@@ -72,5 +109,93 @@ describe('工坊分享与导入', () => {
     expect(workshopTagsError(['😀'.repeat(13)])).toContain('1–12')
     expect(workshopTagsError(['a', 'b', 'c', 'd', 'e', 'f'])).toContain('5')
     for (const tag of ['a"b', 'a\\b', 'a\nb', '']) expect(workshopTagsError([tag])).not.toBeNull()
+  })
+
+  it('parseWorkshopImportConflict 仅解析合法的 409 重名/同标识冲突', () => {
+    const valid = new ApiError(409, '个人技能库已存在同名或同标识资产', {
+      code: 'workshop_import_conflict',
+      kind: 'skill',
+      conflict_name: true,
+      conflict_slug: true,
+      suggested_name: '长篇节奏校准（工坊 2）',
+      suggested_slug: 'rhythm-check-2',
+    })
+    expect(parseWorkshopImportConflict(valid)).toEqual({
+      code: 'workshop_import_conflict',
+      detail: '个人技能库已存在同名或同标识资产',
+      kind: 'skill',
+      conflict_name: true,
+      conflict_slug: true,
+      suggested_name: '长篇节奏校准（工坊 2）',
+      suggested_slug: 'rhythm-check-2',
+    })
+
+    const noSlug = new ApiError(409, '模板已重名', {
+      code: 'workshop_import_conflict',
+      kind: 'novel_template',
+      conflict_name: true,
+      conflict_slug: false,
+      suggested_name: '仙侠宗门（工坊 2）',
+      suggested_slug: null,
+    })
+    expect(parseWorkshopImportConflict(noSlug)).toMatchObject({
+      kind: 'novel_template',
+      suggested_name: '仙侠宗门（工坊 2）',
+      suggested_slug: null,
+    })
+
+    expect(parseWorkshopImportConflict(new ApiError(400, '配额已满', { code: 'workshop_import_conflict', kind: 'skill', suggested_name: 'a' }))).toBeNull()
+    expect(parseWorkshopImportConflict(new ApiError(409, '其他冲突', { code: 'feature_plugin_disabled' }))).toBeNull()
+    expect(parseWorkshopImportConflict(new Error('network'))).toBeNull()
+  })
+
+  it('deriveWorkshopSummary 优先使用服务端 summary 并在缺失时从 content 安全兜底', () => {
+    expect(deriveWorkshopSummary(workshopItemFixture({
+      kind: 'style',
+      content: { pov: '第一人称', tone: '冷峻', sample: '雨落屋檐。' },
+    }))).toMatchObject({ filled_fields: 3, has_sample: true })
+
+    expect(deriveWorkshopSummary(workshopItemFixture({
+      kind: 'skill',
+      content: { slug: 'rhythm', skill_category: '节奏', triggers: ['节奏', '校准'], body: '一步一步校验', inputs: [{ name: 'a' }], references: [{ title: '参考1', content: 'x' }] },
+    }))).toMatchObject({ slug: 'rhythm', skill_category: '节奏', triggers: ['节奏', '校准'], input_count: 1, reference_count: 1, char_count: 6 })
+
+    expect(deriveWorkshopSummary(workshopItemFixture({
+      kind: 'prompt_component',
+      content: { slug: 'banned-words', content: '不要写然而' },
+    }))).toMatchObject({ slug: 'banned-words', char_count: 5 })
+
+    expect(deriveWorkshopSummary(workshopItemFixture({
+      kind: 'novel_template',
+      content: {
+        snapshot: { config: null, characters: [], world_settings: [{ ref: 'world.1' }], organizations: [{ ref: 'organization.1' }], careers: [], outlines: [] },
+      },
+    }))).toMatchObject({
+      include_config: false,
+      counts: { characters: 0, world_settings: 1, organizations: 1, careers: 0, outlines: 0, images: 0 },
+    })
+
+    expect(deriveWorkshopSummary(workshopItemFixture({
+      kind: 'drama_workflow',
+      content: {
+        graph: {
+          nodes: [{ key: 'n1', type: 'text' }, { key: 'n2', type: 'image' }, { key: 'n3', type: 'image' }],
+          edges: [{ source_key: 'n1', target_key: 'n2' }],
+          groups: [{ key: 'g1', title: '分镜' }],
+        },
+      },
+    }))).toMatchObject({
+      node_count: 3, edge_count: 1, group_count: 1, node_type_counts: { text: 1, image: 2 },
+    })
+
+    // 后端提供 summary 时直接沿用
+    expect(deriveWorkshopSummary(workshopItemFixture({
+      kind: 'novel_template',
+      content: {},
+      summary: { include_config: true, counts: { characters: 4, world_settings: 6, organizations: 2, careers: 1, outlines: 3, images: 0 } },
+    }))).toMatchObject({
+      include_config: true,
+      counts: { characters: 4, world_settings: 6, organizations: 2, careers: 1, outlines: 3, images: 0 },
+    })
   })
 })

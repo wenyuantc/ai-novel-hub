@@ -1,10 +1,10 @@
-import { CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined, RollbackOutlined } from '@ant-design/icons'
-import { Button, Card, Popconfirm, Space, Tag, Typography } from 'antd'
+import { CopyOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, EyeOutlined, RollbackOutlined, ShareAltOutlined } from '@ant-design/icons'
+import { Button, Card, Popconfirm, Space, Tag, Tooltip, Typography } from 'antd'
 import type { SkillBrief } from '../../api/types'
 import { can } from '../../utils/permissions'
 import type { AuthorizationSubject } from '../../utils/permissions'
 
-export type SkillAction = 'open' | 'copy' | 'export' | 'delete' | 'restore'
+export type SkillAction = 'open' | 'copy' | 'export' | 'share' | 'delete' | 'restore'
 
 interface Props {
   skill: SkillBrief
@@ -37,6 +37,14 @@ export default function SkillCard({ skill, authorization, busy, onAction }: Prop
       导出
     </Button>,
   ]
+  if (skill.scope === 'mine' && skill.editable)
+    actions.push(
+      <Tooltip key="share" title="分享到创作工坊">
+        <Button type="link" size="small" icon={<ShareAltOutlined />} disabled={busy} onClick={() => onAction(skill, 'share')}>
+          分享
+        </Button>
+      </Tooltip>,
+    )
   if (skill.scope === 'global' && skill.builtin_key && allowed('global_skills.restore_builtin'))
     actions.push(
       <Popconfirm

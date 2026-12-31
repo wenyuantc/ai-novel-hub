@@ -2,21 +2,24 @@ import {
   ApartmentOutlined,
   DeleteOutlined,
   EditOutlined,
+  MoreOutlined,
   PictureOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
+  ShareAltOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons'
 import {
   Alert,
+  App,
   Button,
   Collapse,
+  Dropdown,
   Empty,
   Form,
   Input,
   Modal,
-  Popconfirm,
   Segmented,
   Space,
   Spin,
@@ -24,8 +27,10 @@ import {
   Tooltip,
   Typography,
 } from 'antd'
+import type { MenuProps } from 'antd'
 import { useMemo, useState, type DragEvent } from 'react'
 import MediaImage from '../../../components/media/MediaImage'
+import ShareToWorkshopModal from '../../../components/workshop/ShareToWorkshopModal'
 import { useDramaSettings } from '../settings'
 import {
   DRAMA_CANVAS_REF_MIME,
@@ -83,9 +88,11 @@ export default function CanvasSourcesPanel({
   onRenameWorkflow: (workflowId: number, name: string, description: string) => Promise<void>
   onDeleteWorkflow: (workflowId: number) => Promise<void>
 }) {
+  const { modal } = App.useApp()
   const settings = useDramaSettings()
   const [keyword, setKeyword] = useState('')
   const [editingWf, setEditingWf] = useState<CanvasWorkflow | null>(null)
+  const [sharingWfId, setSharingWfId] = useState<number | null>(null)
   const [editBusy, setEditBusy] = useState(false)
   const [editForm] = Form.useForm<{ name: string; description: string }>()
 
@@ -368,38 +375,54 @@ export default function CanvasSourcesPanel({
                     </span>
                     <Space size={2}>
                       {canEdit && (
-                        <>
-                          <Tooltip title="插入到画布">
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<PlusOutlined />}
-                              aria-label={`插入工作流：${wf.name}`}
-                              onClick={() => onInsertWorkflow(wf.graph, wf.name)}
-                            />
-                          </Tooltip>
-                          <Tooltip title="编辑名称与说明">
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<EditOutlined />}
-                              aria-label={`编辑工作流：${wf.name}`}
-                              onClick={() => {
-                                editForm.setFieldsValue({ name: wf.name, description: wf.description })
-                                setEditingWf(wf)
-                              }}
-                            />
-                          </Tooltip>
-                          <Popconfirm
-                            title={`删除工作流「${wf.name}」？不影响已插入画布的节点。`}
-                            okText="删除"
-                            cancelText="取消"
-                            onConfirm={() => void onDeleteWorkflow(wf.id)}
-                          >
-                            <Button size="small" type="text" danger icon={<DeleteOutlined />} aria-label="删除工作流" />
-                          </Popconfirm>
-                        </>
+                        <Tooltip title="插入到画布">
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<PlusOutlined />}
+                            aria-label={`插入工作流：${wf.name}`}
+                            onClick={() => onInsertWorkflow(wf.graph, wf.name)}
+                          />
+                        </Tooltip>
                       )}
+                      <Dropdown
+                        trigger={['click']}
+                        menu={{
+                          items: [
+                            { key: 'share', icon: <ShareAltOutlined />, label: '分享到创作工坊' },
+                            ...(canEdit
+                              ? [
+                                  { key: 'edit', icon: <EditOutlined />, label: '编辑名称与说明' },
+                                  { key: 'delete', icon: <DeleteOutlined />, label: '删除', danger: true },
+                                ]
+                              : []),
+                          ] satisfies MenuProps['items'],
+                          onClick: ({ key }) => {
+                            if (key === 'share') {
+                              setSharingWfId(wf.id)
+                            } else if (key === 'edit') {
+                              editForm.setFieldsValue({ name: wf.name, description: wf.description })
+                              setEditingWf(wf)
+                            } else if (key === 'delete') {
+                              modal.confirm({
+                                title: `删除工作流「${wf.name}」？`,
+                                content: '不影响已插入画布的节点。',
+                                okText: '删除',
+                                cancelText: '取消',
+                                okButtonProps: { danger: true },
+                                onOk: () => onDeleteWorkflow(wf.id),
+                              })
+                            }
+                          },
+                        }}
+                      >
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<MoreOutlined />}
+                          aria-label={`更多操作：${wf.name}`}
+                        />
+                      </Dropdown>
                     </Space>
                   </div>
                   {wf.description && <div className="drama-canvas-wf-card-desc">{wf.description}</div>}
@@ -479,6 +502,13 @@ export default function CanvasSourcesPanel({
           </Form.Item>
         </Form>
       </Modal>
+
+      {sharingWfId !== null && (
+        <ShareToWorkshopModal
+          prepareSource={{ kind: 'drama_workflow', sourceId: sharingWfId }}
+          onClose={() => setSharingWfId(null)}
+        />
+      )}
     </div>
   )
 }

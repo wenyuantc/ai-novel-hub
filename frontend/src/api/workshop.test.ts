@@ -48,19 +48,56 @@ describe('工坊接口契约', () => {
       ['POST', '/submissions'], ['POST', '/admin/items'], ['GET', '/items/7'], ['GET', '/submissions/3'],
       ['POST', '/submissions/3/withdraw'], ['POST', '/admin/submissions/3/approve'], ['POST', '/admin/submissions/3/reject'],
       ['POST', '/items/7/hide'], ['POST', '/items/7/unhide'], ['POST', '/items/7/like'], ['DELETE', '/items/7/like'],
-      ['POST', '/items/7/import'], ['PATCH', '/admin/items/7'], ['DELETE', '/admin/items/7'],
-    ])
+      ['POST', '/items/7/import'], ['PATCH', '/admin/items/7'], ['DELETE', '/items/7'],
+    ].map(([m, p]) => [m, p === '/items/7' && m === 'DELETE' ? '/admin/items/7' : p]))
     expect(JSON.parse(String(calls[0].init.body))).toEqual(body)
     expect(JSON.parse(String(calls[5].init.body))).toEqual({ category: 'scifi', tags: ['星际'] })
     expect(JSON.parse(String(calls[6].init.body))).toEqual({ note: '请补充说明' })
+    expect(calls[11].init.body).toBeUndefined()
     expect(JSON.parse(String(calls[12].init.body))).toEqual({ tags: [] })
   })
-  it('导入 400 保留逐行模板错误，409 重复 pending 保留服务端说明', async () => {
+  it('prepare、带冲突参数的 import 与画布工作流列表请求路径及载荷正确', async () => {
+    const calls = stub(200, { ok: true })
+    await workshopApi.prepare({ kind: 'novel_template', source_id: 9 })
+    await workshopApi.import(11, { on_conflict: 'rename', target_name: '新模板（工坊 2）', target_slug: null })
+    await workshopApi.import(12, { on_conflict: 'rename', target_name: '节奏校准（工坊 2）', target_slug: 'rhythm-check-2' })
+    await workshopApi.listDramaWorkflows()
+    expect(calls.map((c) => [c.init.method, c.url])).toEqual([
+      ['POST', '/api/v1/workshop/prepare'],
+      ['POST', '/api/v1/workshop/items/11/import'],
+      ['POST', '/api/v1/workshop/items/12/import'],
+      ['GET', '/api/v1/plugins/drama/canvas-workflows'],
+    ])
+    expect(JSON.parse(String(calls[0].init.body))).toEqual({ kind: 'novel_template', source_id: 9 })
+    expect(JSON.parse(String(calls[1].init.body))).toEqual({ on_conflict: 'rename', target_name: '新模板（工坊 2）', target_slug: null })
+    expect(JSON.parse(String(calls[2].init.body))).toEqual({ on_conflict: 'rename', target_name: '节奏校准（工坊 2）', target_slug: 'rhythm-check-2' })
+  })
+  it('导入 400 保留逐行模板错误，409 冲突载荷保留建议名称与标识', async () => {
     const errors = [{ part: 'user', line: 2, message: '缺少锁定变量' }]
     stub(400, { detail: '模板校验失败', errors })
     const err = await workshopApi.import(2).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(ApiError)
     expect((err as ApiError).body?.errors).toEqual(errors)
+
+    stub(409, {
+      detail: '个人技能库已存在同名或同标识的 Skill',
+      code: 'workshop_import_conflict',
+      kind: 'skill',
+      conflict_name: true,
+      conflict_slug: true,
+      suggested_name: '长篇节奏校准（工坊 2）',
+      suggested_slug: 'rhythm-check-2',
+    })
+    const conflictErr = await workshopApi.import(8).catch((e: unknown) => e)
+    expect(conflictErr).toBeInstanceOf(ApiError)
+    expect((conflictErr as ApiError).status).toBe(409)
+    expect((conflictErr as ApiError).body).toMatchObject({
+      code: 'workshop_import_conflict',
+      kind: 'skill',
+      suggested_name: '长篇节奏校准（工坊 2）',
+      suggested_slug: 'rhythm-check-2',
+    })
+
     stub(409, { detail: '该条目已有待审核更新' })
     await expect(workshopApi.submit({ ...emptyWorkshopShare('style'), item_id: 2 })).rejects.toMatchObject({ status: 409, detail: '该条目已有待审核更新' })
   })

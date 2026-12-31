@@ -1,5 +1,5 @@
-import { DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
-import { Alert, App, Button, Card, Empty, Input, List, Modal, Space, Spin, Tag, Typography } from 'antd'
+import { DeleteOutlined, DownloadOutlined, EditOutlined, PlusOutlined, ReloadOutlined, ShareAltOutlined } from '@ant-design/icons'
+import { Alert, App, Button, Card, Empty, Input, List, Modal, Space, Spin, Tag, Tooltip, Typography } from 'antd'
 import { useCallback, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { downloadJson } from '../api/cards'
@@ -9,6 +9,7 @@ import type { PromptComponentBrief, PromptComponentImportResult, PromptComponent
 import JsonImportButton from '../components/JsonImportButton'
 import ComponentEditDrawer from '../components/promptComponents/ComponentEditDrawer'
 import { ComponentFailureList, ComponentUsageList } from '../components/promptComponents/ComponentUsageList'
+import ShareToWorkshopModal from '../components/workshop/ShareToWorkshopModal'
 import { useLoader } from '../hooks/useLoader'
 import { datedFilename } from '../utils/jsonFile'
 import { COMPONENT_IMPORT_LABELS, componentRef, normalizeFailures, readUsages, summarizeComponentImport } from '../utils/promptComponents'
@@ -30,6 +31,7 @@ export default function PromptComponentsPage() {
   const [exporting, setExporting] = useState(false)
   const [importResult, setImportResult] = useState<PromptComponentImportResult | null>(null)
   const [blocked, setBlocked] = useState<{ title: string; usages: PromptComponentUsage[] } | null>(null)
+  const [sharingId, setSharingId] = useState<number | null>(null)
 
   const openEdit = (id: number) => {
     setCreating(false)
@@ -153,6 +155,11 @@ export default function PromptComponentsPage() {
                   <Button key="edit" type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(c.id)}>
                     编辑
                   </Button>,
+                  <Tooltip key="share" title="分享到创作工坊">
+                    <Button type="link" size="small" icon={<ShareAltOutlined />} onClick={() => setSharingId(c.id)}>
+                      分享
+                    </Button>
+                  </Tooltip>,
                   <Button key="delete" type="link" size="small" danger icon={<DeleteOutlined />} onClick={() => confirmDelete(c)}>
                     删除
                   </Button>,
@@ -214,6 +221,12 @@ export default function PromptComponentsPage() {
           </Space>
         )}
       </Modal>
+      {sharingId !== null && (
+        <ShareToWorkshopModal
+          prepareSource={{ kind: 'prompt_component', sourceId: sharingId }}
+          onClose={() => setSharingId(null)}
+        />
+      )}
     </div>
   )
 }

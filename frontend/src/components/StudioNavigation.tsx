@@ -26,7 +26,7 @@ const GLOBAL_GROUPS: NavGroup[] = [
     { to: '/prompt-templates', label: '提示词模板', icon: <FileTextOutlined /> },
     { to: '/prompt-components', label: '提示词组件', icon: <BlockOutlined /> },
     { to: '/styles', label: '写作风格', icon: <BgColorsOutlined /> },
-    { to: '/workshop', label: '提示词工坊', icon: <ShopOutlined /> },
+    { to: '/workshop', label: '创作工坊', icon: <ShopOutlined /> },
     { to: '/skills', label: '写作技能', icon: <BulbOutlined /> },
     { to: '/mcp-plugins', label: 'MCP 插件', icon: <ApiOutlined /> },
   ] },

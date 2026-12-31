@@ -10,6 +10,7 @@ import { SKILL_LIMITS, skillApi } from '../api/skills'
 import type { Skill, SkillBrief, SkillScope } from '../api/types'
 import SkillCard, { type SkillAction } from '../components/skills/SkillCard'
 import SkillEditDrawer from '../components/skills/SkillEditDrawer'
+import ShareToWorkshopModal from '../components/workshop/ShareToWorkshopModal'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useAuthStore } from '../stores/auth'
 import { useSkillStore, useSkills } from '../stores/skills'
@@ -36,11 +37,13 @@ export default function SkillsPage() {
   const [editing, setEditing] = useState<Editing>(() =>
     linkedSkill && /^\d+$/.test(linkedSkill) ? { id: Number(linkedSkill), scope: 'mine' } : null,
   )
+  const [sharingSkillId, setSharingSkillId] = useState<number | null>(null)
   useEffect(() => {
     if (linkedSkill) setSearchParams({}, { replace: true })
   }, [linkedSkill, setSearchParams])
   useAuthorizationCleanup(() => {
     if (useAuthStore.getState().user?.id !== actor?.id || editing?.scope === 'global') setEditing(null)
+    if (useAuthStore.getState().user?.id !== actor?.id) setSharingSkillId(null)
     if (confirmation.current?.global || useAuthStore.getState().user?.id !== actor?.id) { confirmation.current?.destroy(); confirmation.current = null }
   })
   useEffect(() => () => { confirmation.current?.destroy() }, [])
@@ -96,6 +99,7 @@ export default function SkillsPage() {
         if (!current()) return
         message.success(`已导出 ${filename}`)
       })
+    else if (action === 'share' && s.scope === 'mine' && s.editable) setSharingSkillId(s.id)
     else if (action === 'restore' && can(useAuthStore.getState().user, 'global_skills.restore_builtin'))
       void run(async (current) => {
         await skillApi.restoreBuiltin(s.id)
@@ -231,6 +235,12 @@ export default function SkillsPage() {
         }}
         onCopy={(s) => void copy(s)}
       />
+      {sharingSkillId !== null && (
+        <ShareToWorkshopModal
+          prepareSource={{ kind: 'skill', sourceId: sharingSkillId }}
+          onClose={() => setSharingSkillId(null)}
+        />
+      )}
     </div>
   )
 }
