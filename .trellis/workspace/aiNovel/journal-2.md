@@ -1323,3 +1323,27 @@ TODO #28 已实现选区批注、回复、作者处理和失效定位。单书 v
 ### Status
 
 [OK] **Completed**
+
+
+## Session 111: F-04 创作工坊扩容（Skill、提示词组件、小说模板/设定卡与画布工作流）
+<!-- trellis-session: v=2 fp=e3babde850502dc1 -->
+
+**Date**: 2026-12-31
+**Task**: F-04 创作工坊扩容（Skill、提示词组件、小说模板/设定卡与画布工作流）
+**Branch**: `main`
+
+### Summary
+
+落地迁移 0102、APP_SCHEMA=0102、创作工坊 6 类资产（style/prompt/skill/prompt_component/novel_template/drama_workflow）预准备展开与隐私脱敏、结构化预览、409 重名另存导入协议及四处个人资产页分享入口，通过 SQLite + PostgreSQL 16 双库验证。
+
+### Git Commits
+
+| Hash | Message |
+|------|---------|
+| `88d8a2db` | feat(backend): expand workshop for skills, components, novel templates and drama workflows |
+| `da9a0c1d` | feat(frontend): upgrade creative workshop 6-kind previews, conflict modal and share actions |
+| `ca5f3608` | docs(spec): sync creative workshop 6-kind asset expansion and 0102 migration specs |
+
+### Status
+
+[OK] **Completed**
