@@ -1,0 +1,10 @@
+{"file": ".trellis/tasks/12-30-workshop-asset-expansion/prd.md", "reason": "F-04 创作工坊扩容完整需求、隔离边界与 6 项验收标准"}
+{"file": ".trellis/tasks/12-30-workshop-asset-expansion/design.md", "reason": "迁移 0102、6 类资产 content 契约、小说模板脱敏算法与 409 导入冲突协议"}
+{"file": ".trellis/tasks/12-30-workshop-asset-expansion/implement.md", "reason": "前后端正交文件切分、质量门禁命令与 React Flow/Three.js 分包隔离红线"}
+{"file": ".trellis/spec/backend/workshop.md", "reason": "既有工坊审核状态机、匿名保护、RBAC 审计与防死锁锁序规范"}
+{"file": ".trellis/spec/backend/novel-templates.md", "reason": "个人小说模板 ainovel.novel-template v1 严格白名单快照与建书契约"}
+{"file": ".trellis/spec/backend/skills-mcp.md", "reason": "Skill 自定义输入项、参考资料与离开本人时的组件严格展开契约"}
+{"file": ".trellis/spec/backend/prompts-styles.md", "reason": "提示词组件 {{> slug }} 语法与禁止嵌套契约"}
+{"file": ".trellis/spec/backend/drama.md", "reason": "短剧画布个人工作流模板图结构、stage3d 跨剧脱敏与动态配额契约"}
+{"file": ".trellis/spec/frontend/component-guidelines.md", "reason": "前端组件、知页主题令牌与零硬编码颜色规范"}
+{"file": ".trellis/tasks/12-30-workshop-asset-expansion/research/ui-design.md", "reason": "F-04 创作工坊扩容视觉与交互规范（6 类轨、Specimen 摘要卡、结构化预览、冲突弹窗与 4 处分享入口）"}

@@ -1,0 +1,6 @@
+{"file": ".trellis/tasks/12-30-workshop-asset-expansion/prd.md", "reason": "对照 AC-1 ~ AC-6 逐条核验功能与边界完整性"}
+{"file": ".trellis/tasks/12-30-workshop-asset-expansion/design.md", "reason": "核验 0102 有损降级守卫、novel_template 脱敏引用完整性与 409 导入冲突零副作用"}
+{"file": ".trellis/spec/backend/workshop.md", "reason": "核验审核锁序、匿名作者隔离、下载计数幂等与管理员 RBAC 审计"}
+{"file": ".trellis/spec/backend/setting-ai-visibility.md", "reason": "核验对 AI 隐藏的私密条目与内建/自定义隐藏字段在分享快照中零泄露"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "核验零硬编码颜色、权限失活清理、无重型画布依赖污染与空白检查门禁"}
+{"file": ".trellis/tasks/12-30-workshop-asset-expansion/research/ui-design.md", "reason": "核验知页零硬编码色值、包内 ref 中文名解析、drama_workflow 参数白名单与 375px 适配"}
