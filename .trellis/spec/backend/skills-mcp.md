@@ -70,6 +70,7 @@ async def by_slug(db, user_id, slug) -> Skill                    # 本人优先
   不含 `/ \` 与控制字符、不以 `.` 开头（标题就是导出时的文件名）。PATCH 中值为 `null` 的字段视为不变。
 - **恢复内置**：先按可见性取，再验global_skills.restore_builtin；缺失403，不是内置400；用 `builtin_fields(key)` 覆盖 slug / 名称 / 说明 / 分类 / 触发词 / 正文，并删掉全部参考资料。
 - 删除用户时其 Skill 级联删除，全局 Skill 不受影响；删除 Skill 时参考资料级联删除，`agent_messages.skill_id` SET NULL（快照仍保留）。
+- **创作工坊分享与导入（`0102`）**：仅本人可写私有 Skill（`scope="mine" && editable`）可在技能卡片发起分享，经 `POST /api/v1/workshop/prepare` 与提交端以提交者本人组件库严格展开 `{{> slug }}`（快照永不含 `{{>`，保留 `inputs` 与有序 `references`，非官方投稿拦截与内置 Skill 相同的原样搬运）；从工坊导入受 `MAX_SKILLS_PER_OWNER=100` 配额与同名/同 `slug` `409 workshop_import_conflict` 保护，详见 [实例内创作工坊](./workshop.md)。
 
 ### 4. 校验与错误矩阵
 

@@ -36,6 +36,7 @@ POST /api/v1/novel-templates/{template_id}/projects
 - `novel_template_creation_receipts` 只记录成功事务，按 `(owner_id, intent_key)` 唯一；结果作品外键为 `SET NULL`，模板删除不删除收据。单书备份不包含模板或收据，整库备份保留它们；作品备份仍为 v11。
 - 建书先锁原登录 User，然后普通读取成功收据。相同摘要先锁并复核结果作品后重放，即使模板已删除或配额已满；不同摘要或结果不可用返回冲突，不创建另一部作品。没有收据时才校验模板、图片和配额，创建作品、设定、大纲、图片、笔名与收据并一次提交；任何异常或取消都回滚。不要先锁收据再锁 Project，因为系统 purge 的外键更新顺序是 Project → receipt。
 - 前端只给本人展示来源保存入口；模板库、预览和建书响应按账号、作品及请求代次失效。网络结果未知时保留原建书意图和请求参数，同 key 重试；用户明确开始另一意图后旧响应不能导航或覆盖新意图。
+- **创作工坊分享与导入（`0102`）**：个人小说模板（含不含 `config` 的纯设定卡包）可从模板库分享至[实例内创作工坊](./workshop.md)。`POST /api/v1/workshop/prepare` 与提交端均会执行确定性隐私脱敏（剥离 `ai_mode="never"` 私密设定、`ai_hidden` 内建/自定义字段与全部二进制缩略图，并级联清理悬空 `ref` 后重验 `NovelTemplateSnapshot`），整份投稿受工坊 `1 MiB` 纯文本上限约束；从工坊导入落点为个人小说模板库（`source_title="创作工坊：{item.name}"`，无图片行，遇重名走 `409 workshop_import_conflict` 另存或跳过），可直接用于既有「从模板创建新书」流程。
 
 ### 4. 校验与错误矩阵
 

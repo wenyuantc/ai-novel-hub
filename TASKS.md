@@ -17,7 +17,7 @@
 | F-01 | 全书节奏曲线与情绪/爽点可视化看板（已完成） | 长篇创作与 AI 质量 | **P0** | 复用已有章节分析数据，低成本补齐追读率与节奏诊断 |
 | F-02 | 各网文平台一键排版复制 +「作者的话」字段（已完成） | 连载发布与反馈 | **P0** | 打通连载工作台发书“最后一公里”，高频刚需 |
 | F-03 | 阅读器接入云端多角色神经 TTS 与有声书导出（已完成） | 多模态与主线复用 | **P0** | 复用短剧模块已有 TTS 与角色配音识别，直接解锁听书/导出 |
-| F-04 | 创作工坊扩容（Skill / 小说模板 / 设定卡 / 画布工作流） | 连载发布与社区生态 | **P1** | 盘活站内已有高价值创作资产，打通分享与一键导入 |
+| F-04 | 创作工坊扩容（Skill / 小说模板 / 设定卡 / 画布工作流）（已完成） | 连载发布与社区生态 | **P1** | 盘活站内已有高价值创作资产，打通分享与一键导入 |
 | F-05 | 百万字级「分层摘要金字塔」（阶段弧 / 分卷记忆压缩） | 长篇创作与 AI 质量 | **P1** | 解决超长篇（300 章+）早期摘要被截断导致的主线失忆 |
 | F-06 | 按业务场景分流默认模型与主备自动故障转移（Fallback） | 模型治理与开放架构 | **P1** | 大幅降低自动分析/抽取 Token 成本，提升生成稳定性 |
 | F-07 | 正文多候选抽卡（A/B 对比）与编辑器行内补全（Ghost Text / `/` 指令） | 长篇创作与 AI 质量 | **P1** | 减少侧栏往返操作，提升关键桥段择优效率与码字心流 |
@@ -115,13 +115,13 @@
 
 ---
 
-### F-04 创作工坊（Workshop）扩容：Skill、小说模板、设定卡与画布工作流（P1）
+### F-04 创作工坊（Workshop）扩容：Skill、小说模板、设定卡与画布工作流（P1 · 已完成）
 - **背景与痛点**：`schemas/workshop.py` 中 `WorkshopKind` 目前仅支持 `style` 与 `prompt`，而平台已成熟的 `SKILL.md` 写作技能、个人小说模板、设定卡包与短剧画布工作流模板只能线下传文件。
-- **关联模块**：`backend/app/schemas/workshop.py`、`backend/app/services/workshop_service.py`、`frontend/src/pages/WorkshopPage.tsx`、`frontend/src/components/workshop/`
+- **关联模块**：`backend/app/schemas/workshop.py`、`backend/app/services/workshop_assets.py`、`backend/app/services/workshop_service.py`、`backend/alembic/versions/0102_workshop_asset_expansion.py`、`frontend/src/pages/WorkshopPage.tsx`、`frontend/src/components/workshop/`
 - **功能拆解**：
-  - [ ] **扩展工坊资源类型**：将 `WorkshopKind` 扩展支持 `skill`（含输入表单定义与参考资料）、`prompt_component`（提示词组件）、`novel_template`（脱敏后的世界观/职业/大纲骨架模板）与 `drama_workflow`（画布节点流模板）。
-  - [ ] **投稿前引用展开与隐私校验**：复用现有离开本人时的展开与校验规则（例如展开私有组件引用、剥离对 AI 隐藏的私密备注或检查大小上限），在审核员后台提供结构化内容预览。
-  - [ ] **一键导入本地库**：浏览工坊时支持预览输入项、节点拓扑或设定结构，一键导入个人技能库、模板库或画布预设并记录导入去重状态。
+  - [x] **扩展工坊资源类型**：将 `WorkshopKind` 扩展支持 `skill`（含输入表单定义与参考资料）、`prompt_component`（提示词组件）、`novel_template`（脱敏后的世界观/职业/大纲骨架模板及纯设定卡包）与 `drama_workflow`（画布节点流模板），通过迁移 `0102` 拓宽 `kind` 列并落地有损降级硬拒与 `sqlite_restore` 双向校验。
+  - [x] **投稿前引用展开与隐私校验**：新增 `POST /api/v1/workshop/prepare` 并于提交端二次硬校验——严格展开提交者本人组件引用、剥离 `novel_template` 私密条目/隐藏字段/配图并级联清理悬空引用、剥离 `drama_workflow` 单剧角色绑定并拦截原样搬运内置预设，在审核与详情提供统一结构化预览。
+  - [x] **一键导入本地库**：全站同步改名「创作工坊」并在四处个人资产库接入分享入口，支持预览输入项、五维设定与节点拓扑，一键导入个人库时受配额与插件启用态保护，遇同名/同 `slug` 返回 `409 workshop_import_conflict` 零副作用并提供另存重命名或跳过确认框。
 - **验收标准**：审核状态流转、匿名投稿、上下架及操作审计与现有工坊机制一致；导入重名资源时提供清晰的跳过或重命名提示。
 
 ---

@@ -143,7 +143,7 @@
 | 历史结果与媒体 | `GET /canvases/{cid}/nodes/{nid}/results`、`DELETE /canvas-results/{id}`、`POST /canvases/{cid}/nodes/{nid}/upload`（图片 ≤10MB、音频 ≤50MB 含 32 柱波形、视频 ≤200MB） |
 | 复制与双向存回 | `POST /canvases/{cid}/nodes/{nid}/duplicate`（独立复制媒体）；`POST /canvases/{cid}/nodes/{nid}/promote`（图片→素材、视频→分镜版本）；`POST /canvases/{cid}/nodes/{nid}/writeback-shots`（`script` 拆镜批量写回整集分镜） |
 | 时间线成片导出 | `GET/POST /canvases/{cid}/exports`（202 `kind="drama.canvas_export"`，`non_ai_admission=True`，FFmpeg `xfade` 转场 + 多轨混音导出 H.264/AAC MP4）、`DELETE /canvases/{cid}/exports/{eid}` |
-| 个人工作流模板 | `GET/POST /canvas-workflows`、`PATCH/DELETE /canvas-workflows/{wid}`（按 `owner_id == user.id` 严格隔离，6 套内置工作流，含 `stage3d_director_shot` 与 `stage3d_fight_anim_shot`） |
+| 个人工作流模板 | `GET/POST /canvas-workflows`、`PATCH/DELETE /canvas-workflows/{wid}`（按 `owner_id == user.id` 严格隔离，7 套前端 + 7 套智能体内置工作流；个人卡片经 `⋯` 菜单支持分享到[创作工坊](./workshop.md)，经 `POST /workshop/prepare` 脱敏 `stage3d` 单剧 `character_id` 与 `ai_config_id`、拦截内置预设原样投稿，工坊导入受插件启用态、`max_workflows_per_user` 与重名 `409 workshop_import_conflict` 守卫，前端选源固定走 `/api/v1/plugins/drama/canvas-workflows` 且工坊预览零 React Flow / Three.js 依赖泄漏） |
 | 项目智能体工具 | 插件启用时经 `PluginManifest.agent_tools` 注入 11 个 `drama_canvas_*` 白名单工具（2 只读 + 9 写/运行，含 `drama_canvas_design_stage3d` 定制 3D 搭景/编舞、时间线编排、成片导出与资产批量入库）；即使 `auto_execute=True` 也一律走提案确认卡且不参与撤销；工具自声明 `extra_id_keys` 由插件层严检 `ctx.project_id` 与启用态 |
 
 ### 3. 数据与执行契约

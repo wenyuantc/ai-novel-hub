@@ -41,7 +41,7 @@
 | [设定缩略图跨层契约](../backend/setting-thumbnails.md) | 四类列表／详情、权限投影、请求代次、共享图及草稿保护 | 已填写 |
 | [个人小说模板跨层契约](../backend/novel-templates.md) | 私人模板库、依赖补选、空正文建书、网络重试与迟到响应 | 已填写 |
 | [AI 人物关系跨层契约](../backend/relationship-generation.md) | 多选角色生成缺失关系、结果守卫与勾选、重开防重复、任务面板保存刷新、409 重试 | 已填写 |
-| [工坊跨层契约](../backend/workshop.md) | `/workshop` 浏览 / 我的分享 / 审核、匿名署名、分享与导入、模板差异及历史恢复 | 已填写 |
+| [创作工坊跨层契约](../backend/workshop.md) | `/workshop` 全站「创作工坊」6 类横向分类轨与 Specimen 微样本卡（零硬编码色）、官方 3 组发布下拉、统一结构化预览（包内 `ref` 映射中文名、零裸 JSON、工坊 chunk 零 React Flow / Three.js 泄漏）、`prepare` 脱敏核对与合法分页/路由选源、`409` 另存冲突弹窗及四处个人资产库分享入口 | 已填写 |
 | [Hook 规范](./hook-guidelines.md) | `useStreamTask`、`useLoader`、`useProjectId`、`useHasAIConfig`；SSE 客户端 code-spec 场景 | 已填写 |
 | [状态管理](./state-management.md) | Zustand store（auth / aiConfigs / project / tasks / styles / skills）、全局与本地状态、登出/401 时清空 | 已填写 |
 | [管理员操作审计跨层契约](../backend/admin-audit.md) | 管理员筛选分页/只读详情、历史 actor、版本可变提示、日期预览确认及旧响应失效、移动卡片 | 已填写 |
