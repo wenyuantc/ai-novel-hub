@@ -1,13 +1,64 @@
 """实例内工坊的提交、浏览与审核契约。"""
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-WorkshopKind = Literal["style", "prompt"]
+from app.schemas.prompt_component import CONTENT_LIMIT
+from app.schemas.skill import (
+    BODY_LIMIT,
+    MAX_REFERENCES,
+    SkillInputDef,
+    SkillReferenceIn,
+    check_input_defs,
+    check_slug,
+    normalize_triggers,
+)
+
+WorkshopAssetKind = Literal["skill", "prompt_component", "novel_template", "drama_workflow"]
+WorkshopKind = Literal["style", "prompt", WorkshopAssetKind]
 WorkshopCategory = Literal["general", "xuanhuan", "wuxia", "romance", "scifi", "suspense", "history", "urban", "other"]
 SubmissionStatus = Literal["pending", "approved", "rejected", "cancelled"]
+MAX_BODY_BYTES = 1024 * 1024
+
+
+class WorkshopPrepareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: WorkshopAssetKind
+    source_id: int = Field(gt=0)
+
+
+class WorkshopPrepareOut(BaseModel):
+    kind: WorkshopAssetKind
+    name: str
+    description: str
+    content: dict[str, Any]
+    notices: list[str]
+    byte_size: int
+
+
+class WorkshopSkillReference(SkillReferenceIn):
+    model_config = ConfigDict(extra="forbid")
+
+
+class WorkshopSkillContent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: Annotated[str, AfterValidator(check_slug)]
+    skill_category: str = Field(max_length=30)
+    triggers: Annotated[list[str], Field(max_length=50), AfterValidator(normalize_triggers)]
+    body: str = Field(min_length=1, max_length=BODY_LIMIT)
+    inputs: Annotated[list[SkillInputDef], AfterValidator(check_input_defs)]
+    references: list[WorkshopSkillReference] = Field(max_length=MAX_REFERENCES)
+
+
+class WorkshopComponentContent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: Annotated[str, AfterValidator(check_slug)]
+    content: str = Field(min_length=1, max_length=CONTENT_LIMIT)
 
 
 def clean_tags(tags: list[str]) -> list[str]:
@@ -39,7 +90,7 @@ class WorkshopSubmit(WorkshopMetadata):
     prompt_key: str | None = Field(default=None, max_length=100)
     name: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=500)
-    content: dict[str, str] = Field(max_length=12)
+    content: dict[str, Any] = Field(max_length=12)
     is_anonymous: bool = False
 
     @field_validator("name")
@@ -49,6 +100,12 @@ class WorkshopSubmit(WorkshopMetadata):
         if not name:
             raise ValueError("名称不能为空")
         return name
+
+    @model_validator(mode="after")
+    def validate_text_content(self) -> Self:
+        if self.kind in ("style", "prompt") and any(not isinstance(v, str) for v in self.content.values()):
+            raise ValueError("风格与提示词模板的内容字段必须为字符串")
+        return self
 
 
 class WorkshopApprove(BaseModel):
@@ -75,6 +132,24 @@ class WorkshopReject(BaseModel):
         return note
 
 
+class WorkshopContentSummary(BaseModel):
+    filled_fields: int | None = None
+    has_sample: bool | None = None
+    prompt_key: str | None = None
+    slug: str | None = None
+    skill_category: str | None = None
+    triggers: list[str] | None = None
+    input_count: int | None = None
+    reference_count: int | None = None
+    char_count: int | None = None
+    include_config: bool | None = None
+    counts: dict[str, int] | None = None
+    node_count: int | None = None
+    edge_count: int | None = None
+    group_count: int | None = None
+    node_type_counts: dict[str, int] | None = None
+
+
 class WorkshopItemOut(BaseModel):
     id: int
     kind: WorkshopKind
@@ -83,7 +158,8 @@ class WorkshopItemOut(BaseModel):
     description: str
     category: WorkshopCategory
     tags: list[str]
-    content: dict[str, str]
+    content: dict[str, Any]
+    summary: WorkshopContentSummary
     author_name: str | None
     author_username: str | None = None
     is_mine: bool
@@ -114,7 +190,7 @@ class WorkshopSubmissionOut(BaseModel):
     description: str
     category: WorkshopCategory
     tags: list[str]
-    content: dict[str, str]
+    content: dict[str, Any]
     is_anonymous: bool
     author_name: str | None
     author_username: str | None = None
@@ -130,8 +206,36 @@ class WorkshopSubmissionList(BaseModel):
     total: int
 
 
+class WorkshopImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    on_conflict: Literal["fail", "rename"] = "fail"
+    target_name: str | None = Field(default=None, min_length=1, max_length=100)
+    target_slug: str | None = Field(default=None, min_length=1, max_length=48)
+
+    @field_validator("target_name")
+    @classmethod
+    def nonblank_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("名称不能为空")
+        return value.strip()
+
+    @field_validator("target_slug")
+    @classmethod
+    def valid_slug(cls, value: str | None) -> str | None:
+        return check_slug(value) if value is not None else None
+
+
 class WorkshopImportOut(BaseModel):
     style_id: int | None = None
     prompt_key: str | None = None
+    skill_id: int | None = None
+    component_id: int | None = None
+    novel_template_id: int | None = None
+    workflow_id: int | None = None
+    imported_name: str | None = None
+    imported_slug: str | None = None
     download_count: int
     imported: bool = True

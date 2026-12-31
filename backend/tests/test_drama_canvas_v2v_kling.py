@@ -356,7 +356,7 @@ async def test_v2v_motion_transfer_end_to_end_capabilities_fail_closed_and_v28_b
 
     # 7) 单书备份 v28 往返 + 伪装 v27 夹带 motion_ref / V2V 参数拒收
     backup = await _backup(client, project["id"])
-    assert (backup["version"], backup["app_schema"]) == (30, "0101")
+    assert (backup["version"], backup["app_schema"]) == (30, "0102")
     imported = await _import(client, backup)
     imp_pid = imported["id"] if "id" in imported else imported["project"]["id"]
     imp_series = (await client.get(f"{BASE}/projects/{imp_pid}/series")).json()

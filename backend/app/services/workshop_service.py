@@ -2,7 +2,7 @@
 
 import json
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 from sqlalchemy import String, cast, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -25,8 +25,10 @@ from app.models import (
 )
 from app.models.style_presets import PRESET_STYLES
 from app.schemas.workshop import (
+    MAX_BODY_BYTES,
     WorkshopApprove,
     WorkshopImportOut,
+    WorkshopImportRequest,
     WorkshopItemList,
     WorkshopItemOut,
     WorkshopSubmissionList,
@@ -34,12 +36,22 @@ from app.schemas.workshop import (
     WorkshopSubmit,
 )
 from app.services import authorization_service as authz
-from app.services import component_lookup, prompt_service, style_service
+from app.services import component_lookup, prompt_service, style_service, workshop_assets
 from app.services.audit_writer import AuditOperation
 
 CONTENT_FIELDS = ("kind", "prompt_key", "name", "description", "category", "tags", "content", "is_anonymous")
 MAX_PENDING = 20
-MAX_BODY_BYTES = 1024 * 1024
+
+
+def _content_chars(value: Any) -> int:
+    """仅统计正文中的字符串值，保留风格和提示词原有的字符统计口径。"""
+    if isinstance(value, str):
+        return len(value)
+    if isinstance(value, dict):
+        return sum(_content_chars(v) for v in value.values())
+    if isinstance(value, list):
+        return sum(_content_chars(v) for v in value)
+    return 0
 
 
 def _author(
@@ -76,6 +88,7 @@ async def _item_outputs(db: AsyncSession, viewer: User, items: list[WorkshopItem
     return [
         WorkshopItemOut(
             **{f: getattr(item, f) for f in CONTENT_FIELDS},
+            summary=workshop_assets.build_summary(item.kind, item.prompt_key, item.content),
             id=item.id,
             author_name=_author(
                 item.author_id, names.get(item.author_id), item.is_anonymous, viewer, moderator=moderator
@@ -244,7 +257,9 @@ async def list_submissions(
     return WorkshopSubmissionList(items=await _submission_outputs(db, viewer, rows), total=total)
 
 
-async def _clean_content(db: AsyncSession, viewer: User, data: WorkshopSubmit) -> dict[str, str]:
+async def _clean_content(
+    db: AsyncSession, viewer: User, data: WorkshopSubmit, *, official: bool,
+) -> dict[str, Any]:
     if len(data.model_dump_json().encode("utf-8")) > MAX_BODY_BYTES:
         raise BadRequestError("提交内容过大，上限为 1MB")
     if data.kind == "prompt":
@@ -260,6 +275,8 @@ async def _clean_content(db: AsyncSession, viewer: User, data: WorkshopSubmit) -
         if (system, user) == (tpl.system, tpl.user):
             raise BadRequestError("与系统默认完全相同的模板不能分享")
         return {"system": system, "user": user}
+    if data.kind != "style":
+        return await workshop_assets.clean_asset_content(db, viewer, data, official=official)
     if data.prompt_key is not None:
         raise BadRequestError("写作风格不能指定模板 key")
     if set(data.content) - style_service.FIELD_LIMITS.keys():
@@ -285,7 +302,7 @@ async def submit(
     async with AuditOperation(db, viewer, "workshop.publish", "workshop_submission", None, enabled=publishing) as audit:
         audit.values["target_label"] = data.name
         values = data.model_dump(exclude={"item_id"})
-        values["content"] = await _clean_content(db, viewer, data)
+        values["content"] = await _clean_content(db, viewer, data, official=publishing)
         values["description"] = data.description.strip()
         # 同一用户串行校验待审核上限；pending item 唯一索引另兜底并发更新。
         await db.scalar(select(User.id).where(User.id == viewer.id).with_for_update())
@@ -365,8 +382,8 @@ async def _approve(
         values["tags"] = data.tags
     row.category, row.tags = values["category"], values["tags"]
     if audit is not None and audit.enabled:
-        audit.summary.body_chars_before = sum(len(value) for value in item.content.values()) if item else 0
-        audit.summary.body_chars_after = sum(len(value) for value in values["content"].values())
+        audit.summary.body_chars_before = _content_chars(item.content) if item else 0
+        audit.summary.body_chars_after = _content_chars(values["content"])
         if item is None or item.content != values["content"]:
             audit.summary.changed_fields.append("content")
     if item is None:
@@ -498,26 +515,31 @@ async def like(db: AsyncSession, viewer: User, item_id: int, *, liked: bool) -> 
     return await get_item(db, viewer, item_id)
 
 
-async def import_item(db: AsyncSession, viewer: User, item_id: int) -> WorkshopImportOut:
+async def import_item(
+    db: AsyncSession, viewer: User, item_id: int, body: WorkshopImportRequest | None = None,
+) -> WorkshopImportOut:
     try:
-        return await _import_item(db, viewer, item_id)
+        return await _import_item(db, viewer, item_id, body or WorkshopImportRequest())
     except IntegrityError as exc:
         await db.rollback()
         raise ConflictError("模板正在被另一处保存，请刷新后重试") from exc
 
 
-async def _import_item(db: AsyncSession, viewer: User, item_id: int) -> WorkshopImportOut:
-    await db.scalar(select(User.id).where(User.id == viewer.id).with_for_update())
+async def _import_item(
+    db: AsyncSession, viewer: User, item_id: int, req: WorkshopImportRequest,
+) -> WorkshopImportOut:
+    # SQLite 没有 FOR UPDATE，复用用户写屏障，确保同一账号的配额与重名检查串行。
+    await authz.lock_users(db, viewer.id)
     item = await _get_item(db, viewer, item_id, lock=True)
-    style_id, prompt_key = None, None
+    result = {}
     if item.kind == "style":
         taken = set((await db.scalars(select(WritingStyle.name).where(WritingStyle.user_id == viewer.id))).all())
         name = style_service.unique_name(item.name, taken, "（工坊）")
         style = WritingStyle(user_id=viewer.id, name=name, **item.content)
         db.add(style)
         await db.flush()
-        style_id = style.id
-    else:
+        result["style_id"] = style.id
+    elif item.kind == "prompt":
         tpl = registry.TEMPLATES.get(item.prompt_key)
         if tpl is None:
             raise BadRequestError("系统已不存在该模板，无法导入")
@@ -543,7 +565,9 @@ async def _import_item(db: AsyncSession, viewer: User, item_id: int) -> Workshop
             db, viewer.id, tpl, system, user, f"从工坊导入：{item.name}", force_version=True
         )
         row.enabled = True
-        prompt_key = tpl.key
+        result["prompt_key"] = tpl.key
+    else:
+        result = await workshop_assets.import_asset(db, viewer, item, req)
     if await _insert_once(db, WorkshopImport, item.id, viewer.id):
         await db.execute(
             update(WorkshopItem)
@@ -552,4 +576,4 @@ async def _import_item(db: AsyncSession, viewer: User, item_id: int) -> Workshop
         )
     await db.commit()
     await db.refresh(item)
-    return WorkshopImportOut(style_id=style_id, prompt_key=prompt_key, download_count=item.download_count)
+    return WorkshopImportOut(**result, download_count=item.download_count)

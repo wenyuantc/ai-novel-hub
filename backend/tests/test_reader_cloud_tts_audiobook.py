@@ -651,7 +651,7 @@ async def test_backup_v30_voices_cues_only_and_legacy_rejection(app, client, fak
     estimate = ok(await client.get(f"/api/v1/projects/{pid}/backup/estimate"))
     assert "云端朗读音频缓存与有声书文件保存在原部署实例，导入后保留角色音色与分角配置" in estimate["warnings"]
     data = await _backup(client, pid)
-    assert (data["version"], data["app_schema"]) == (30, "0101")
+    assert (data["version"], data["app_schema"]) == (30, "0102")
     included = {"reader_tts_voices", "reader_tts_chapter_cues"}
     assert TABLES.intersection(data["tables"]) == included
     (old_cue,) = data["tables"]["reader_tts_chapter_cues"]

@@ -169,6 +169,32 @@ def _check_reader_tts(db: sqlite3.Connection, revision: int) -> None:
             raise ValueError(f"快照的 {table} 缺少 AUTOINCREMENT 属性")
 
 
+def _check_workshop_expansion(db: sqlite3.Connection, revision: int) -> None:
+    if revision < 20:
+        return
+    expected = revision >= 102
+    kinds = {"'style'", "'prompt'", "'skill'", "'prompt_component'", "'novel_template'", "'drama_workflow'"}
+    for table in ("workshop_items", "workshop_submissions"):
+        row = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone()
+        if row is None:
+            raise ValueError(f"快照缺少工坊表 {table}")
+        columns = {col[1]: col[2].upper() for col in db.execute(f"PRAGMA table_info({table})")}
+        if columns.get("kind") != ("VARCHAR(32)" if expected else "VARCHAR(8)"):
+            raise ValueError(f"快照的工坊表 {table} 类型列与迁移版本不一致")
+        body = _extract_named_check(row[0], f"ck_{table}_kind")
+        match = re.fullmatch(r"\s*kind\s+IN\s*\(([^()]*)\)\s*", body or "", re.I)
+        if (body is not None) != expected or (
+            expected and (not match or {v.strip() for v in match[1].split(",")} != kinds)
+        ):
+            raise ValueError(f"快照的工坊表 {table} 类型约束与迁移版本不一致")
+
+    indexes = {r[1]: (r[2], r[4]) for r in db.execute("PRAGMA index_list(workshop_items)")}  # unique, partial
+    index = indexes.get("ix_workshop_items_kind")
+    indexed = [r[2] for r in db.execute("PRAGMA index_info(ix_workshop_items_kind)")]
+    if index != ((0, 0) if expected else None) or indexed != (["kind"] if expected else []):
+        raise ValueError("快照的工坊类型索引与迁移版本不一致")
+
+
 def _snapshot_revision(path: Path) -> str:
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as db:
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
@@ -183,6 +209,7 @@ def _snapshot_revision(path: Path) -> str:
             raise ValueError("无法识别快照的迁移版本")
         _check_author_notes(db, int(revision))
         _check_reader_tts(db, int(revision))
+        _check_workshop_expansion(db, int(revision))
         if int(revision) >= 87 and {"drama_canvas_nodes", "drama_canvas_results"} <= tables:
             nodes_ddl = db.execute(
                 "SELECT sql FROM sqlite_schema WHERE type='table' AND name='drama_canvas_nodes'"

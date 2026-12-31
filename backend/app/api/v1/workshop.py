@@ -11,14 +11,18 @@ from app.schemas.workshop import (
     WorkshopApprove,
     WorkshopCategory,
     WorkshopImportOut,
+    WorkshopImportRequest,
     WorkshopItemList,
     WorkshopItemOut,
     WorkshopKind,
+    WorkshopPrepareOut,
+    WorkshopPrepareRequest,
     WorkshopReject,
     WorkshopSubmissionList,
     WorkshopSubmissionOut,
     WorkshopSubmit,
 )
+from app.services import workshop_assets
 from app.services import workshop_service as svc
 
 PermissionWorkshopRead = Annotated[User, Depends(require_permission("workshop.read"))]
@@ -31,6 +35,11 @@ PermissionWorkshopDelete = Annotated[User, Depends(require_permission("workshop.
 router = APIRouter(prefix="/workshop", tags=["workshop"])
 Page = Annotated[int, Query(ge=1)]
 PageSize = Annotated[int, Query(ge=1, le=50)]
+
+
+@router.post("/prepare", response_model=WorkshopPrepareOut)
+async def prepare(body: WorkshopPrepareRequest, user: CurrentUser, db: DbDep) -> WorkshopPrepareOut:
+    return await workshop_assets.prepare_share(db, user, body.kind, body.source_id)
 
 
 @router.get("/items", response_model=WorkshopItemList)
@@ -157,5 +166,7 @@ async def unlike(item_id: int, user: CurrentUser, db: DbDep) -> WorkshopItemOut:
 
 
 @router.post("/items/{item_id}/import", response_model=WorkshopImportOut)
-async def import_item(item_id: int, user: CurrentUser, db: DbDep) -> WorkshopImportOut:
-    return await svc.import_item(db, user, item_id)
+async def import_item(
+    item_id: int, user: CurrentUser, db: DbDep, body: WorkshopImportRequest | None = None,
+) -> WorkshopImportOut:
+    return await svc.import_item(db, user, item_id, body)
